@@ -45,5 +45,7 @@ jobs:
         run: npm test
       - name: Verify V17 to V22 website isolation, task lifecycle and accessible interactions
         run: ci/with-postgres.sh cargo test --locked -p api --test oidc -- --ignored --nocapture
+      - name: Roll Portal web and API forward and back without Studio
+        run: node tests/e2e/portal-profile.mjs
       - name: Test Studio in Chrome against the isolated API and gateway
         run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture

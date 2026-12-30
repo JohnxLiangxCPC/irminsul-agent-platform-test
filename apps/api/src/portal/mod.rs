@@ -45,6 +45,21 @@ pub struct Fixture {
     project: String,
 }
 
+impl Fixture {
+    /// Fixed test registration for the private Portal container network.
+    pub fn isolated(public_key: String) -> Self {
+        Self {
+            portal_origin: "https://portal.test".into(),
+            studio_origin: "https://studio.test".into(),
+            issuer: "https://idp.test".into(),
+            token_address: SocketAddr::from(([127, 0, 0, 1], 9090)),
+            public_key,
+            tenant: "north".into(),
+            project: "review".into(),
+        }
+    }
+}
+
 struct Web {
     site: Site,
     registration: Registration,

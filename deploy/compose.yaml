@@ -1,0 +1,75 @@
+# P03-B isolated test registration only. No live identity or gateway credentials.
+x-restricted: &restricted
+  profiles: [portal]
+  read_only: true
+  # Docker clients can inject host proxies even on private networks.
+  environment:
+    HTTP_PROXY: ""
+    HTTPS_PROXY: ""
+    ALL_PROXY: ""
+    http_proxy: ""
+    https_proxy: ""
+    all_proxy: ""
+    NO_PROXY: "*"
+    no_proxy: "*"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 64
+  mem_limit: 192m
+  cpus: 1
+  pull_policy: never
+
+services:
+  portal:
+    <<: *restricted
+    image: irminsul/portal:${PORTAL_VERSION:?set PORTAL_VERSION}
+    depends_on:
+      portal-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-8321}:8443"
+    networks: [ingress, portal]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777
+    secrets: [portal.crt, portal.key]
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-qO", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 8
+
+  portal-api:
+    <<: *restricted
+    image: irminsul/api:${PORTAL_API_VERSION:?set PORTAL_API_VERSION}
+    command: [portal-fixture]
+    networks: [portal, storage]
+    secrets: [portal.json]
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8322
+          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r protocol code rest <&3
+          test "$$code" = 200
+      interval: 2s
+      timeout: 4s
+      retries: 8
+
+networks:
+  ingress: {}
+  portal:
+    internal: true
+  storage:
+    external: true
+    name: ${PORTAL_DB_NETWORK:?set the private database network}
+
+secrets:
+  portal.crt:
+    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.crt
+  portal.key:
+    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.key
+  portal.json:
+    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.json
