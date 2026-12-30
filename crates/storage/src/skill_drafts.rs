@@ -1,5 +1,7 @@
 //! Private Skill staging. Only the head moves. Every successful save adds
 //! immutable validated bytes, their author and a delivery-backed audit event.
+mod git;
+
 use crate::{Error, Identity, Role, ScopedTx, audit::Admission};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -16,6 +18,8 @@ pub struct Revision {
     pub revision: i64,
     pub digest: String,
     pub author: String,
+    pub source: String,
+    pub validation: String,
     pub recorded_at_micros: i64,
 }
 
@@ -34,16 +38,36 @@ struct Stored {
 }
 
 impl Stored {
-    fn verify(self) -> Result<Draft, Error> {
-        let head = self.head;
+    fn checked(&self) -> Result<Package, Error> {
+        let head = &self.head;
         let checked =
             Package::restore(&self.content, &head.digest).map_err(|_| Error::CorruptVersion)?;
         if checked.name() != head.name || checked.version() != head.version {
             return Err(Error::CorruptVersion);
         }
+        Ok(checked)
+    }
+
+    fn verify(self) -> Result<Draft, Error> {
+        self.checked()?;
+        let head = self.head;
         let package = serde_json::from_slice(&self.content).map_err(|_| Error::CorruptVersion)?;
         Ok(Draft { head, package })
     }
+}
+
+#[derive(Serialize)]
+pub struct Comparison {
+    pub base: Option<Revision>,
+    pub target: Revision,
+    pub changes: skills::Changes,
+}
+
+#[derive(Clone, Copy)]
+pub enum Import {
+    Studio,
+    Api,
+    Git,
 }
 
 pub struct SkillStore<'a> {
@@ -53,7 +77,7 @@ pub struct SkillStore<'a> {
 
 impl SkillStore<'_> {
     pub async fn create(&self, key: Uuid, input: &[u8]) -> Result<Revision, Error> {
-        self.save(key, None, input).await
+        self.import(Import::Studio, key, None, input).await
     }
 
     pub async fn update(
@@ -63,11 +87,13 @@ impl SkillStore<'_> {
         key: Uuid,
         input: &[u8],
     ) -> Result<Revision, Error> {
-        self.save(key, Some((name, expected)), input).await
+        self.import(Import::Studio, key, Some((name, expected)), input)
+            .await
     }
 
-    async fn save(
+    pub async fn import(
         &self,
+        channel: Import,
         key: Uuid,
         expected: Option<(&str, i64)>,
         input: &[u8],
@@ -76,11 +102,12 @@ impl SkillStore<'_> {
         sqlx::query("SAVEPOINT skill_save")
             .execute(&mut *tx.tx)
             .await?;
-        let result = tx.save_skill(key, expected, input).await;
+        let result = tx.save_skill(channel, key, expected, input).await;
         if let Err(ref failure) = result {
             let reason = match failure {
                 Error::Forbidden => "role_denied",
                 Error::Skill(_) => "invalid_package",
+                Error::SourceUnavailable => "source_unavailable",
                 Error::StaleRevision => "stale_revision",
                 Error::Conflict => "conflict",
                 Error::NotFound => "not_found",
@@ -110,17 +137,34 @@ impl SkillStore<'_> {
     pub async fn read(&self, name: &str, revision: Option<i64>) -> Result<Draft, Error> {
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         tx.require_role(Role::Author).await?;
-        let scope = &self.identity.scope;
-        let stored: Stored = sqlx::query_as(
-            "SELECT c.name,c.version,c.revision,c.digest,c.author,c.content,
-                    (extract(epoch FROM c.recorded_at)*1000000)::bigint AS recorded_at_micros
-             FROM irminsul.skill_drafts d JOIN irminsul.skill_candidates c USING (tenant_id,project_id,name)
-             WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.name=$3 AND c.revision=coalesce($4,d.revision)",
-        ).bind(&scope.tenant).bind(&scope.project).bind(name).bind(revision)
-            .fetch_optional(&mut *tx.tx).await?.ok_or(Error::NotFound)?;
+        let stored = tx.snapshot(name, revision).await?;
         let draft = stored.verify()?;
         tx.commit().await?;
         Ok(draft)
+    }
+
+    /// Compare immutable, verified snapshots in one author scope.
+    pub async fn compare(
+        &self,
+        name: &str,
+        revision: i64,
+        base: Option<i64>,
+    ) -> Result<Comparison, Error> {
+        let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
+        tx.require_role(Role::Author).await?;
+        let target = tx.snapshot(name, Some(revision)).await?;
+        let previous = match base {
+            Some(n) => Some(tx.snapshot(name, Some(n)).await?),
+            None => None,
+        };
+        let old = previous.as_ref().map(Stored::checked).transpose()?;
+        let changes = target.checked()?.changes_from(old.as_ref())?;
+        tx.commit().await?;
+        Ok(Comparison {
+            base: previous.map(|row| row.head),
+            target: target.head,
+            changes,
+        })
     }
 
     /// A cursor is exclusive, so a concurrent edit cannot shift older pages.
@@ -129,7 +173,7 @@ impl SkillStore<'_> {
         tx.require_role(Role::Author).await?;
         let scope = &self.identity.scope;
         let rows: Vec<Revision> = sqlx::query_as(
-            "SELECT name,version,revision,digest,author,
+            "SELECT name,version,revision,digest,author,source,validation,
                     (extract(epoch FROM recorded_at)*1000000)::bigint AS recorded_at_micros
              FROM irminsul.skill_candidates
              WHERE tenant_id=$1 AND project_id=$2 AND name=$3 AND ($4::bigint IS NULL OR revision<$4)
@@ -145,6 +189,17 @@ impl SkillStore<'_> {
 }
 
 impl ScopedTx {
+    async fn snapshot(&mut self, name: &str, revision: Option<i64>) -> Result<Stored, Error> {
+        let scope = &self.identity.scope;
+        sqlx::query_as(
+            "SELECT c.name,c.version,c.revision,c.digest,c.author,c.source,c.validation,c.content,
+                    (extract(epoch FROM c.recorded_at)*1000000)::bigint AS recorded_at_micros
+             FROM irminsul.skill_drafts d JOIN irminsul.skill_candidates c USING (tenant_id,project_id,name)
+             WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.name=$3 AND c.revision=coalesce($4,d.revision)",
+        ).bind(&scope.tenant).bind(&scope.project).bind(name).bind(revision)
+            .fetch_optional(&mut *self.tx).await?.ok_or(Error::NotFound)
+    }
+
     async fn skill_exists(&mut self, name: &str) -> Result<bool, Error> {
         let scope = &self.identity.scope;
         Ok(sqlx::query_scalar(
@@ -154,6 +209,7 @@ impl ScopedTx {
 
     async fn save_skill(
         &mut self,
+        channel: Import,
         key: Uuid,
         expected: Option<(&str, i64)>,
         input: &[u8],
@@ -169,7 +225,14 @@ impl ScopedTx {
         };
         // Bind both the precondition and target. Replay precedes the head
         // check so a lost response remains recoverable after later edits.
+        // Keep existing Studio fingerprints stable across the migration.
+        let domain: &[u8] = match channel {
+            Import::Studio => b"",
+            Import::Api => b"api:",
+            Import::Git => b"git:",
+        };
         let request = Sha256::new()
+            .chain_update(domain)
             .chain_update(serde_json::to_vec(&expected).expect("serializable Skill precondition"))
             .chain_update(input)
             .finalize()
@@ -183,7 +246,7 @@ impl ScopedTx {
             Admission::Conflict => return Err(Error::Conflict),
             Admission::Existing(original) => {
                 return sqlx::query_as(
-                    "SELECT name,version,revision,digest,author,
+                    "SELECT name,version,revision,digest,author,source,validation,
                             (extract(epoch FROM recorded_at)*1000000)::bigint AS recorded_at_micros
                      FROM irminsul.skill_candidates WHERE tenant_id=$1 AND project_id=$2 AND event_id=$3 AND author=$4",
                 ).bind(&scope.tenant).bind(&scope.project).bind(original).bind(&self.identity.actor)
@@ -191,7 +254,12 @@ impl ScopedTx {
             }
             Admission::New => {}
         }
-        let package = Package::parse(input)?;
+        let (source, package) = match channel {
+            Import::Studio => ("studio".to_owned(), Package::parse(input)?),
+            Import::Api => ("api".to_owned(), Package::parse(input)?),
+            Import::Git => self.git_package(input).await?,
+        };
+        let scope = &self.identity.scope;
         let name = package.name();
         let revision: i64 = if let Some((target, expected)) = expected {
             if target != name {
@@ -218,9 +286,9 @@ impl ScopedTx {
         };
         sqlx::query_as(
             "INSERT INTO irminsul.skill_candidates
-                (tenant_id,project_id,name,revision,version,content,digest,author,event_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-             RETURNING name,version,revision,digest,author,
+                (tenant_id,project_id,name,revision,version,content,digest,author,event_id,source)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             RETURNING name,version,revision,digest,author,source,validation,
                        (extract(epoch FROM recorded_at)*1000000)::bigint AS recorded_at_micros",
         )
         .bind(&scope.tenant)
@@ -232,6 +300,7 @@ impl ScopedTx {
         .bind(package.digest())
         .bind(&self.identity.actor)
         .bind(event)
+        .bind(source)
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(Error::IncompleteWrite)

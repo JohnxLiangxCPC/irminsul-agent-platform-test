@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, ShieldAlert } from "lucide-preact";
+import { BookOpen, Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, ShieldAlert } from "lucide-preact";
 import { Session } from "./session";
 import { RetryButton } from "@irminsul/ui";
 import { discover, Failure, type Catalog } from "./api/studio";
@@ -8,6 +8,7 @@ import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
 import { Playground } from "./pages/playground";
 import { Releases } from "./pages/releases";
+import { Skills } from "./pages/skills";
 import { Runs } from "./pages/runs";
 import "./studio.css";
 import "./activity.css";
@@ -36,6 +37,7 @@ const pages = {
   playground: [FlaskConical, "Playground"],
   releases: [Layers3, "Releases"],
   runs: [History, "Runs"],
+  skills: [BookOpen, "Skills"],
 } as const;
 
 function currentPage() {
@@ -68,9 +70,11 @@ function App({ logout }: { logout: () => void }) {
   }, []);
   // Publisher-only identities can open Releases without author catalog grants.
   const releases = page === "releases";
+  const skills = page === "skills";
+  const requiresCatalog = !releases && !skills;
   useEffect(() => {
-    if (!releases && !catalog) void refresh();
-  }, [releases]);
+    if (requiresCatalog && !catalog) void refresh();
+  }, [requiresCatalog]);
   const info = catalog?.report;
   const builder = page === "builder";
   const unavailable = catalog && (!catalog.models.length || !catalog.tools.length ? "empty" :
@@ -104,7 +108,8 @@ function App({ logout }: { logout: () => void }) {
       </div>
       <div class="workspace">
         {releases && <Releases/>}
-        {!releases && status && <Notice status={status} retry={refresh}/>}
+        {skills && <Skills/>}
+        {requiresCatalog && status && <Notice status={status} retry={refresh}/>}
         {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
         {!status && catalog && page === "runs" && <Runs id={id} key={id} sessions={catalog.report.sessions}/>}
         {!status && catalog && page === "connections" && <Connections catalog={catalog} refresh={refresh}/>}

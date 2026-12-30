@@ -121,7 +121,11 @@ pub(crate) fn status(error: Error) -> StatusCode {
         Error::Conflict | Error::Cancelled => StatusCode::CONFLICT,
         Error::Definition(_) | Error::Skill(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Error::InvalidKey => StatusCode::BAD_REQUEST,
-        Error::UnsafeRole | Error::Database(_) | Error::IncompleteWrite | Error::CorruptVersion => {
+        Error::SourceUnavailable
+        | Error::UnsafeRole
+        | Error::Database(_)
+        | Error::IncompleteWrite
+        | Error::CorruptVersion => {
             eprintln!("API storage or integrity check failed");
             StatusCode::SERVICE_UNAVAILABLE
         }

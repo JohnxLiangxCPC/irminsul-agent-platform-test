@@ -67,6 +67,8 @@ pub enum Error {
     Conflict,
     #[error("invalid idempotency key")]
     InvalidKey,
+    #[error("configured Skill source unavailable")]
+    SourceUnavailable,
     #[error("frozen content failed verification")]
     CorruptVersion,
     #[error(transparent)]

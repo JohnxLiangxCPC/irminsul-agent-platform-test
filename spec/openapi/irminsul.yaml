@@ -92,6 +92,57 @@ paths:
         '403': { description: Project author required }
         '409': { description: Existing name or conflicting request key }
         '422': { description: Invalid Skill package }
+  /api/v1/skills/imports/{channel}:
+    post:
+      operationId: importSkill
+      summary: Stage an API package or resolve a project Git source
+      parameters:
+        - $ref: '#/components/parameters/ImportChannel'
+        - $ref: '#/components/parameters/Key'
+      requestBody: { $ref: '#/components/requestBodies/SkillImport' }
+      responses:
+        '201': { $ref: '#/components/responses/SkillSaved' }
+        '403': { description: Project author required }
+        '404': { description: Unknown project source }
+        '409': { description: Name or request key conflict }
+        '422': { description: Invalid package or source request }
+        '503': { description: Source or storage unavailable }
+  /api/v1/skills/{name}/imports/{channel}:
+    put:
+      operationId: reimportSkill
+      summary: Replace the expected draft revision through API or Git import
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - $ref: '#/components/parameters/ImportChannel'
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Match'
+      requestBody: { $ref: '#/components/requestBodies/SkillImport' }
+      responses:
+        '200': { $ref: '#/components/responses/SkillSaved' }
+        '403': { description: Project author required }
+        '404': { description: Unknown project source or draft }
+        '409': { description: Name or request key conflict }
+        '412': { description: Revision has changed }
+        '422': { description: Invalid package or source request }
+        '428': { description: If-Match required }
+        '503': { description: Source or storage unavailable }
+  /api/v1/skills/{name}/revisions/{revision}/diff:
+    get:
+      operationId: compareSkill
+      summary: Compare verified private snapshots, using an empty baseline if base is absent
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - { name: revision, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: base, in: query, schema: { type: integer, minimum: 1 }, description: Earlier revision of the same Skill }
+      responses:
+        '200':
+          description: Private changes including text and tool permissions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillComparison' }
+        '400': { description: Invalid baseline }
+        '403': { description: Project author required }
+        '404': { description: Unknown draft or revision }
   /api/v1/skills/{name}/draft:
     parameters:
       - $ref: '#/components/parameters/SkillName'
@@ -500,6 +551,7 @@ paths:
         '404': { description: Release unavailable }
 components:
   parameters:
+    ImportChannel: { name: channel, in: path, required: true, schema: { type: string, enum: [api, git] } }
     SkillName: { name: name, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' } }
     RunId:
       name: id
@@ -511,6 +563,19 @@ components:
     Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
     Match: { name: If-Match, in: header, required: true, schema: { type: string, pattern: '^"[1-9][0-9]*"$' } }
   requestBodies:
+    SkillImport:
+      required: true
+      description: Send the raw package for api or only the configured source alias for git.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/SkillPackage'
+              - type: object
+                required: [source]
+                additionalProperties: false
+                properties:
+                  source: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }
     SkillInput:
       required: true
       content:
@@ -553,7 +618,7 @@ components:
     SkillPackage: { $ref: '../schemas/skill-package-v1.json' }
     SkillRevision:
       type: object
-      required: [name, version, revision, digest, author, recordedAtMicros]
+      required: [name, version, revision, digest, author, recordedAtMicros, source, validation]
       properties:
         name: { type: string }
         version: { type: string }
@@ -561,6 +626,41 @@ components:
         digest: { type: string }
         author: { type: string }
         recordedAtMicros: { type: integer, format: int64 }
+        source: { type: string, description: Studio or API channel or Git alias and resolved commit }
+        validation: { type: string, const: package-v1 }
+    SkillTool:
+      type: object
+      required: [namespace, name, effect]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        effect: { const: read }
+    SkillComparison:
+      type: object
+      required: [base, target, changes]
+      properties:
+        base:
+          oneOf:
+            - $ref: '#/components/schemas/SkillRevision'
+            - { type: 'null' }
+        target: { $ref: '#/components/schemas/SkillRevision' }
+        changes:
+          type: object
+          required: [previousSummary, changeSummary, toolsAdded, toolsRemoved, files]
+          properties:
+            previousSummary: { type: [string, 'null'] }
+            changeSummary: { type: string }
+            toolsAdded: { type: array, items: { $ref: '#/components/schemas/SkillTool' } }
+            toolsRemoved: { type: array, items: { $ref: '#/components/schemas/SkillTool' } }
+            files:
+              type: array
+              items:
+                type: object
+                required: [path, before, after]
+                properties:
+                  path: { type: string }
+                  before: { type: [string, 'null'] }
+                  after: { type: [string, 'null'] }
     ReleaseCandidate:
       type: object
       required: [previewId, versionId, version, definitionDigest, approvedBy, state, nodes, tested, releaseId]

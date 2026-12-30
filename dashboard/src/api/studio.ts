@@ -12,7 +12,8 @@ client.interceptors.error.use((error, response, request) =>
 
 let csrf: string | undefined;
 client.interceptors.request.use(request => {
-  if (csrf && request.method !== "GET") request.headers.set("X-CSRF-Token", csrf);
+  const skillRead = new URL(request.url).pathname.startsWith("/api/v1/skills/");
+  if (csrf && (request.method !== "GET" || skillRead)) request.headers.set("X-CSRF-Token", csrf);
   return request;
 });
 
@@ -35,7 +36,7 @@ export async function logoutStudio() {
 
 const request = { throwOnError: true } as const;
 const key = (id: string) => ({ "Idempotency-Key": id });
-const match = (head: sdk.Revision) => ({ "If-Match": '"' + head.revision + '"' });
+const match = (head: Pick<sdk.Revision, "revision">) => ({ "If-Match": '"' + head.revision + '"' });
 
 export async function discover() {
   const { data: report } = await sdk.testConnection({
@@ -161,4 +162,56 @@ export async function readRelease(candidate: sdk.ReleaseCandidate, id: string) {
        !data.revision || data.smokeTask !== "smoke-" + id || data.rejectedNodes.length ||
        data.nodes.join(",") !== "node-a,node-b")) throw new Failure(409);
   return data;
+}
+
+export type { SkillComparison, SkillPackage, SkillRevision } from "@irminsul/sdk/studio";
+
+export async function skillHistory(name: string, before?: number) {
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
+  return (await sdk.skillDraftHistory({ ...request, path: { name }, query: { before } })).data;
+}
+
+export async function skillDiff(head: sdk.SkillRevision, base?: number) {
+  const path = { name: head.name, revision: head.revision };
+  const { data } = await sdk.compareSkill({ ...request, path, query: { base } });
+  if (data.target.name !== head.name || data.target.revision !== head.revision ||
+      data.target.digest !== head.digest || data.base?.revision !== base) throw new Failure(409);
+  return data;
+}
+
+export async function skillDocument(head: sdk.SkillRevision) {
+  const path = { name: head.name, revision: head.revision };
+  const { data } = await sdk.readSkillRevision({ ...request, path });
+  if (data.name !== head.name || data.revision !== head.revision || data.digest !== head.digest)
+    throw new Failure(409);
+  return data.package;
+}
+
+export type SkillInput = { source: string } | { file: File } | { edited: sdk.SkillPackage };
+
+export async function saveSkill(input: SkillInput, operation: string, head?: sdk.SkillRevision) {
+  const headers = key(operation);
+  if ("source" in input) {
+    const args = { ...request, body: input, headers };
+    return head ? (await sdk.reimportSkill({ ...args, path: { channel: "git", name: head.name },
+      headers: { ...headers, ...match(head) } })).data :
+      (await sdk.importSkill({ ...args, path: { channel: "git" } })).data;
+  }
+  let body: sdk.SkillPackage;
+  let raw: string;
+  if ("file" in input) {
+    if (input.file.size > 131072) throw new Failure(413);
+    try {
+      raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await input.file.arrayBuffer());
+      body = JSON.parse(raw);
+    } catch { throw new Failure(422); }
+  } else {
+    body = input.edited;
+    raw = JSON.stringify(body);
+  }
+  // Preserve duplicate keys and the exact upload bytes for validation and retries.
+  const args = { ...request, headers, body, bodySerializer: () => raw };
+  return head ? (await sdk.updateSkillDraft({ ...args, path: { name: head.name },
+    headers: { ...headers, ...match(head) } })).data :
+    (await sdk.createSkillDraft(args)).data;
 }

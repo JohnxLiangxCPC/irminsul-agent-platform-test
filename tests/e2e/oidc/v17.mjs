@@ -7,6 +7,7 @@ import https from "node:https";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { chromium } from "playwright-core";
+import { skillDrafts } from "./skills.mjs";
 import { authorize, exchange, issuer, publicKey } from "./idp.mjs";
 
 const portal = "https://portal.test";
@@ -200,10 +201,12 @@ async function checkBrowser(browser) {
   assert.equal((await direct(portal, "/api/v1/skills", { ...user, ...json }, skill)).status, 404);
   assert.equal((await direct(studio, "/api/v1/skills", { ...author, ...json, "x-csrf-token": "invalid" }, skill)).status, 403);
   assert.equal((await direct(studio, "/api/v1/skills", { ...author, ...json }, skill)).status, 201);
+  assert.equal((await direct(studio, draftPath, { ...author, "x-csrf-token": "stale" })).status, 401);
   const staged = await direct(studio, draftPath, author);
   assert.equal(staged.status, 200);
   assert.equal(staged.headers["cache-control"], "no-store");
   assert.deepEqual(JSON.parse(staged.body).package, JSON.parse(skill));
+  await skillDrafts(s, skill);
   assert.equal((await direct(portal, draftPath, user)).status, 404);
   assert.equal((await direct(studio, draftPath, { cookie: forged })).status, 401);
   assert.equal((await direct(portal, "/auth/logout", { ...user, origin: studio }, "")).status, 403);

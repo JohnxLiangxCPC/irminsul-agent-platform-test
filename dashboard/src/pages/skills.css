@@ -1,0 +1,38 @@
+.skill-workspace {
+  display: grid;
+  grid-template-columns: minmax(290px, 32%) minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+  margin: 0;
+}
+.skill-open, .skill-mode { display: flex; gap: 8px; margin-top: 16px }
+.skill-open input { margin: 0; min-width: 0 }
+.skill-open button { flex: none }
+.skill-mode { background: #f1f5f4; border-radius: 10px; padding: 4px }
+.skill-mode button { flex: 1; font-size: 13px; padding: 8px; gap: 5px }
+.skill-mode button[aria-pressed=true] { color: var(--accent) }
+.skill-mode button[aria-pressed=false] { box-shadow: none; background: transparent; border-color: transparent; color: var(--muted) }
+.skills input[type=file] { padding: 12px 8px; font-size: 12px; border-style: dashed }
+.skills input[type=file]::file-selector-button { padding: 7px 8px; border: 0; border-radius: 6px; margin-right: 8px; color: var(--accent); background: #e7f3ee; cursor: pointer }
+.skill-save { margin-top: 18px; width: 100% }
+.skill-guide { padding: clamp(24px, 5vw, 60px); background: linear-gradient(145deg, #fff 55%, #edf6ef) }
+.skill-guide h2 { font-size: 22px; margin: 24px 0 12px }
+.skill-guide p { margin: 12px 0; max-width: 35em; line-height: 1.8 }
+.skill-log { overflow-y: auto; max-height: 320px }
+.skill-history { margin-top: 12px; width: 100%; flex-wrap: wrap; justify-content: space-between; padding: 10px }
+.skill-history[aria-current] { color: var(--accent); border-color: var(--accent); background: #eff9f2 }
+.skill-buttons { justify-content: end; flex-wrap: wrap }
+.card .skill-buttons { margin-top: 20px }
+.skill-changes dl { margin: 18px 0; gap: 12px 24px }
+.skill-changes h3, .skill-changes h4 { margin: 0 }
+.skill-changes h4 { margin: 18px 0 8px; color: var(--muted); font-weight: 550 }
+.skill-divider { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 20px }
+.skill-divider span { font-variant-numeric: tabular-nums; color: var(--accent) }
+.skill-changes details { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px }
+.skill-changes summary { cursor: pointer; font-weight: 600 }
+.skill-changes del, .skill-changes ins { font: 13px/1.65 ui-monospace, monospace; margin-top: 10px }
+@media (max-width: 745px) {
+  .skill-workspace { grid-template-columns: minmax(0, 1fr); gap: 16px }
+  .skill-workspace.has-draft > :last-child { grid-row: 1 }
+  .skill-buttons button { font-size: 13px; padding: 9px 10px }
+}

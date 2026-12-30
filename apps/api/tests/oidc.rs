@@ -1,4 +1,7 @@
 use sqlx::PgPool;
+
+#[path = "support/skill_git.rs"]
+mod skill_git;
 use tokio::process::Command;
 
 #[sqlx::test(migrator = "storage::MIGRATOR")]
@@ -12,7 +15,24 @@ async fn v17_separate_sites(owner: PgPool) {
             SELECT 'north','review','portal',id,'入口使用者',NULL FROM irminsul.portal_subjects WHERE external_subject='user-portal'
             UNION ALL SELECT 'north','review','studio',id,'測試作者','author-17' FROM irminsul.portal_subjects WHERE external_subject='user-studio';")
         .execute(&owner).await.unwrap();
+    let repo = skill_git::Repository::new();
+    let rev = repo.commit(
+        include_str!("../../../spec/fixtures/skills/code-review.json")
+            .replace("github__read_pr", "github__list_files")
+            .as_str(),
+        "100644",
+    );
+    repo.register(&owner).await;
+    repo.dirty();
     browser(&owner, "v17").await;
+    let source: String = sqlx::query_scalar(
+        "SELECT source FROM irminsul.skill_candidates
+        WHERE name='code-review' AND revision=2",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(source, format!("git:review@{rev}"));
     let counts:(i64,i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM irminsul.portal_sessions),
                 (SELECT count(*) FROM irminsul.drafts WHERE updated_by='author-17'),

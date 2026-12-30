@@ -1,6 +1,8 @@
 //! Pure compilation for private Skill staging. A valid package carries
 //! neither registry approval nor authority to invoke its declared tools.
+mod diff;
 mod text;
+pub use diff::{Changes, FileChange};
 
 use definition::{content_digest, sensitive_text};
 use semver::Version;
@@ -56,7 +58,7 @@ struct Spec {
     references: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Tool {
     pub namespace: String,

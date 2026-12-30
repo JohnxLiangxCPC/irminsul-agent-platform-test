@@ -292,3 +292,62 @@ fn declared_paths_are_reviewed_even_when_the_text_stays_the_same() {
         .push(json!({"path":detail,"content":"Read only."}));
     assert!(parse(&d).is_ok());
 }
+
+#[test]
+fn comparison_reports_file_summary_and_permission_changes_only() {
+    let sample = include_str!("../../../spec/fixtures/skills/code-review.json");
+    let original = skills::Package::parse(sample.as_bytes()).unwrap();
+    let first = original.changes_from(None).unwrap();
+    assert_eq!(first.files.len(), 2);
+    assert!(
+        first
+            .files
+            .iter()
+            .all(|f| f.before.is_none() && f.after.is_some())
+    );
+    assert_eq!(first.tools_added.len(), 1);
+    assert!(first.previous_summary.is_none());
+    let same = skills::Package::parse(sample.replace("\n", "\r\n").as_bytes()).unwrap();
+    let empty = same.changes_from(Some(&original)).unwrap();
+    assert!(
+        empty.files.is_empty() && empty.tools_added.is_empty() && empty.tools_removed.is_empty()
+    );
+    let modified = sample
+        .replace("Check the attempt limit.", "Count attempts.")
+        .replace("github__read_pr", "github__list_files")
+        .replace("retry changes", "file changes");
+    let next = skills::Package::parse(modified.as_bytes()).unwrap();
+    let diff = next.changes_from(Some(&original)).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "references/checklist.md");
+    assert!(
+        diff.files[0]
+            .before
+            .as_ref()
+            .unwrap()
+            .contains("attempt limit")
+    );
+    assert!(
+        diff.files[0]
+            .after
+            .as_ref()
+            .unwrap()
+            .contains("Count attempts")
+    );
+    assert_eq!(diff.tools_removed[0].name, "github__read_pr");
+    assert_eq!(diff.tools_added[0].name, "github__list_files");
+    assert_eq!(
+        diff.previous_summary.as_deref(),
+        Some(original.change_summary())
+    );
+    assert_eq!(diff.change_summary, next.change_summary());
+    let moved =
+        skills::Package::parse(sample.replace("checklist.md", "guide.md").as_bytes()).unwrap();
+    let diff = moved.changes_from(Some(&original)).unwrap();
+    assert_eq!(diff.files.len(), 3);
+    assert!(diff.files[1].after.is_none());
+    assert!(diff.files[2].before.is_none());
+    let foreign =
+        skills::Package::parse(sample.replace("code-review", "another").as_bytes()).unwrap();
+    assert!(foreign.changes_from(Some(&original)).is_err());
+}
