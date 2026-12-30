@@ -1,9 +1,12 @@
 //! Fixed, in-process gateway route. No caller-supplied upstream addresses.
-use super::{Fixture, Json, Router, StatusCode, cancel, get, post, submit, task};
+use super::{Fixture, Json, Router, StatusCode, get, post, submit};
+use crate::{Operation, REVISION};
 use axum::{
     Extension,
     body::{Body, to_bytes},
-    http::Request,
+    extract::{Path, State},
+    http::{HeaderMap, Request},
+    response::{IntoResponse, Response},
 };
 use ring::hmac;
 use serde_json::{Value, json};
@@ -49,29 +52,23 @@ impl Fixture {
 }
 
 impl PrivateRoute {
-    pub(super) async fn forward(
+    async fn rpc(
         self,
-        f: &Fixture,
-        id: String,
-        owner: String,
-        input: String,
-    ) -> Result<(), StatusCode> {
+        id: &str,
+        owner: &str,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, StatusCode> {
         let bad = StatusCode::BAD_GATEWAY;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| bad)?
             .as_secs();
-        let body = json!({
-            "jsonrpc":"2.0","id":id,"method":"SendMessage","params":{
-                "metadata":{"caller":"agent-gateway","audience":"agent-runtime",
-                    "tenant":"demo","project":"review","environment":"sandbox",
-                    "deployment":"review-private","versionId":self.version,
-                    "subject":owner,"platformTaskId":id,"expiresAt":now+120},
-                "message":{"messageId":format!("message-{id}"),"role":"ROLE_USER",
-                           "parts":[{"text":input}]}
-            }
-        })
-        .to_string();
+        params["metadata"] = json!({"caller":"agent-gateway","audience":"agent-runtime",
+            "tenant":"demo","project":"review","environment":"sandbox",
+            "deployment":"review-private","versionId":self.version,
+            "subject":owner,"platformTaskId":id,"expiresAt":now+120});
+        let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string();
         let signed = format!("POST /a2a/pr-summarizer\nA2A-Version: 1.0\n{body}");
         let signature = hex::encode(hmac::sign(&self.key, signed.as_bytes()).as_ref());
         let req = Request::post("/a2a/pr-summarizer")
@@ -84,17 +81,32 @@ impl PrivateRoute {
         if response.status() != StatusCode::OK {
             return Err(response.status());
         }
-        let bytes = to_bytes(response.into_body(), 8192)
+        let bytes = to_bytes(response.into_body(), 32768)
             .await
             .map_err(|_| bad)?;
         let reply: Value = serde_json::from_slice(&bytes).map_err(|_| bad)?;
-        let task = &reply["result"]["task"];
+        if reply["jsonrpc"] != "2.0" || reply["id"] != id || reply.get("error").is_some() {
+            return Err(bad);
+        }
+        Ok(reply["result"].clone())
+    }
+
+    pub(super) async fn forward(
+        self,
+        f: &Fixture,
+        id: String,
+        owner: String,
+        input: String,
+    ) -> Result<(), StatusCode> {
+        let bad = StatusCode::BAD_GATEWAY;
+        let result=self.rpc(&id,&owner,"SendMessage",json!({
+            "message":{"messageId":format!("message-{id}"),"role":"ROLE_USER","parts":[{"text":input}]}
+        })).await?;
+        let task = &result["task"];
         let upstream = task["id"].as_str().filter(|s| !s.is_empty()).ok_or(bad)?;
-        if reply["jsonrpc"] != "2.0"
-            || reply["id"] != id
-            || reply.get("error").is_some()
-            || task["status"]["state"] != "TASK_STATE_SUBMITTED"
+        if task["status"]["state"] != "TASK_STATE_SUBMITTED"
             || upstream == id
+            || task["contextId"] != upstream
         {
             return Err(bad);
         }
@@ -110,4 +122,123 @@ impl PrivateRoute {
         record.runtime_id = Some(upstream.into());
         Ok(())
     }
+}
+
+async fn task(
+    State(f): State<Fixture>,
+    Extension(route): Extension<PrivateRoute>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Response {
+    control(f, route, id, h, false).await
+}
+
+async fn cancel(
+    State(f): State<Fixture>,
+    Extension(route): Extension<PrivateRoute>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Response {
+    control(f, route, id, h, true).await
+}
+
+async fn control(
+    f: Fixture,
+    route: PrivateRoute,
+    id: String,
+    h: HeaderMap,
+    cancel: bool,
+) -> Response {
+    let mut pending = None;
+    let op = if cancel {
+        Operation::CancelTask
+    } else {
+        Operation::GetTask
+    };
+    let response = f.respond(op, |world| {
+        if world.no_delegation {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let task = world.task(&h, &id)?;
+        let upstream = task
+            .runtime_id
+            .clone()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        pending = Some((task.owner.clone(), upstream));
+        Ok(task.view())
+    });
+    let Some((owner, upstream)) = pending else {
+        return response;
+    };
+    let method = if cancel { "CancelTask" } else { "GetTask" };
+    let result = async {
+        let task = route
+            .rpc(&id, &owner, method, json!({"id":upstream}))
+            .await?;
+        let bad = StatusCode::BAD_GATEWAY;
+        if task["id"] != upstream || task["contextId"] != upstream {
+            return Err(bad);
+        }
+        let state = match task["status"]["state"].as_str() {
+            Some("TASK_STATE_SUBMITTED") => "submitted",
+            Some("TASK_STATE_WORKING") if task["metadata"]["cancelRequested"] == true => {
+                "cancel_requested"
+            }
+            Some("TASK_STATE_WORKING") => "working",
+            Some("TASK_STATE_COMPLETED") => "completed",
+            Some("TASK_STATE_FAILED") => "failed",
+            Some("TASK_STATE_CANCELED") => "cancelled",
+            Some("TASK_STATE_UNSPECIFIED") if task["metadata"]["outcome"] == "unknown" => "unknown",
+            _ => return Err(bad),
+        };
+        let mut world = f.0.lock().unwrap();
+        if world.no_delegation {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let record = world.task(&h, &id)?;
+        if record.runtime_id.as_deref() != Some(&upstream) {
+            return Err(bad);
+        }
+        let mut view = record.view();
+        view["status"] = json!(state);
+        if state == "completed" {
+            let artifacts = task["artifacts"].as_array().ok_or(bad)?;
+            let [artifact] = artifacts.as_slice() else {
+                return Err(bad);
+            };
+            let [part] = artifact["parts"].as_array().ok_or(bad)?.as_slice() else {
+                return Err(bad);
+            };
+            let text = part["text"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+                .ok_or(bad)?;
+            if artifact["artifactId"] != "answer" {
+                return Err(bad);
+            }
+            view["answer"] = json!(text);
+        } else if task.get("artifacts").is_some() {
+            return Err(bad);
+        }
+        if !matches!(state, "working" | "submitted") {
+            record.dispatch_closed = true;
+        }
+        Ok(view)
+    }
+    .await;
+    if !response.status().is_success() {
+        return response;
+    }
+    let reply = match result {
+        Ok(view) => Json(view).into_response(),
+        Err(status) => status.into_response(),
+    };
+    (
+        [
+            ("x-fixture-revision", REVISION),
+            ("cache-control", "no-store"),
+        ],
+        reply,
+    )
+        .into_response()
 }

@@ -1,7 +1,8 @@
 //! Private PR fixture composition. No live transport or publisher credentials.
 use super::{Runtime, claim_pinned, service};
+use axum::http::Request;
 use celestia_client::{
-    Access, Audience, Error, Grant, RuntimeClient, Transport,
+    Access, Audience, Error, Gateway, Grant, Reply, RuntimeClient, Transport,
     catalog::{
         Discovery,
         exchange::{Config, Exchange, Operation},
@@ -18,6 +19,37 @@ use uuid::Uuid;
 const ALIAS: &str = "review-fast";
 const CONTEXT_BYTES: usize = 64 * 1024;
 const OUTPUT_RESERVE: usize = 4096;
+
+// Check again at the transport boundary. A cancellation can arrive while
+// the exchange is listing schemas between the committed intent and a call.
+struct Guard<'a, T> {
+    queue: &'a Queue<'a>,
+    alarm: &'a (dyn Fn(a2a::Failure) + Sync),
+    run: Uuid,
+    owner: Uuid,
+    epoch: i64,
+    transport: T,
+}
+
+impl<T: Transport + Sync> Transport for Guard<'_, T> {
+    async fn send(
+        &self,
+        grant: &Grant,
+        gateway: Gateway,
+        request: Request<Vec<u8>>,
+    ) -> Result<Reply, Error> {
+        match self.queue.active(self.run, self.owner, self.epoch).await {
+            Ok(true) if Instant::now() < grant.expires_at => {
+                self.transport.send(grant, gateway, request).await
+            }
+            Ok(_) => Err(Error::Denied),
+            Err(_) => {
+                (self.alarm)(a2a::Failure::StorageUnavailable);
+                Err(Error::Unavailable)
+            }
+        }
+    }
+}
 
 struct Deadline(Instant);
 
@@ -171,30 +203,38 @@ fn prepare<'a, T: Transport>(
     Ok((Turn(exchange), limits))
 }
 
-impl<S: Fn(a2a::Failure)> Runtime<S> {
+impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
     /// Drain at most one queued task using the synthetic gateways for this deployment.
     /// An answer is released only after its terminal transaction commits.
     pub async fn run_fixture(
         &self,
         worker: Uuid,
-        transport: impl Transport,
+        transport: impl Transport + Sync,
         project: &Policy,
     ) -> Result<Option<Outcome>, storage::Error> {
-        self.run(worker, transport, project)
-            .await
-            .inspect_err(|_| (self.security)(a2a::Failure::StorageUnavailable))
+        match self.run(worker, transport, project).await {
+            Err(storage::Error::Cancelled) => Ok(Some(Err(Stop::Cancelled))),
+            Err(e) => {
+                if !matches!(e, storage::Error::StaleRevision) {
+                    (self.security)(a2a::Failure::StorageUnavailable);
+                }
+                Err(e)
+            }
+            outcome => outcome,
+        }
     }
 
     async fn run(
         &self,
         worker: Uuid,
-        transport: impl Transport,
+        transport: impl Transport + Sync,
         project: &Policy,
     ) -> Result<Option<Outcome>, storage::Error> {
         let queue = Queue {
             pool: &self.pool,
             service: &service(),
         };
+        queue.recover_one().await?;
         // Sample before claiming so time spent acquiring and loading counts too.
         let started = Instant::now();
         let Some((mut lease, version)) = claim_pinned(&queue, worker).await? else {
@@ -209,6 +249,14 @@ impl<S: Fn(a2a::Failure)> Runtime<S> {
             version.content.get(),
             &version.reference.digest,
         )?;
+        let transport = Guard {
+            queue: &queue,
+            alarm: &self.security,
+            run: lease.run_id,
+            owner: lease.lease_owner,
+            epoch: lease.lease_epoch,
+            transport,
+        };
         let resources = discover(&lease, transport, &deadline).await;
         let prepared = match &resources {
             Ok((client, discovery)) => prepare(&snapshot, client, discovery, &lease.input, project),

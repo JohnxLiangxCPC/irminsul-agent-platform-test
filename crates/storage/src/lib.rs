@@ -44,6 +44,8 @@ impl Role {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("task cancelled")]
+    Cancelled,
     #[error("project access denied")]
     Forbidden,
     #[error("unsafe application database role")]

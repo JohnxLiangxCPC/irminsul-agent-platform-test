@@ -106,7 +106,7 @@ fn status(error: Error) -> StatusCode {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Forbidden => StatusCode::FORBIDDEN,
         Error::StaleRevision => StatusCode::PRECONDITION_FAILED,
-        Error::Conflict => StatusCode::CONFLICT,
+        Error::Conflict | Error::Cancelled => StatusCode::CONFLICT,
         Error::Definition(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Error::InvalidKey => StatusCode::BAD_REQUEST,
         Error::UnsafeRole | Error::Database(_) | Error::IncompleteWrite | Error::CorruptVersion => {

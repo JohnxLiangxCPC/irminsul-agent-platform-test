@@ -34,7 +34,13 @@ pub struct UserClient<T>(Session<T>);
 #[serde(rename_all = "lowercase")]
 pub enum TaskState {
     Submitted,
+    Working,
+    #[serde(rename = "cancel_requested")]
+    CancelRequested,
+    Completed,
     Cancelled,
+    Failed,
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +48,7 @@ pub struct TaskView {
     pub id: String,
     pub agent: String,
     pub status: TaskState,
+    pub answer: Option<String>,
 }
 
 impl<T: Transport> UserClient<T> {
@@ -90,7 +97,9 @@ impl<T: Transport> UserClient<T> {
         .body(vec![])
         .map_err(|_| Error::Binding)?;
         let view = self.task_request(req).await?;
-        if view.id != id || (cancel && view.status != TaskState::Cancelled) {
+        if view.id != id
+            || (cancel && matches!(view.status, TaskState::Submitted | TaskState::Working))
+        {
             return Err(Error::Malformed);
         }
         Ok(view)
@@ -99,7 +108,14 @@ impl<T: Transport> UserClient<T> {
     async fn task_request(&self, req: Request<Vec<u8>>) -> Result<TaskView, Error> {
         let bytes = self.0.send(Gateway::Agent, req).await?;
         let task: TaskView = serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
-        if !identifier(&task.id) || !identifier(&task.agent) {
+        if !identifier(&task.id)
+            || !identifier(&task.agent)
+            || (task.status == TaskState::Completed) != task.answer.is_some()
+            || task
+                .answer
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 4096 || s.contains('\0'))
+        {
             return Err(Error::Malformed);
         }
         Ok(task)

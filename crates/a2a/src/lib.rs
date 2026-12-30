@@ -1,4 +1,4 @@
-//! Private gateway-v1 binding. Only authenticated SendMessage is enabled.
+//! Private gateway-v1 binding. Authenticated submission, query and cancellation.
 //! The signature covers the route, protocol version and exact JSON body.
 
 use axum::{
@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use contracts::TaskStatus;
 use ring::hmac;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,8 +34,23 @@ pub struct Submission {
     pub version_id: Uuid,
 }
 
+pub struct Lookup {
+    pub runtime_task_id: Uuid,
+    pub platform_task_id: String,
+    pub subject: String,
+    pub version_id: Uuid,
+    pub expires_at: i64,
+    pub cancel: bool,
+}
+
+enum Call {
+    Submit(Submission),
+    Control(Lookup),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Failure {
+    NotFound,
     Unauthenticated,
     Forbidden,
     InvalidRequest,
@@ -44,6 +60,7 @@ pub enum Failure {
 
 pub trait Ingress: Send + Sync + 'static {
     fn accept(&self, message: Submission) -> impl Future<Output = Result<Uuid, Failure>> + Send;
+    fn task(&self, request: Lookup) -> impl Future<Output = Result<TaskStatus, Failure>> + Send;
     /// The security sink receives codes only, including pre-authentication failures.
     fn report(&self, reason: Failure);
 }
@@ -96,9 +113,16 @@ struct Rpc {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Params {
-    message: Message,
-    metadata: Delegation,
+#[serde(untagged)]
+enum Params {
+    Submit {
+        message: Message,
+        metadata: Delegation,
+    },
+    Control {
+        id: Uuid,
+        metadata: Delegation,
+    },
 }
 
 #[derive(Deserialize)]
@@ -145,7 +169,7 @@ fn one<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 impl<I: Ingress> Endpoint<I> {
-    fn verify(&self, h: &HeaderMap, body: &[u8]) -> Result<(String, Submission), Failure> {
+    fn verify(&self, h: &HeaderMap, body: &[u8]) -> Result<(String, Call), Failure> {
         use Failure::*;
         let signature = one(h, "authorization")
             .and_then(|s| s.strip_prefix("Fixture-HMAC "))
@@ -160,20 +184,12 @@ impl<I: Ingress> Endpoint<I> {
             return Err(InvalidRequest);
         }
         let rpc: Rpc = serde_json::from_slice(body).map_err(|_| InvalidRequest)?;
-        let message = rpc.params.message;
-        let [part] = message.parts;
-        if rpc.jsonrpc != "2.0"
-            || rpc.method != "SendMessage"
-            || !identifier(&rpc.id)
-            || message.role != "ROLE_USER"
-            || !identifier(&message.message_id)
-            || part.text.trim().is_empty()
-            || part.text.len() > 65536
-            || part.text.contains('\0')
-        {
+        if rpc.jsonrpc != "2.0" || !identifier(&rpc.id) {
             return Err(InvalidRequest);
         }
-        let grant = rpc.params.metadata;
+        let grant = match &rpc.params {
+            Params::Submit { metadata, .. } | Params::Control { metadata, .. } => metadata,
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Forbidden)?
@@ -192,18 +208,71 @@ impl<I: Ingress> Endpoint<I> {
         {
             return Err(Forbidden);
         }
-        Ok((
-            rpc.id,
-            Submission {
+        let call = match (rpc.method.as_str(), rpc.params) {
+            (
+                "SendMessage",
+                Params::Submit {
+                    message,
+                    metadata: grant,
+                },
+            ) => {
+                let [part] = message.parts;
+                if message.role != "ROLE_USER"
+                    || !identifier(&message.message_id)
+                    || part.text.trim().is_empty()
+                    || part.text.len() > 65536
+                    || part.text.contains('\0')
+                {
+                    return Err(InvalidRequest);
+                }
+                Call::Submit(Submission {
+                    platform_task_id: grant.platform_task_id,
+                    subject: grant.subject,
+                    operation_id: message.message_id,
+                    input: part.text,
+                    expires_at: grant.expires_at,
+                    version_id: self.version,
+                })
+            }
+            (
+                "GetTask" | "CancelTask",
+                Params::Control {
+                    id,
+                    metadata: grant,
+                },
+            ) => Call::Control(Lookup {
+                runtime_task_id: id,
                 platform_task_id: grant.platform_task_id,
                 subject: grant.subject,
-                operation_id: message.message_id,
-                input: part.text,
-                expires_at: grant.expires_at,
                 version_id: self.version,
-            },
-        ))
+                expires_at: grant.expires_at,
+                cancel: rpc.method == "CancelTask",
+            }),
+            _ => return Err(InvalidRequest),
+        };
+        Ok((rpc.id, call))
     }
+}
+
+fn project(id: Uuid, status: TaskStatus) -> Value {
+    let state = match status {
+        TaskStatus::Submitted => "TASK_STATE_SUBMITTED",
+        TaskStatus::Working | TaskStatus::CancelRequested => "TASK_STATE_WORKING",
+        TaskStatus::Completed(_) => "TASK_STATE_COMPLETED",
+        TaskStatus::Failed => "TASK_STATE_FAILED",
+        TaskStatus::Cancelled => "TASK_STATE_CANCELED",
+        TaskStatus::Unknown => "TASK_STATE_UNSPECIFIED",
+    };
+    let mut task = json!({"id":id,"contextId":id,"status":{"state":state}});
+    match status {
+        TaskStatus::Completed(answer) => {
+            task["artifacts"] = json!([{"artifactId":"answer","parts":[{"text":answer}]}])
+        }
+        TaskStatus::CancelRequested => task["metadata"] = json!({"cancelRequested":true}),
+        TaskStatus::Unknown => task["metadata"] = json!({"outcome":"unknown"}),
+        _ => (),
+    }
+    task
 }
 
 async fn send<I: Ingress>(
@@ -219,11 +288,16 @@ async fn send<I: Ingress>(
         }
     };
     let result = async {
-        let (id, message) = state.verify(&headers, &body)?;
-        let task = state.ingress.accept(message).await?;
-        Ok(json!({"jsonrpc":"2.0","id":id,"result":{"task":{
-            "id":task, "contextId":task,"status":{"state":"TASK_STATE_SUBMITTED"}
-        }}}))
+        let (id, call) = state.verify(&headers, &body)?;
+        let result = match call {
+            Call::Submit(message) => {
+                json!({"task":project(state.ingress.accept(message).await?,TaskStatus::Submitted)})
+            }
+            Call::Control(lookup) => {
+                project(lookup.runtime_task_id, state.ingress.task(lookup).await?)
+            }
+        };
+        Ok(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
     .await;
     let response = match result {
@@ -232,6 +306,7 @@ async fn send<I: Ingress>(
             state.ingress.report(failure);
             match failure {
                 Failure::Unauthenticated => StatusCode::UNAUTHORIZED,
+                Failure::NotFound => StatusCode::NOT_FOUND,
                 Failure::Forbidden => StatusCode::FORBIDDEN,
                 Failure::InvalidRequest => StatusCode::BAD_REQUEST,
                 Failure::Conflict => StatusCode::CONFLICT,

@@ -1,3 +1,6 @@
+#[path = "control.rs"]
+mod control;
+
 use super::*;
 use axum::http::Response;
 use celestia_client::{Audience, Gateway, Grant, Reply, Transport};

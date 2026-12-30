@@ -1,4 +1,6 @@
 //! Atomic task admission and fenced claims. Inputs live only in checkpoints.
+mod control;
+pub use control::TaskRef;
 mod execution;
 use crate::{Error, Identity, Role, ScopedTx};
 use execution::Attempt;
@@ -151,7 +153,7 @@ impl Queue<'_> {
         let lease: Option<Lease> = sqlx::query_as(
             "WITH due AS (
                 SELECT r.id FROM irminsul.runs r
-                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.deadline > clock_timestamp()
+                WHERE r.tenant_id=$1 AND r.project_id=$2 AND NOT r.cancel_requested AND r.deadline > clock_timestamp()
                   AND (r.state='queued' OR (r.state='running' AND r.lease_until <= clock_timestamp()))
                   AND NOT EXISTS (SELECT 1 FROM irminsul.steps s
                       WHERE (s.tenant_id,s.project_id,s.run_id)=(r.tenant_id,r.project_id,r.id))
@@ -182,7 +184,7 @@ impl Queue<'_> {
     /// A stale worker cannot revive a lease, even if its worker ID was reused.
     pub async fn renew(&self, lease: &mut Lease) -> Result<(), Error> {
         let mut tx = self.begin().await?;
-        let version = tx.fence(lease).await?;
+        let (version, _) = tx.fence(lease).await?;
         tx.commit().await?;
         lease.state_version = version;
         Ok(())
@@ -190,14 +192,14 @@ impl Queue<'_> {
 }
 
 impl ScopedTx {
-    async fn fence(&mut self, lease: &Lease) -> Result<i64, Error> {
+    async fn fence(&mut self, lease: &Lease) -> Result<(i64, bool), Error> {
         let scope = &self.identity.scope;
-        sqlx::query_scalar(
+        let updated = sqlx::query_as(
             "UPDATE irminsul.runs SET state_version=state_version+1,
                 lease_until=least(deadline,clock_timestamp()+interval '15 seconds')
              WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND state='running'
                AND lease_owner=$4 AND lease_epoch=$5 AND state_version=$6
-               AND lease_until > clock_timestamp() RETURNING state_version",
+               AND lease_until > clock_timestamp() RETURNING state_version, cancel_requested",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
@@ -206,8 +208,25 @@ impl ScopedTx {
         .bind(lease.lease_epoch)
         .bind(lease.state_version)
         .fetch_optional(&mut *self.tx)
-        .await?
-        .ok_or(Error::StaleRevision)
+        .await?;
+        if let Some(row) = updated {
+            return Ok(row);
+        }
+        let cancelled: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM irminsul.runs WHERE tenant_id=$1 AND project_id=$2
+             AND id=$3 AND lease_epoch=$4 AND state='cancelled')",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(lease.run_id)
+        .bind(lease.lease_epoch)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        Err(if cancelled {
+            Error::Cancelled
+        } else {
+            Error::StaleRevision
+        })
     }
 
     async fn runtime_event(

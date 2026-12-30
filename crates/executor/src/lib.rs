@@ -11,6 +11,7 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
+    Cancelled,
     ModelLimit,
     ToolLimit,
     Deadline,
@@ -28,6 +29,7 @@ pub enum Stop {
 impl Stop {
     pub fn code(self) -> &'static str {
         match self {
+            Self::Cancelled => "cancelled",
             Self::ModelLimit => "model_limit",
             Self::ToolLimit => "tool_limit",
             Self::Deadline => "deadline",

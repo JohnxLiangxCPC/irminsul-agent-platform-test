@@ -34,6 +34,7 @@ pub(super) struct Task {
     request: Request,
     created_ms: u64,
     cancelled: bool,
+    dispatch_closed: bool,
     runtime_id: Option<String>,
 }
 
@@ -61,7 +62,9 @@ impl World {
         }
         self.tasks
             .iter()
-            .find(|t| Some(t.id.as_str()) == id && t.owner == owner && !t.cancelled)
+            .find(|t| {
+                Some(t.id.as_str()) == id && t.owner == owner && !t.cancelled && !t.dispatch_closed
+            })
             .map(|t| t.id.as_str())
             .ok_or(StatusCode::FORBIDDEN)
     }
@@ -108,6 +111,7 @@ async fn submit(
                 key: key.into(),
                 created_ms: world.now_ms,
                 cancelled: false,
+                dispatch_closed: false,
                 runtime_id: None,
             });
             &world.tasks[i]
@@ -121,8 +125,9 @@ async fn submit(
         }
         Ok(task.view())
     });
-    if response.status().is_success()
-        && let (Some(Extension(route)), Some((id, owner, text))) = (route, pending)
+    // LostReply runs the admission callback but drops the acknowledgement.
+    // Forward admitted work even when that reply will be a timeout.
+    if let (Some(Extension(route)), Some((id, owner, text))) = (route, pending)
         && let Err(status) = route.forward(&f, id, owner, text).await
     {
         return ([("x-fixture-revision", crate::REVISION)], status).into_response();

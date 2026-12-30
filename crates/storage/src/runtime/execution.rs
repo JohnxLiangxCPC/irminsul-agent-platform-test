@@ -63,8 +63,11 @@ impl Journal for Execution<'_> {
             return Err(Error::IncompleteWrite);
         }
         let mut tx = self.queue.begin().await?;
-        let version = tx.fence(self.lease).await?;
+        let (version, cancel) = tx.fence(self.lease).await?;
         let scope = &self.queue.service.scope;
+        if cancel {
+            return Err(Error::Cancelled);
+        }
         let (kind, event) = match action {
             Action::Model => ("model", "model_intent"),
             Action::Read => ("read", "read_intent"),
@@ -93,8 +96,14 @@ impl Journal for Execution<'_> {
 
     async fn completed(&mut self) -> Result<(), Error> {
         let mut tx = self.queue.begin().await?;
-        let version = tx.fence(self.lease).await?;
+        let (version, cancel) = tx.fence(self.lease).await?;
         self.resolve(&mut tx, "completed", "accepted").await?;
+        if cancel {
+            tx.close_run(self.lease.run_id, "cancelled", "run_cancelled", "cancelled")
+                .await?;
+            tx.commit().await?;
+            return Err(Error::Cancelled);
+        }
         tx.commit().await?;
         self.lease.state_version = version;
         self.pending = None;
@@ -103,16 +112,22 @@ impl Journal for Execution<'_> {
 
     async fn finish(&mut self, result: &Outcome) -> Result<(), Error> {
         let mut tx = self.queue.begin().await?;
-        let version = tx.fence(self.lease).await?;
+        let (version, cancel) = tx.fence(self.lease).await?;
         let scope = &self.queue.service.scope;
         let run = self.lease.run_id;
         let (state, event, reason) = match result {
             Ok(_) => ("completed", "run_completed", "answered"),
             Err(Stop::Unconfirmed) => ("unknown", "run_unknown", Stop::Unconfirmed.code()),
+            Err(_) if cancel => ("cancelled", "run_cancelled", "cancelled"),
             Err(reason) => ("failed", "run_failed", reason.code()),
         };
         if self.pending.is_some() {
-            let last = self.resolve(&mut tx, state, reason).await?;
+            let step_state = if cancel && state == "cancelled" {
+                "failed"
+            } else {
+                state
+            };
+            let last = self.resolve(&mut tx, step_state, reason).await?;
             if let Ok(answer) = result {
                 let saved = sqlx::query(
                     "INSERT INTO irminsul.checkpoints (tenant_id,project_id,run_id,ordinal,payload)
@@ -152,6 +167,9 @@ impl Journal for Execution<'_> {
         tx.commit().await?;
         self.lease.state_version = version;
         self.pending = None;
+        if state == "cancelled" {
+            return Err(Error::Cancelled);
+        }
         Ok(())
     }
 }

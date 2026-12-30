@@ -52,6 +52,30 @@ impl<S: Fn(Failure) + Send + Sync + 'static> Ingress for Runtime<S> {
             })
     }
 
+    async fn task(&self, request: a2a::Lookup) -> Result<contracts::TaskStatus, Failure> {
+        let queue = Queue {
+            pool: &self.pool,
+            service: &service(),
+        };
+        let task = storage::runtime::TaskRef {
+            environment: "sandbox".into(),
+            deployment: a2a::DEPLOYMENT.into(),
+            version_id: request.version_id,
+            subject: request.subject,
+            platform_task_id: request.platform_task_id,
+            runtime_task_id: request.runtime_task_id,
+            expires_at: request.expires_at,
+        };
+        queue
+            .task(&task, request.cancel)
+            .await
+            .map_err(|e| match e {
+                storage::Error::NotFound => Failure::NotFound,
+                storage::Error::Forbidden => Failure::Forbidden,
+                _ => Failure::StorageUnavailable,
+            })
+    }
+
     fn report(&self, reason: Failure) {
         (self.security)(reason)
     }
