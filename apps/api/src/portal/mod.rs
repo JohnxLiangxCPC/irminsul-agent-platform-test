@@ -337,14 +337,17 @@ async fn authenticate(
     let logout = request.uri().path() == "/auth/logout" && request.method() == "POST";
     // A second tab may have replaced the cookie since this view was opened.
     // Reject its stale proof without removing the new session's cookie.
+    let workflow =
+        web.site == Site::Studio && request.uri().path().starts_with("/api/v1/workflows/");
     let bound_read = reading
-        && headers.contains_key("x-csrf-token")
-        && (web.site == Site::Portal
-            || request.uri().path().starts_with("/api/v1/skills/")
-            || request
-                .uri()
-                .path()
-                .starts_with("/api/v1/skill-submissions"));
+        && (workflow
+            || headers.contains_key("x-csrf-token")
+                && (web.site == Site::Portal
+                    || request.uri().path().starts_with("/api/v1/skills/")
+                    || request
+                        .uri()
+                        .path()
+                        .starts_with("/api/v1/skill-submissions")));
     if !reading || bound_read {
         let valid = token
             .zip(single(headers, "x-csrf-token"))

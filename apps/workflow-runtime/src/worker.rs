@@ -91,11 +91,14 @@ impl<G: Gateways> Runtime<G> {
             return Ok(true);
         };
         db.commit().await?;
-        let Some((db, current, _)) = self.fenced(&r, attempt).await? else {
+        let Some((mut db, current, _)) = self.fenced(&r, attempt).await? else {
             return Ok(true);
         };
+        let scenario = db.scenario(&current).await?;
         db.commit().await?;
         let request = Request {
+            ordinal: current.ordinal,
+            scenario,
             subject: r.subject.clone(),
             task: r.task_id.clone(),
             run: r.run_id,

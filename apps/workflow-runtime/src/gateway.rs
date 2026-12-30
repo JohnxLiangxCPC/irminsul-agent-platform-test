@@ -1,38 +1,8 @@
 //! Offline contracts for the two gateway doubles. No provider, tool server,
 //! arbitrary destination, credential or network client belongs in this worker.
-use contracts::{Uuid, catalog::Catalog, pr};
+use contracts::Uuid;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use workflow::{Limits, Policy};
-
-pub struct Authority {
-    pub catalog: Catalog,
-    pub policy: Policy,
-    pub schemas: BTreeMap<(String, String), Value>,
-}
-
-impl Authority {
-    pub fn fixture() -> Self {
-        Self {
-            catalog: pr::fixture_catalog(),
-            policy: Policy {
-                version: "workflow-sandbox-v1".into(),
-                limits: Limits {
-                    max_cost_units: Some(100_000),
-                    ..Limits::default()
-                },
-                max_output_tokens: 1024,
-                max_read_bytes: 32768,
-                gates: BTreeMap::new(),
-            },
-            schemas: BTreeMap::from([(
-                ("engineering".into(), "github__read_pr".into()),
-                json!({"type":"object","additionalProperties":false,"required":["number"],
-                       "properties":{"number":{"type":"integer","minimum":1}}}),
-            )]),
-        }
-    }
-}
+pub use workflow::fixture::Authority;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -56,6 +26,8 @@ pub enum Call {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub scenario: String,
+    pub ordinal: i32,
     pub subject: String,
     pub task: String,
     pub run: Uuid,
@@ -104,9 +76,27 @@ impl Gateways for Sandbox {
     }
     fn cancel(&self, _: Uuid) {} // Both doubles complete synchronously.
     async fn dispatch(&self, r: Request) -> Reply {
-        if r.subject != "alice" || r.task.is_empty() {
+        if !matches!(r.subject.as_str(), "alice" | "author") || r.task.is_empty() {
             return Reply::Denied;
         }
+        let scores: &[i32] = match r.scenario.as_str() {
+            "denied" if matches!(r.call, Call::Read { .. }) => return Reply::Denied,
+            "retry" if matches!(r.call, Call::Read { .. }) && r.ordinal == 1 => {
+                return Reply::NotStarted;
+            }
+            "invalid" if matches!(r.call, Call::Model { .. }) => {
+                return Reply::Result {
+                    bytes: b"{}".to_vec(),
+                    receipt: r.attempt,
+                    tokens: 1,
+                    cost: 1,
+                };
+            }
+            "alternating" => &[40, 61, 45, 70, 75],
+            "stalled" => &[65, 65, 64, 65],
+            "pass" => &[95],
+            _ => &[65, 82, 95],
+        };
         let (value, tokens) = match &r.call {
             Call::Read { target, schema, .. }
                 if target == "fixture-pr-read"
@@ -129,7 +119,7 @@ impl Gateways for Sandbox {
                     "research" => json!({"notes":"Check the previous deployment."}),
                     "writer" => json!({"draft":format!("Recovery guide {}",r.iteration)}),
                     "review" => {
-                        json!({"score":match r.iteration {1=>65,2=>82,_=>95},"feedback":"Verify rollback."})
+                        json!({"score":scores.get(r.iteration as usize-1).copied().unwrap_or(95),"feedback":"Verify rollback."})
                     }
                     _ => return Reply::Denied,
                 },

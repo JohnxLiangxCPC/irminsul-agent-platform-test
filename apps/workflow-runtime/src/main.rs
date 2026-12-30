@@ -63,9 +63,13 @@ async fn main() -> Result<(), &'static str> {
     });
     let drain = async {
         while stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
-            if !ready(&pool).await || !matches!(worker.tick().await, Ok(true)) {
-                sleep(Duration::from_millis(250)).await;
+            if ready(&pool).await {
+                if worker.studio(key).await.is_err() {
+                    eprintln!("workflow preview unavailable")
+                }
+                let _ = worker.tick().await;
             }
+            sleep(Duration::from_millis(125)).await;
         }
     };
     let (result, _) = tokio::join!(async { server.await }, drain);

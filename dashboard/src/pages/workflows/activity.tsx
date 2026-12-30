@@ -1,0 +1,346 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { CircleStop, Play, RefreshCw } from "lucide-preact";
+import * as sdk from "@irminsul/sdk/studio";
+import { Failure } from "../../api/studio";
+import { ScalarEdit, Select } from "./controls";
+import { title, type Field, type Scalar } from "./model";
+
+type Preview = sdk.WorkflowPreview;
+type Revision = sdk.WorkflowRevision;
+type Scenario = sdk.TestWorkflowData["body"]["scenario"];
+const phases = {
+  queued: "等待受理",
+  working: "執行中",
+  succeeded: "已完成",
+  failed: "執行失敗",
+  review_required: "需人工檢視",
+  cancelled: "已取消",
+  timed_out: "已逾時",
+};
+const reasons: Record<string, string> = {
+  no_improvement: "分數持續未改善",
+  invalid_result: "回傳內容不符合結構",
+  gateway_denied: "閘道拒絕",
+  not_started: "確認未執行，可重試",
+};
+const pending = (view: Preview) => ["queued", "working"].includes(view.phase);
+const request = { throwOnError: true } as const;
+const scenes: [Scenario, string][] = [
+  ["default", "一般 · 65 → 82 → 95"],
+  ["pass", "首輪通過 · 95"],
+  ["alternating", "交替返回 · 最多五輪"],
+  ["stalled", "連續未改善"],
+  ["retry", "讀取逾時後重試"],
+  ["denied", "工具拒絕存取"],
+  ["invalid", "無效的模型輸出"],
+];
+
+function History({ view }: { view: Preview }) {
+  const activity = view.activity;
+  if (!activity) return <p>等待執行紀錄。請確認私有工作節點已啟動。</p>;
+  const { visits, limits, result } = activity;
+  return (
+    <>
+      {result && (
+        <dl class="wf-answer">
+          {Object.entries(result).map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{String(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p>
+        檢查點 {activity.revision} · 剩餘 {Math.ceil(activity.remainingMs / 1000)} 秒
+      </p>
+      {visits.map((v, i) => {
+        const prev = visits[i - 1],
+          group = v.region ? "第 " + v.iteration + " 輪 · " + v.region : "一般步驟";
+        return (
+          <div key={v.revision} class="wf-visit">
+            {(!prev || prev.region !== v.region || prev.iteration !== v.iteration) && <h3>{group}</h3>}
+            <details>
+              <summary>
+                <span>
+                  <b>{title(v.node)}</b> · {v.node}　{v.attempt ? "嘗試 " + v.attempt : "本機"}
+                  {v.rule && <em>{v.rule}</em>}
+                </span>
+                <small>
+                  {prev ? title(prev.node) : "開始"} → {title(v.node)} → {v.target ? title(v.target) : v.state}
+                </small>
+                <small>
+                  檢查點 {v.revision} · {v.state}　{v.reason && (reasons[v.reason] ?? v.reason)}
+                </small>
+                <small>
+                  剩餘 {limits.maxAttempts - v.attempts} 次 · {limits.maxTokens - v.tokens} Token ·{" "}
+                  {limits.maxCostUnits - v.cost} 費用單位
+                </small>
+              </summary>
+              <dl>
+                {[
+                  ["造訪", v.visit],
+                  ["操作", v.operation],
+                  ["嘗試", v.attemptId],
+                  ["閘道", v.gateway],
+                  ["回執", v.receipt],
+                  ["策略", v.strategy],
+                  ["原因", v.reason],
+                ].map(
+                  ([k, value]) =>
+                    value && (
+                      <div key={k}>
+                        <dt>{k}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ),
+                )}
+              </dl>
+            </details>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function initial(k: string, f: Field): Scalar {
+  if (f.type === "integer") return k === "number" ? 123 : f.min;
+  if (f.type === "boolean") return true;
+  if (f.type === "choice") return f.values[0];
+  return k === "brief" ? "撰寫可復原的部署指南" : "";
+}
+
+export function Trial({
+  head,
+  name,
+  task,
+  enabled,
+  deny,
+}: {
+  head?: Revision;
+  name: string;
+  task?: string;
+  enabled: boolean;
+  deny: () => void;
+}) {
+  const graph = head?.document.spec,
+    entry = graph?.nodes[graph.entry];
+  const fields = entry?.kind === "input" ? entry.fields : {};
+  const hasRead = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpRead");
+  const [input, setInput] = useState<Record<string, Scalar>>({});
+  const [scenario, setScenario] = useState<Scenario>("default");
+  const [id, setId] = useState(task);
+  const [view, setView] = useState<Preview>();
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const operation = useRef({ body: "", key: "" }),
+    generation = useRef(0);
+  const [cycle, refresh] = useState(0);
+  function fail(e: unknown) {
+    const status = e instanceof Failure ? e.status : 0;
+    if (status === 401 || status === 403) deny();
+    if ([401, 403, 404].includes(status)) setView(undefined);
+    if (status === 404) {
+      setId(undefined);
+      history.replaceState(null, "", "#workflows/" + name);
+    }
+    setError(
+      status === 422
+        ? "輸入不符合結構，請檢查欄位與長度。"
+        : status === 404
+          ? "找不到可存取的任務或版本。"
+          : "無法更新測試，請檢查權限與連線。",
+    );
+  }
+  useEffect(() => {
+    if (!id || busy) return;
+    const current = ++generation.current;
+    let timer: number | undefined;
+    async function inspect(count: number) {
+      try {
+        if (!id || !/^([0-9a-f]{8}-[0-9a-f-]{27})$/i.test(id)) throw new Failure(404);
+        const { data } = await sdk.inspectWorkflow({ ...request, path: { id } });
+        if (current !== generation.current) return;
+        setView(data);
+        setError("");
+        if (pending(data)) {
+          if (count < 60) timer = window.setTimeout(() => void inspect(count + 1), 300);
+          else setError("已暫停更新。確認 workflow-runtime 已啟動後，請重新整理。");
+        }
+      } catch (e) {
+        if (current === generation.current) fail(e);
+      }
+    }
+    void inspect(0);
+    return () => {
+      generation.current++;
+      clearTimeout(timer);
+    };
+  }, [id, busy, cycle]);
+
+  async function run() {
+    if (!enabled || !head?.candidate || busy) return;
+    const body = {
+      scenario,
+      input: Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, input[k] ?? initial(k, f!)])),
+    };
+    const stamp = JSON.stringify([head.candidate, body]);
+    if (operation.current.body !== stamp) operation.current = { body: stamp, key: crypto.randomUUID() };
+    generation.current++;
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await sdk.testWorkflow({
+        ...request,
+        path: { id: head.candidate },
+        body,
+        headers: { "Idempotency-Key": operation.current.key },
+      });
+      operation.current.body = "";
+      setView(undefined);
+      setId(data.task_id);
+      history.replaceState(null, "", "#workflows/" + name + "/" + data.task_id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function stop() {
+    if (!id || busy) return;
+    generation.current++;
+    setBusy(true);
+    try {
+      setView((await sdk.stopWorkflow({ ...request, path: { id } })).data);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div class="wf-split">
+      <section class="card">
+        <h2>測試輸入</h2>
+        <p>使用隔離的模擬閘道，僅支援範例模型節點。請勿輸入機密。</p>
+        {!enabled && <p>先儲存並註冊目前的版本，才能送出測試。</p>}
+        {hasRead && <p>PR 123 觸發高風險，124 觸發低風險。</p>}
+        <fieldset disabled={!enabled || busy || (!!view && pending(view)) || (!!id && !view)}>
+          {Object.entries(fields).map(([k, f]) => {
+            if (!f) return null;
+            const value = input[k] ?? initial(k, f),
+              set = (v: Scalar) => setInput({ ...input, [k]: v });
+            return f.type === "choice" ? (
+              <Select key={k} label={k} value={String(value)} options={f.values} set={set} />
+            ) : (
+              <ScalarEdit key={k} label={k} value={value} set={set} />
+            );
+          })}
+          <Select
+            label="測試情境"
+            value={scenario}
+            options={scenes
+              .filter(
+                ([k]) =>
+                  k === "default" ||
+                  k === "invalid" ||
+                  (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
+              )
+              .map(([k, label]) => [k, k === "default" && hasRead ? "一般" : label])}
+            set={(v) => setScenario(v as Scenario)}
+          />
+          <button class="primary" onClick={run}>
+            <Play />
+            開始私有測試
+          </button>
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+      </section>
+      <section class="card wf-history">
+        <div class="wf-inline">
+          <h2>執行歷程</h2>
+          {id && (
+            <button aria-label="重新整理歷程" disabled={busy} onClick={() => refresh(cycle + 1)}>
+              <RefreshCw />
+            </button>
+          )}
+        </div>
+        {!id ? (
+          <p>送出測試後，這裡會依輪次顯示節點、嘗試與剩餘預算。</p>
+        ) : (
+          <>
+            <small>任務 {id}</small>
+            {view && (
+              <>
+                <div class="wf-inline">
+                  <strong role="status" data-phase={view.phase}>
+                    {phases[view.phase]}
+                  </strong>
+                  {pending(view) && (
+                    <button disabled={busy || view.stopping} onClick={stop}>
+                      <CircleStop />
+                      {view.stopping ? "取消中" : "取消執行"}
+                    </button>
+                  )}
+                </div>
+                <small>
+                  私有版本 {view.candidate === head?.candidate ? "v" + head?.revision : view.candidate}
+                </small>
+                <History view={view} />
+              </>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function flatten(value: unknown, path = "", fields = new Map<string, string>()) {
+  if (typeof value === "object" && value !== null) {
+    for (const [key, v] of Object.entries(value)) flatten(v, path ? path + "." + key : key, fields);
+    if (!Object.keys(value).length) fields.set(path, JSON.stringify(value));
+  } else
+    fields.set(
+      path,
+      typeof value === "string" && /^(true|false|-?[0-9]+)$/.test(value)
+        ? JSON.stringify(value)
+        : String(value),
+    );
+  return fields;
+}
+
+export function Compare({ rows }: { rows: Revision[] }) {
+  const [head, prev] = rows;
+  if (!prev) return <div class="card">儲存兩個版本後，可比較最近兩次變更。</div>;
+  const a = flatten(prev.document.spec),
+    b = flatten(head.document.spec);
+  const changes = Array.from(new Set([...a.keys(), ...b.keys()])).filter((k) => a.get(k) !== b.get(k));
+  return (
+    <section class="card">
+      <h2>
+        版本比較 · v{prev.revision} → v{head.revision}
+      </h2>
+      <p>最近兩個已儲存版本 · {changes.length} 項差異</p>
+      <div class="wf-pair">
+        {[prev, head].map((v) => (
+          <p key={v.revision}>
+            <strong>v{v.revision}</strong>
+            <br />
+            <small>{v.digest}</small>
+          </p>
+        ))}
+      </div>
+      {changes.map((k) => (
+        <div class="wf-diff" key={k}>
+          <strong>{k}</strong>
+          <div class="wf-pair">
+            <del>{a.get(k) ?? "—"}</del>
+            <ins>{b.get(k) ?? "—"}</ins>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}

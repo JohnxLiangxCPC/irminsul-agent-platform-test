@@ -153,6 +153,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "workflow",
 ]
 
 [[package]]
@@ -2699,6 +2700,7 @@ name = "workflow-runtime"
 version = "0.1.0"
 dependencies = [
  "a2a",
+ "api",
  "axum",
  "contracts",
  "hex",

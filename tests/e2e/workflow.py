@@ -4,9 +4,10 @@ import json
 import os
 import secrets
 import shutil
+import time
 import uuid
 
-from compose import ROOT, Stack, command, sql
+from compose import ROOT, Stack, command, request, sql, website
 
 
 def secret(directory, name, value):
@@ -31,7 +32,10 @@ def install(dev, directory):
         INSERT INTO irminsul.connections(tenant_id,project_id,slug,secret_ref)
             VALUES ('demo','review','sandbox','secret://fixture') ON CONFLICT DO NOTHING;
         INSERT INTO irminsul.connection_grants
-            SELECT 'demo','review','alice',id FROM irminsul.connections WHERE slug='sandbox';
+            SELECT 'demo','review',actor_id,id FROM irminsul.connections
+            CROSS JOIN (VALUES ('alice'), ('author')) AS actors(actor_id)
+            WHERE tenant_id='demo' AND project_id='review' AND slug='sandbox'
+            ON CONFLICT DO NOTHING;
     """)
 
 
@@ -75,6 +79,44 @@ def agent(name, directory):
     """)
 
 
+def studio(dev):
+    dev.compose("up", "-d", "--wait", "--no-deps", "--build", "test-idp", "api", "studio")
+    directory = ROOT / ".deploy" / dev.name
+    headers = website("studio", directory) | {"content-type": "application/json"}
+    base = "/api/v1/workflows"
+
+    def call(path, data=None, method=None, **extra):
+        response, body = request("studio", directory, base + path, headers | extra,
+                                 body=data, method=method)
+        assert response["cache-control"] == "no-store"
+        return json.loads(body)
+
+    def wait(path, ready):
+        for _ in range(100):
+            view = call(path)
+            if ready(view):
+                return view
+            time.sleep(0.2)
+        raise RuntimeError("Workflow projection timed out")
+
+    draft = "/drafts/pr-risk"
+    document = (ROOT / "spec/fixtures/workflows/pr-risk.json").read_bytes().ljust(128 * 1024)
+    key = {"Idempotency-Key": str(uuid.uuid4()), "If-Match": '"0"'}
+    assert call("/check", document)["valid"]
+    assert call(draft, document, "PUT", **key)["revision"] == 1
+    frozen = call(draft + "/register", b"", **{"If-Match": '"1"'})
+    registered = wait(draft, lambda rows: rows[0]["state"] == "registered")
+    assert registered[0]["candidate"] == frozen["candidate"]
+    task = call("/candidates/" + frozen["candidate"] + "/tests",
+                json.dumps({"input": {"number": 123, "repository": "demo/review"}, "scenario": "default"}),
+                **{"Idempotency-Key": str(uuid.uuid4())})
+    final = wait("/tests/" + task["task_id"], lambda row: row["phase"] not in ("queued", "working"))
+    assert final["phase"] == "succeeded"
+    assert final["activity"]["result"]["status"] == "manual review required"
+    assert sql(dev, "SELECT count(*) FROM irminsul.workflow_runs WHERE subject='author'") == "1"
+    print("W02 Studio OIDC author tested a private PR workflow across isolated projects", flush=True)
+
+
 def exercise():
     name = "irminsul-w02-" + secrets.token_hex(6)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "IRMINSUL_", "WORKFLOW_"))}
@@ -114,6 +156,7 @@ def exercise():
         assert sql(dev, "SELECT count(*) FROM irminsul.workflow_transitions WHERE reason='return'") == "2"
         assert sql(dev, "SELECT count(*) FROM irminsul.workflow_attempts WHERE gateway='llm'") == "7"
         print("W02 private workflow completed 12 visits, 2 returns and 7 fixture model calls", flush=True)
+        studio(dev)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 pub mod gateway;
 mod ingress;
 mod plan;
+pub mod studio;
 mod worker;
 
 use contracts::{Uuid, pr};
@@ -75,6 +76,7 @@ impl<G: Gateways> Runtime<G> {
         db.register(
             id,
             Version {
+                subject: "alice".into(),
                 graph: snapshot.canonical().to_vec(),
                 digest: snapshot.digest().into(),
                 binding: binding(&b),
@@ -95,7 +97,7 @@ impl<G: Gateways> Runtime<G> {
     ) -> Result<(Snapshot, Binding), Error> {
         let v = db.version(id).await?;
         let auth = self.gateway.authority();
-        if subject != "alice"
+        if subject != v.subject
             || db.grant(subject, &auth.catalog.connection_ref).await? != Some(v.connection_id)
         {
             return Err(Error::Forbidden);

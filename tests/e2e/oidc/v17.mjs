@@ -203,6 +203,12 @@ async function checkBrowser(browser) {
     { ...author, origin: portal }, { origin: studio, cookie: author.cookie },
   ]) assert.equal((await direct(studio, drafts, { ...headers, ...key }, draft)).status, 403);
   assert.equal((await direct(studio, drafts, { ...author, ...key }, draft)).status, 201);
+  const workflow = "/api/v1/workflows/drafts/revise-guide";
+  assert.equal((await direct(portal, workflow, user)).status, 404);
+  assert.equal((await direct(studio, workflow, { cookie: author.cookie })).status, 401);
+  assert.equal((await direct(studio, workflow, { ...author, "x-csrf-token": "stale" })).status, 401);
+  // This north/review identity has no demo sandbox grant.
+  assert.equal((await direct(studio, workflow, author)).status, 403);
   const skill = readFileSync("spec/fixtures/skills/code-review.json", "utf8");
   const json = { ...key, "content-type": "application/json" };
   const draftPath = "/api/v1/skills/code-review/draft";

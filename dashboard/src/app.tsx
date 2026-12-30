@@ -10,6 +10,8 @@ import { Playground } from "./pages/playground";
 import { Releases } from "./pages/releases";
 import { Skills } from "./pages/skills";
 import { Runs } from "./pages/runs";
+import { Workflow } from "lucide-preact";
+import { Workflows } from "./pages/workflows";
 import "./studio.css";
 import "./activity.css";
 
@@ -38,6 +40,7 @@ const pages = {
   releases: [Layers3, "Releases"],
   runs: [History, "Runs"],
   skills: [BookOpen, "Skills"],
+  workflows: [Workflow, "Workflows"],
 } as const;
 
 function currentPage() {
@@ -71,7 +74,7 @@ function App({ logout }: { logout: () => void }) {
   // Publisher-only identities can open Releases without author catalog grants.
   const releases = page === "releases";
   const skills = page === "skills";
-  const requiresCatalog = !releases && !skills;
+  const requiresCatalog = !releases && !skills && page !== "workflows";
   useEffect(() => {
     if (requiresCatalog && !catalog) void refresh();
   }, [requiresCatalog]);
@@ -109,6 +112,7 @@ function App({ logout }: { logout: () => void }) {
       <div class="workspace">
         {releases && <Releases/>}
         {skills && <Skills/>}
+        {page === "workflows" && <Workflows key={id} id={id} task={task}/>}
         {requiresCatalog && status && <Notice status={status} retry={refresh}/>}
         {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
         {!status && catalog && page === "runs" && <Runs id={id} key={id} sessions={catalog.report.sessions}/>}

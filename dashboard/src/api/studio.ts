@@ -13,8 +13,8 @@ client.interceptors.error.use((error, response, request) =>
 let csrf: string | undefined;
 client.interceptors.request.use(request => {
   const path = new URL(request.url).pathname;
-  const skillRead = path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
-  if (csrf && (request.method !== "GET" || skillRead)) request.headers.set("X-CSRF-Token", csrf);
+  const privateRead = path.startsWith("/api/v1/workflows/") || path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
+  if (csrf && (request.method !== "GET" || privateRead)) request.headers.set("X-CSRF-Token", csrf);
   return request;
 });
 

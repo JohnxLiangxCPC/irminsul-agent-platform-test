@@ -1,0 +1,207 @@
+//! Studio requests are scoped by the authenticated server identity. No
+//! browser can supply a grant, registration state or gateway address.
+use crate::agents::{Caller, expected_revision, key, status};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use sqlx::PgPool;
+use storage::workflows::Editor;
+use uuid::Uuid;
+use workflow::{Environment, Snapshot, fixture::Authority};
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route("/api/v1/workflows/check", post(check))
+        .route("/api/v1/workflows/drafts/{name}", get(read).put(save))
+        .route("/api/v1/workflows/drafts/{name}/register", post(freeze))
+        .route("/api/v1/workflows/candidates/{id}/tests", post(submit))
+        .route("/api/v1/workflows/tests/{id}", get(inspect).delete(cancel))
+}
+type Answer = Result<Json<Value>, StatusCode>;
+
+async fn editor(pool: &PgPool, caller: &Caller) -> Result<Editor, StatusCode> {
+    let who = &caller.0;
+    if who.scope.tenant != "demo"
+        || who.scope.project != "review"
+        || !matches!(who.actor.as_str(), "author" | "alice")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Editor::begin(pool, who).await.map_err(status)
+}
+
+fn compile(raw: &[u8]) -> Result<Snapshot, workflow::Error> {
+    let auth = Authority::fixture();
+    workflow::compile(
+        raw,
+        &Environment {
+            scope: &auth.catalog.scope,
+            catalog: &auth.catalog,
+            schemas: &auth.schemas,
+            policy: &auth.policy,
+        },
+    )
+    .map(|pair| pair.0)
+}
+
+fn operation(headers: &HeaderMap) -> Result<Uuid, StatusCode> {
+    key(headers)?
+        .parse::<Uuid>()
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
+async fn check(c: Caller, State(pool): State<PgPool>, body: Bytes) -> Answer {
+    let db = editor(&pool, &c).await?;
+    let result = compile(&body);
+    db.finish(
+        "workflow_check",
+        if result.is_ok() { "verified" } else { "denied" },
+        None,
+    )
+    .await
+    .map_err(status)?;
+    Ok(Json(match result {
+        Ok(s) => json!({"valid":true,"digest":s.digest()}),
+        Err(e) => json!({"valid":false,"reason":e.to_string()}),
+    }))
+}
+
+async fn read(c: Caller, State(pool): State<PgPool>, Path(name): Path<String>) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let rows = db.revisions(&name, None).await.map_err(status)?;
+    db.finish("workflow_read", "allowed", None)
+        .await
+        .map_err(status)?;
+    Ok(Json(json!(rows)))
+}
+
+async fn save(
+    c: Caller,
+    State(pool): State<PgPool>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let key = operation(&headers)?;
+    let expected =
+        if headers.get_all("if-match").iter().count() == 1 && headers["if-match"] == "\"0\"" {
+            0
+        } else {
+            expected_revision(&headers)?
+        };
+    if expected == i64::MAX {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let Ok(s) = compile(&body) else {
+        db.finish("workflow_edit", "denied", Some(key))
+            .await
+            .map_err(status)?;
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    if s.name() != name {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let document: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let result = db.save(&name, expected, key, document, s.digest()).await;
+    db.finish(
+        "workflow_edit",
+        if result.is_ok() { "saved" } else { "denied" },
+        Some(key),
+    )
+    .await
+    .map_err(status)?;
+    Ok(Json(
+        json!({"revision":result.map_err(status)?,"digest":s.digest()}),
+    ))
+}
+
+async fn freeze(
+    c: Caller,
+    State(pool): State<PgPool>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let revision = expected_revision(&headers)?;
+    let candidate = db.freeze(&name, revision).await.map_err(status)?;
+    db.finish("workflow_freeze", "queued", Some(candidate))
+        .await
+        .map_err(status)?;
+    Ok(Json(json!({"candidate":candidate})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    input: Box<RawValue>,
+    scenario: String,
+}
+
+async fn submit(
+    c: Caller,
+    State(pool): State<PgPool>,
+    Path(candidate): Path<Uuid>,
+    headers: HeaderMap,
+    Json(test): Json<Submission>,
+) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let key = operation(&headers)?;
+    let document = db.authorized(candidate).await.map_err(status)?;
+    let s =
+        compile(document.to_string().as_bytes()).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    if !matches!(
+        test.scenario.as_str(),
+        "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid"
+    ) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let record = s
+        .result(&s.graph().entry, test.input.get().as_bytes())
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    if record
+        .values()
+        .any(|v| v.as_str().is_some_and(|s| s.contains('\0')))
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let task = db
+        .submit(candidate, key, json!(record), &test.scenario)
+        .await
+        .map_err(status)?;
+    db.finish("workflow_preview", "queued", Some(task))
+        .await
+        .map_err(status)?;
+    Ok(Json(json!({"task_id":task})))
+}
+
+async fn activity(c: Caller, pool: PgPool, id: Uuid, cancel: bool) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let row = db.preview(id, cancel).await.map_err(status)?;
+    db.finish(
+        if cancel {
+            "workflow_stop"
+        } else {
+            "workflow_history"
+        },
+        "allowed",
+        Some(id),
+    )
+    .await
+    .map_err(status)?;
+    Ok(Json(json!(row)))
+}
+async fn inspect(c: Caller, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Answer {
+    activity(c, pool, id, false).await
+}
+async fn cancel(c: Caller, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Answer {
+    activity(c, pool, id, true).await
+}

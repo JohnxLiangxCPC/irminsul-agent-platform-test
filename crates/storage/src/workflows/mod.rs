@@ -1,15 +1,18 @@
 //! A single locked run is the unit of serialization. Never hold the
 //! transaction across gateway I/O. Only the workflow login can see these rows.
 mod journal;
+mod studio;
 use super::{Error, Identity, ScopedTx};
 pub use journal::*;
 use serde_json::{Value, json};
 use sqlx::{PgPool, types::Uuid};
+pub use studio::*;
 
 pub struct Store(ScopedTx);
 
 #[derive(sqlx::FromRow)]
 pub struct Version {
+    pub subject: String,
     pub graph: Vec<u8>,
     pub digest: String,
     pub binding: Value,
@@ -105,25 +108,27 @@ impl Store {
     }
 
     pub async fn version(&mut self, id: Uuid) -> Result<Version, Error> {
-        sqlx::query_as("SELECT graph,digest,binding,connection_id FROM irminsul.workflow_versions WHERE version_id=$1")
+        sqlx::query_as("SELECT subject,graph,digest,binding,connection_id FROM irminsul.workflow_versions WHERE version_id=$1")
             .bind(id).fetch_optional(&mut *self.0.tx).await?.ok_or(Error::NotFound)
     }
 
     pub async fn register(&mut self, id: Uuid, version: Version) -> Result<(), Error> {
         let changed = sqlx::query(
-            "INSERT INTO irminsul.workflow_versions(version_id,graph,digest,binding,connection_id)
-            VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            "INSERT INTO irminsul.workflow_versions(version_id,graph,digest,binding,connection_id,subject)
+            VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(&version.graph)
         .bind(&version.digest)
         .bind(&version.binding)
         .bind(version.connection_id)
+        .bind(&version.subject)
         .execute(&mut *self.0.tx)
         .await?;
         if changed.rows_affected() == 0 {
             let prior = self.version(id).await?;
-            if prior.digest != version.digest
+            if prior.subject != version.subject
+                || prior.digest != version.digest
                 || prior.graph != version.graph
                 || prior.binding != version.binding
                 || prior.connection_id != version.connection_id

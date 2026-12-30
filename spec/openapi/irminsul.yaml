@@ -5,6 +5,107 @@ info:
   description: Same-origin browser operations under a server-verified session and project.
 servers: [{ url: / }]
 paths:
+  /api/v1/workflows/check:
+    post:
+      operationId: checkWorkflow
+      requestBody: { $ref: '#/components/requestBodies/Workflow' }
+      responses:
+        '200':
+          description: Scoped compiler result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: { type: boolean }
+                  digest: { type: string }
+                  reason: { type: string }
+  /api/v1/workflows/drafts/{name}:
+    parameters:
+      - { $ref: '#/components/parameters/WorkflowName' }
+    get:
+      operationId: readWorkflow
+      responses:
+        '200':
+          description: Current and preceding author revisions
+          content:
+            application/json:
+              schema: { type: array, maxItems: 2, items: { $ref: '#/components/schemas/WorkflowRevision' } }
+    put:
+      operationId: saveWorkflow
+      parameters:
+        - { $ref: '#/components/parameters/Key' }
+        - { name: If-Match, in: header, required: true, schema: { type: string, pattern: '^"[0-9]+"$' } }
+      requestBody: { $ref: '#/components/requestBodies/Workflow' }
+      responses:
+        '200':
+          description: Saved revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, digest]
+                properties:
+                  revision: { type: integer }
+                  digest: { type: string }
+        '412': { description: Stale revision }
+        '422': { description: Invalid workflow }
+  /api/v1/workflows/drafts/{name}/register:
+    post:
+      operationId: registerWorkflow
+      parameters:
+        - { $ref: '#/components/parameters/WorkflowName' }
+        - { $ref: '#/components/parameters/Match' }
+      responses:
+        '200':
+          description: Frozen revision awaiting private registration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidate]
+                properties:
+                  candidate: { type: string, format: uuid }
+  /api/v1/workflows/candidates/{id}/tests:
+    post:
+      operationId: testWorkflow
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input, scenario]
+              additionalProperties: false
+              properties:
+                input: { type: object, additionalProperties: true }
+                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid] }
+      responses:
+        '200':
+          description: Idempotent private task request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task_id]
+                properties:
+                  task_id: { type: string, format: uuid }
+  /api/v1/workflows/tests/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      operationId: inspectWorkflow
+      responses:
+        '200': { $ref: '#/components/responses/WorkflowTask' }
+    delete:
+      operationId: stopWorkflow
+      description: Request cancellation while preserving the run history
+      responses:
+        '200': { $ref: '#/components/responses/WorkflowTask' }
   /api/v1/me:
     get:
       operationId: readStudioSession
@@ -767,6 +868,7 @@ paths:
         '404': { description: Release unavailable }
 components:
   parameters:
+    WorkflowName: { name: name, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-zA-Z0-9_-]{0,63}$' } }
     ImportChannel: { name: channel, in: path, required: true, schema: { type: string, enum: [api, git] } }
     BeforeSubmission:
       name: before
@@ -790,6 +892,11 @@ components:
     Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
     Match: { name: If-Match, in: header, required: true, schema: { type: string, pattern: '^"[1-9][0-9]*"$' } }
   requestBodies:
+    Workflow:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Workflow' }
     SkillImport:
       required: true
       description: Send the raw package for api or only the configured source alias for git.
@@ -814,6 +921,11 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Agent' }
   responses:
+    WorkflowTask:
+      description: Author-scoped private activity projection
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/WorkflowPreview' }
     SkillSaved:
       description: Private revision receipt
       headers:
@@ -858,6 +970,62 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Revision' }
   schemas:
+    Workflow: { $ref: '../../contracts/schemas/workflow-v1.json' }
+    WorkflowRevision:
+      type: object
+      required: [revision, document, digest, candidate, state]
+      properties:
+        revision: { type: integer }
+        document: { $ref: '#/components/schemas/Workflow' }
+        digest: { type: string }
+        candidate: { type: [string, 'null'] }
+        state: { type: [string, 'null'], enum: [pending, registered, refused, null] }
+    WorkflowPreview:
+      type: object
+      required: [task_id, candidate, phase, stopping]
+      properties:
+        task_id: { type: string, format: uuid }
+        candidate: { type: string, format: uuid }
+        run_id: { type: [string, 'null'] }
+        phase: { type: string, enum: [queued, working, succeeded, failed, review_required, cancelled, timed_out] }
+        stopping: { type: boolean }
+        activity:
+          type: [object, 'null']
+          required: [visits, revision, limits, remainingMs]
+          properties:
+            revision: { type: integer }
+            remainingMs: { type: integer }
+            result: { type: object, additionalProperties: true }
+            limits:
+              type: object
+              required: [maxAttempts, maxTokens, maxCostUnits]
+              properties:
+                maxAttempts: { type: integer }
+                maxTokens: { type: integer }
+                maxCostUnits: { type: integer }
+            visits: { type: array, maxItems: 101, items: { $ref: '#/components/schemas/WorkflowVisit' } }
+    WorkflowVisit:
+      type: object
+      required: [node, visit, iteration, revision, state, attempts, tokens, cost, operation]
+      properties:
+        node: { type: string }
+        visit: { type: string }
+        state: { type: string }
+        operation: { type: string }
+        iteration: { type: integer }
+        revision: { type: integer }
+        attempts: { type: integer }
+        tokens: { type: integer }
+        cost: { type: integer }
+        region: { type: [string, 'null'] }
+        attemptId: { type: [string, 'null'] }
+        receipt: { type: [string, 'null'] }
+        gateway: { type: [string, 'null'] }
+        target: { type: [string, 'null'] }
+        rule: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+        strategy: { type: [string, 'null'] }
+        attempt: { type: [integer, 'null'] }
     SkillPackage: { $ref: '../schemas/skill-package-v1.json' }
     SkillRevision:
       type: object

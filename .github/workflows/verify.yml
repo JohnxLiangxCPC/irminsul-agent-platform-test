@@ -70,3 +70,4 @@ jobs:
         run: |
           bash deploy/stage.sh workflow
           python3 -B -u tests/e2e/workflow.py
+          ci/with-postgres.sh cargo test --locked -p workflow-runtime --test studio studio_browser_workflows -- --ignored --nocapture

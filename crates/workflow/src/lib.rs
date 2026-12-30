@@ -1,6 +1,7 @@
 //! Pure Workflow v1 compilation and transition checks. The caller supplies a
 //! fresh scoped gateway catalog and policy. No node can initiate I/O here.
 mod binding;
+pub mod fixture;
 mod graph;
 mod json;
 mod transition;

@@ -267,7 +267,7 @@ impl<I: Ingress> Endpoint<I> {
             || !bound
             || grant.release != self.release
             || grant.version_id != self.version
-            || grant.subject != "alice"
+            || !(grant.subject == "alice" || (self.card.is_none() && grant.subject == "author"))
             || !identifier(&grant.platform_task_id)
             || grant.expires_at <= now
             || grant.expires_at > now + 300

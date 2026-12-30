@@ -32,6 +32,7 @@ pub fn router(pool: PgPool) -> Router {
 pub(super) fn routes(pool: PgPool, versions: MethodRouter<PgPool>) -> Router {
     Router::new()
         .merge(crate::skill_drafts::routes())
+        .merge(crate::workflows::routes())
         .route("/api/v1/agents", post(create))
         .route(
             "/api/v1/agents/{id}",

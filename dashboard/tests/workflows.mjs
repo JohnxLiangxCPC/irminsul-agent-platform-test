@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const origin = process.argv[2];
+assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+const executablePath = ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
+assert.ok(executablePath, "Install Chrome or Chromium");
+const browser = await chromium.launch({ executablePath });
+const context = await browser.newContext({ viewport: { width: 1360, height: 960 }, serviceWorkers: "block" });
+const page = await context.newPage();
+page.setDefaultTimeout(10000);
+const errors = [],
+  sent = [];
+page.on("pageerror", (err) => errors.push(err.message));
+page.on("dialog", (dialog) => dialog.accept());
+await context.route("**/*", async (route) => {
+  const req = route.request(),
+    url = new URL(req.url());
+  const workflow = url.pathname.startsWith("/api/v1/workflows/");
+  if (
+    url.origin !== origin ||
+    (!workflow && !["/", "/app.js", "/app.css", "/api/v1/me"].includes(url.pathname))
+  ) {
+    errors.push("Unexpected request");
+    return route.abort();
+  }
+  if (workflow) {
+    if (req.headers()["x-csrf-token"] !== "fixture-only") errors.push("Unbound request");
+    sent.push([req.method(), url.pathname]);
+  }
+  return route.continue();
+});
+
+const button = (name) => page.getByRole("button", { name, exact: true });
+const field = (name) => page.getByLabel(name, { exact: true });
+const click = (name) => button(name).click();
+const shown = (text) => page.getByText(text, { exact: true }).first().waitFor();
+const history = page.locator(".wf-history");
+async function shot(name) {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name);
+  if (process.env.STUDIO_SCREENSHOTS) {
+    await page.screenshot({ path: process.env.STUDIO_SCREENSHOTS + "/" + name + ".png", fullPage: true });
+  }
+}
+async function save() {
+  await click("驗證");
+  await button("驗證通過").waitFor();
+  await click("儲存");
+  await shown("已儲存");
+}
+async function register() {
+  await click("註冊私有版本");
+  await shown("已註冊");
+  await click("私有測試");
+}
+async function run(scenario, phase) {
+  await field("測試情境").selectOption(scenario);
+  const previous = page.url();
+  await click("開始私有測試");
+  await page.waitForURL((url) => url.href !== previous);
+  await history.locator('[data-phase="' + phase + '"]').waitFor();
+}
+async function guide() {
+  await page.goto(origin + "/#workflows");
+  await button("節點 分數路由").waitFor();
+  await shot("guide");
+  for (const [score, destination] of [
+    [0, "返回 研究需求"],
+    [59, "返回 研究需求"],
+    [60, "返回 撰寫草稿"],
+    [89, "返回 撰寫草稿"],
+    [90, "前往 回傳結果"],
+    [100, "前往 回傳結果"],
+  ]) {
+    await field("模擬輸入").fill(String(score));
+    await page.locator(".wf-probe").getByText(destination).waitFor();
+  }
+  await field("improve 上限").fill("90");
+  assert.match(await page.getByRole("alert").innerText(), /重疊/);
+  assert.ok(await button("驗證").isDisabled());
+  await field("improve 上限").fill("89");
+  await click("連接返回 improve");
+  await click("節點 接收輸入");
+  assert.match(await page.getByRole("alert").innerText(), /較早/);
+  await click("節點 研究需求");
+  assert.equal(await field("improve 目標").inputValue(), "return/research");
+  await click("步驟");
+  await click("連接返回 improve");
+  await page.locator(".wf-list button").filter({ hasText: "writer" }).first().press("Enter");
+  assert.equal(await field("improve 目標").inputValue(), "return/writer");
+  await page.getByText(/迴圈與返回內容/).click();
+  assert.equal(await field("返回內容").inputValue(), "feedback");
+  await field("返回內容").selectOption("append");
+  await field("保留筆數").fill("2");
+  await field("返回內容").selectOption("feedback");
+  await click("畫布");
+  await save();
+  await click("節點 撰寫草稿");
+  assert.equal(await field("模型別名").inputValue(), "review-fast");
+  await field("模型指令").fill("Improve the deployment guide.");
+  await click("私有測試");
+  assert.ok(await button("開始私有測試").isDisabled());
+  await click("流程設計");
+  await save();
+  await click("版本比較");
+  await shown("nodes.writer.instructions");
+  await shown("Improve the deployment guide.");
+  await click("流程設計");
+  await register();
+  await run("default", "succeeded");
+  await shown("Recovery guide 3");
+  assert.equal(
+    await history
+      .locator("h3")
+      .filter({ hasText: /第 \d 輪/ })
+      .count(),
+    3,
+  );
+  assert.equal(await history.locator(".wf-visit").count(), 12);
+  assert.equal(await history.locator("em").filter({ hasText: "improve" }).count(), 2);
+  assert.match(await history.innerText(), /剩餘.*Token/);
+  await history.locator("details summary").nth(1).click();
+  await shown("回執");
+  await shot("history");
+  await page.reload();
+  await shown("Recovery guide 3");
+  await run("stalled", "review_required");
+  assert.match(await history.innerText(), /分數持續未改善/);
+  await run("alternating", "working");
+  await history.getByText(/第 2 輪/).waitFor();
+  await click("取消執行");
+  await shown("已取消");
+}
+async function pr() {
+  await field("切換流程").selectOption("pr-risk");
+  await button("節點 風險判斷").waitFor();
+  await shot("pr");
+  await click("節點 分析風險");
+  await field("diff 來源").selectOption("");
+  assert.match(await page.getByRole("alert").innerText(), /上游欄位/);
+  await field("diff 來源").selectOption("read.text");
+  await click("節點 讀取變更");
+  assert.equal(await field("唯讀 MCP 工具").inputValue(), "github__read_pr");
+  await field("number 來源").selectOption("start.repository");
+  await click("驗證");
+  assert.match(await page.getByRole("alert").innerText(), /結構|型別/);
+  await field("number 來源").selectOption("start.number");
+  await click("節點 整理報告");
+  await click("新增節點");
+  await click("欄位對應");
+  await field("節點識別碼").fill("note");
+  await click("加入節點");
+  await field("text 來源").selectOption("low.message");
+  await click("節點 回傳結果");
+  await field("report 來源").selectOption("note.text");
+  await save();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("mobile");
+  await register();
+  await field("number").fill("123");
+  await run("default", "succeeded");
+  await shown("manual review required");
+  await field("number").fill("124");
+  await run("default", "succeeded");
+  await shown("reviewed");
+  assert.match(await history.innerText(), /note/);
+  await run("denied", "failed");
+  assert.match(await history.innerText(), /閘道拒絕/);
+  await run("invalid", "review_required");
+  assert.match(await history.innerText(), /回傳內容不符合/);
+  await run("retry", "succeeded");
+  assert.match(await history.innerText(), /嘗試 2/);
+  await shot("mobile-history");
+}
+try {
+  await guide();
+  await pr();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 8);
+  assert.equal(sent.filter(([method]) => method === "DELETE").length, 1);
+  assert.deepEqual(errors, []);
+  console.log("Workflow Studio verified both graphs, eight private tasks and cancellation during re-entry");
+} catch (e) {
+  console.error(errors, (await page.locator("body").innerText()).slice(0, 950));
+  throw e;
+} finally {
+  await browser.close();
+}

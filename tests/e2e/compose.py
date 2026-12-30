@@ -41,7 +41,7 @@ def command(*args, cwd=ROOT, env=None, reject=False, stdin=None):
     return p.stdout.strip()
 
 
-def request(site, directory, path, headers=None, expected=200, body=None):
+def request(site, directory, path, headers=None, expected=200, body=None, *, method=None):
     port = PORTS.get(site, 8310)
     ca = directory / ("portal.crt" if site == "portal" else "studio.crt")
     # The gateway client has ten seconds to report an unreachable peer.
@@ -50,7 +50,7 @@ def request(site, directory, path, headers=None, expected=200, body=None):
     # Pin the socket to loopback but still verify the certificate and Host.
     conn._create_connection = lambda *args, **kw: socket.create_connection(("127.0.0.1", port), timeout=deadline)
     try:
-        conn.request("GET" if body is None else "POST", path, body=body, headers=headers or {})
+        conn.request(method or ("GET" if body is None else "POST"), path, body=body, headers=headers or {})
         response = conn.getresponse()
         body = response.read()
         assert response.status == expected, f"{site} expected HTTP {expected}, got {response.status}"
