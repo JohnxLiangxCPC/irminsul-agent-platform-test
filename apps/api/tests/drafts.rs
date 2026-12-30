@@ -167,3 +167,152 @@ async fn conditional_draft_routes_and_frozen_lookup(owner: PgPool) -> Result<(),
     assert!(!history.to_string().contains("draft content"));
     Ok(())
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn s01_studio_skill_revisions(owner: PgPool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!(
+        "../../../crates/storage/src/tests/identities.sql"
+    ))
+    .execute(&owner)
+    .await?;
+    let options = owner
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username("irminsul_app")
+        .password(&std::env::var("IRMINSUL_TEST_PASSWORD").unwrap());
+    let router = router(PgPool::connect_with(options).await?);
+    let as_actor = |actor: &str, project: &str| {
+        router.clone().layer(Extension(Identity {
+            actor: actor.into(),
+            scope: ProjectScope {
+                tenant: "north".into(),
+                project: project.into(),
+            },
+        }))
+    };
+    let app = as_actor("alice", "review");
+    let viewer = as_actor("bob", "review");
+    let other = as_actor("alice", "other");
+    let base = "/api/v1/skills";
+    let current = "/api/v1/skills/code-review/draft";
+    let history = "/api/v1/skills/code-review/revisions";
+    let first = "/api/v1/skills/code-review/revisions/1";
+    let sample = include_str!("../../../spec/fixtures/skills/code-review.json");
+    let create = Some("00000000-0000-4000-8000-000000000001");
+    let edit = Some("00000000-0000-4000-8000-000000000002");
+    let next = Some("00000000-0000-4000-8000-000000000003");
+    assert_eq!(
+        call(&router, "POST", base, None, create, sample).await.0,
+        401
+    );
+    assert_eq!(
+        call(&viewer, "POST", base, None, create, sample).await.0,
+        403
+    );
+    for bad in [
+        None,
+        Some("bad-key"),
+        Some("00000000-0000-0000-0000-000000000000"),
+    ] {
+        assert_eq!(call(&app, "POST", base, None, bad, sample).await.0, 400);
+    }
+    for bad in [
+        sample.replace("1.2.0", "latest"),
+        sample.replace("\"version\":", "\"approved\":true,\"version\":"),
+        sample.replace("\"version\":", "\"version\":\"0.0.1\",\"version\":"),
+    ] {
+        let result = call(&app, "POST", base, None, create, &bad).await;
+        assert_eq!(
+            result,
+            (StatusCode::UNPROCESSABLE_ENTITY, None, Value::Null)
+        );
+    }
+    assert_eq!(call(&app, "GET", current, None, None, "").await.0, 404);
+    let saved = call(&app, "POST", base, None, create, sample).await;
+    assert_eq!(saved.0, 201);
+    assert_eq!(saved.1.as_deref(), Some("\"1\""));
+    assert_eq!(saved.2["author"], "alice");
+    assert_eq!(saved.2["version"], "1.2.0");
+    assert!(saved.2.get("package").is_none());
+    let tag = saved.1.as_deref();
+    let changed = sample.replace("Check the attempt limit.", "Check the revised limit.");
+    assert_eq!(
+        call(&app, "POST", base, None, create, &changed).await.0,
+        409
+    );
+    assert_eq!(call(&app, "POST", base, None, next, sample).await.0, 409);
+    for (header, status) in [
+        (None, 428),
+        (Some("W/\"1\""), 400),
+        (Some("*"), 400),
+        (Some("\"01\""), 400),
+    ] {
+        assert_eq!(
+            call(&app, "PUT", current, header, edit, &changed).await.0,
+            status
+        );
+    }
+    assert_eq!(call(&app, "PUT", current, tag, None, &changed).await.0, 400);
+    assert_eq!(
+        call(&viewer, "PUT", current, tag, edit, &changed).await.0,
+        403
+    );
+    assert_eq!(
+        call(&other, "PUT", current, tag, edit, &changed).await.0,
+        404
+    );
+    let revised = call(&app, "PUT", current, tag, edit, &changed).await;
+    assert_eq!(revised.0, 200);
+    assert_eq!(revised.1.as_deref(), Some("\"2\""));
+    assert_eq!(revised.2["revision"], 2);
+    assert_ne!(saved.2["digest"], revised.2["digest"]);
+    assert_eq!(call(&app, "PUT", current, tag, next, sample).await.0, 412);
+    assert_eq!(
+        call(&app, "PUT", current, tag, edit, &changed).await,
+        revised
+    );
+    assert_eq!(call(&app, "POST", base, None, create, sample).await, saved);
+    for path in [current, history, first] {
+        assert_eq!(call(&other, "GET", path, None, None, "").await.0, 404);
+        assert_eq!(call(&viewer, "GET", path, None, None, "").await.0, 403);
+    }
+    let latest = call(&app, "GET", current, None, None, "").await;
+    assert_eq!(latest.1, revised.1);
+    assert_eq!(
+        latest.2["package"],
+        serde_json::from_str::<Value>(&changed).unwrap()
+    );
+    let original = call(&app, "GET", first, None, None, "").await;
+    assert_eq!(original.1, saved.1);
+    assert_eq!(
+        original.2["package"],
+        serde_json::from_str::<Value>(sample).unwrap()
+    );
+    let rows = call(&app, "GET", history, None, None, "").await.2;
+    assert_eq!(rows, serde_json::json!([revised.2, saved.2]));
+    let older = call(&app, "GET", &format!("{history}?before=2"), None, None, "")
+        .await
+        .2;
+    assert_eq!(older, serde_json::json!([saved.2]));
+    assert_eq!(
+        call(&app, "GET", &format!("{history}?before=0"), None, None, "")
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("{history}?project=other"),
+            None,
+            None,
+            ""
+        )
+        .await
+        .0,
+        400
+    );
+    Ok(())
+}

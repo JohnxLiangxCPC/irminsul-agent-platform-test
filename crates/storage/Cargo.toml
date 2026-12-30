@@ -11,6 +11,7 @@ executor = { path = "../executor" }
 publication = { path = "../publication" }
 contracts = { path = "../contracts" }
 definition = { path = "../definition" }
+skills = { path = "../skills" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"

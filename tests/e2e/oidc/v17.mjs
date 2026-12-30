@@ -194,6 +194,18 @@ async function checkBrowser(browser) {
     { ...author, origin: portal }, { origin: studio, cookie: author.cookie },
   ]) assert.equal((await direct(studio, drafts, { ...headers, ...key }, draft)).status, 403);
   assert.equal((await direct(studio, drafts, { ...author, ...key }, draft)).status, 201);
+  const skill = readFileSync("spec/fixtures/skills/code-review.json", "utf8");
+  const json = { ...key, "content-type": "application/json" };
+  const draftPath = "/api/v1/skills/code-review/draft";
+  assert.equal((await direct(portal, "/api/v1/skills", { ...user, ...json }, skill)).status, 404);
+  assert.equal((await direct(studio, "/api/v1/skills", { ...author, ...json, "x-csrf-token": "invalid" }, skill)).status, 403);
+  assert.equal((await direct(studio, "/api/v1/skills", { ...author, ...json }, skill)).status, 201);
+  const staged = await direct(studio, draftPath, author);
+  assert.equal(staged.status, 200);
+  assert.equal(staged.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(staged.body).package, JSON.parse(skill));
+  assert.equal((await direct(portal, draftPath, user)).status, 404);
+  assert.equal((await direct(studio, draftPath, { cookie: forged })).status, 401);
   assert.equal((await direct(portal, "/auth/logout", { ...user, origin: studio }, "")).status, 403);
   assert.equal((await direct(portal, "/portal/v1/me", user)).status, 200);
   for (const [page, origin, path, headers] of [[p, portal, "/portal/v1/me", user], [s, studio, "/api/v1/me", author]]) {

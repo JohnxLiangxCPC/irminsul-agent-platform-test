@@ -5,3 +5,4 @@ pub mod portal;
 pub mod previews;
 pub mod releases;
 pub mod sessions;
+mod skill_drafts;

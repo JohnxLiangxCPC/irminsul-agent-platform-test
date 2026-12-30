@@ -11,6 +11,7 @@ pub mod portal;
 pub mod previews;
 pub mod releases;
 pub mod runtime;
+pub mod skill_drafts;
 
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
@@ -70,6 +71,8 @@ pub enum Error {
     CorruptVersion,
     #[error(transparent)]
     Definition(#[from] definition::CompileError),
+    #[error(transparent)]
+    Skill(#[from] skills::Error),
     #[error("database operation failed")]
     Database(#[from] sqlx::Error),
 }

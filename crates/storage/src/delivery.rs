@@ -28,6 +28,16 @@ pub struct Event {
     pub memory_ref: Option<Uuid>,
     pub memory_policy: Option<String>,
     pub turn_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_source: Option<String>,
 }
 
 pub enum Receipt {

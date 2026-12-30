@@ -2,6 +2,7 @@ mod drafts;
 mod evidence;
 mod portal;
 mod sessions;
+mod skill_drafts;
 
 use super::*;
 use sqlx::postgres::PgPoolOptions;

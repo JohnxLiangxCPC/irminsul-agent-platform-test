@@ -31,6 +31,7 @@ pub fn router(pool: PgPool) -> Router {
 
 pub(super) fn routes(pool: PgPool, versions: MethodRouter<PgPool>) -> Router {
     Router::new()
+        .merge(crate::skill_drafts::routes())
         .route("/api/v1/agents", post(create))
         .route(
             "/api/v1/agents/{id}",
@@ -87,6 +88,13 @@ pub(crate) fn key(headers: &HeaderMap) -> Result<&str, StatusCode> {
 }
 
 fn expected(headers: &HeaderMap, agent_id: Uuid) -> Result<Revision, StatusCode> {
+    Ok(Revision {
+        agent_id,
+        revision: expected_revision(headers)?,
+    })
+}
+
+pub(crate) fn expected_revision(headers: &HeaderMap) -> Result<i64, StatusCode> {
     let mut values = headers.get_all(header::IF_MATCH).iter();
     let tag = values
         .next()
@@ -102,7 +110,7 @@ fn expected(headers: &HeaderMap, agent_id: Uuid) -> Result<Revision, StatusCode>
     if values.next().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(Revision { agent_id, revision })
+    Ok(revision)
 }
 
 pub(crate) fn status(error: Error) -> StatusCode {
@@ -111,7 +119,7 @@ pub(crate) fn status(error: Error) -> StatusCode {
         Error::Forbidden => StatusCode::FORBIDDEN,
         Error::StaleRevision => StatusCode::PRECONDITION_FAILED,
         Error::Conflict | Error::Cancelled => StatusCode::CONFLICT,
-        Error::Definition(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Error::Definition(_) | Error::Skill(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Error::InvalidKey => StatusCode::BAD_REQUEST,
         Error::UnsafeRole | Error::Database(_) | Error::IncompleteWrite | Error::CorruptVersion => {
             eprintln!("API storage or integrity check failed");
