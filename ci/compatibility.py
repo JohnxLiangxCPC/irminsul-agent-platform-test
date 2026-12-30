@@ -128,7 +128,23 @@ def check_draft_history(receipts, *, actor, name, settings, reasons, listing, au
             raise ValueError("inconsistent draft event")
 
 
-def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency, posted):
+def match_posted_request(usage, request_id, *, task_id, currency, posted):
+    """Expect one posted model attempt in this synthetic profile, joined by request."""
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ValueError("missing model request")
+    charge, = (row for row in usage if row.get("request_id") == request_id)
+    if "task_id" not in charge or charge["task_id"] != task_id:
+        raise ValueError("request on unexpected task")
+    for key in ("id", "attempt_id"):
+        value = charge.get(key)
+        if not isinstance(value, str) or not value.strip() or sum(row.get(key) == value for row in usage) != 1:
+            raise ValueError(f"missing or repeated {key}")
+    if (charge.get("state"), charge.get("currency"), charge.get("posted")) != ("posted", currency, posted):
+        raise ValueError("unexpected settlement")
+    return charge
+
+
+def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, model_action, currency, posted):
     """Check one completed fixture task with one posted attempt and a single trace."""
     def identifier(row, name):
         value = row.get(name)
@@ -148,12 +164,6 @@ def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency
             or any(project.get(k) != task[k] for k in ("agent_id", "version", "state"))):
         raise ValueError("task projection mismatch")
 
-    charge = unique(usage, "task_id", target)
-    for key in ("id", "attempt_id", "request_id"):
-        unique(usage, key, identifier(charge, key))
-    if (charge.get("state"), charge.get("currency"), charge.get("posted")) != ("posted", currency, posted):
-        raise ValueError("unexpected settlement")
-
     events = [row for row in traces if row.get("task_id") == target]
     if not outcomes or len(events) != len(outcomes):
         raise ValueError("incomplete or repeated task events")
@@ -169,3 +179,14 @@ def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency
             raise ValueError("trace detail mismatch")
     if {row["action"]: row["outcome"] for row in events} != outcomes:
         raise ValueError("task action or outcome mismatch")
+
+    model = unique(events, "action", model_action)
+    if model["outcome"] != "completed":
+        raise ValueError("model did not complete")
+    request = model["id"]
+    match_posted_request(usage, request, task_id=target, currency=currency, posted=posted)
+    # A different task or a null task must not conceal a charge for a non-model event.
+    other = {row["id"] for row in events} - {request}
+    if any(row.get("request_id") in other or
+           (row.get("task_id") == target and row.get("request_id") != request) for row in usage):
+        raise ValueError("unexpected charge on review task or tool request")

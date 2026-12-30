@@ -2,7 +2,9 @@
 
 import unittest
 
-from compatibility import check_draft_history, check_matrix, check_review_chain, operation, revision_probes
+from compatibility import (
+    check_draft_history, check_matrix, check_review_chain, match_posted_request, operation, revision_probes,
+)
 
 
 def body(*fields):
@@ -156,13 +158,13 @@ class DraftHistory(unittest.TestCase):
 class ReviewEvidence(unittest.TestCase):
     def setUp(self):
         self.task = dict(task_id="t", state="completed", agent_id="agent", version=2)
-        self.charge = dict(id="charge", task_id="t", request_id="request", attempt_id="attempt",
+        self.charge = dict(id="charge", task_id="t", request_id="1", attempt_id="attempt",
                            state="posted", currency="USD", posted="0.01")
         outcomes = {"read": "completed", "model": "completed", "write": "denied"}
         self.events = [dict(id=str(i), task_id="t", trace_id="trace", action=a, outcome=o)
                        for i, (a, o) in enumerate(outcomes.items())]
         self.record = dict(tasks=[dict(id="t", state="completed", agent_id="agent", version=2)],
-                           usage=[self.charge, dict(task_id=None)], outcomes=outcomes,
+                           usage=[self.charge, dict(task_id=None)], outcomes=outcomes, model_action="model",
                            traces=self.events, detail=self.events[::-1], currency="USD", posted="0.01")
 
     def test_unordered_detail_and_unrelated_records(self):
@@ -180,6 +182,34 @@ class ReviewEvidence(unittest.TestCase):
                        dict(currency="EUR"), dict(posted="0.00"), dict(state="pending")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_review_chain(self.task, **(self.record | dict(usage=[self.charge | change])))
+
+    def test_only_completed_model_request_can_explain_posting(self):
+        read, model, denied = self.events
+        for request in (read["id"], denied["id"], "unrelated"):
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                charge = self.charge | dict(request_id=request)
+                check_review_chain(self.task, **(self.record | dict(usage=[charge])))
+        for task, request in (("t", "extra"), (None, read["id"]), ("other", denied["id"]),
+                              ("other", model["id"])):
+            with self.subTest(task=task, request=request), self.assertRaises(ValueError):
+                extra = dict(id="extra", task_id=task, request_id=request, attempt_id="more")
+                check_review_chain(self.task, **(self.record | dict(usage=[extra, self.charge])))
+        with self.assertRaises(ValueError):
+            check_review_chain(self.task, **(self.record | dict(model_action="write")))
+
+    def test_standalone_completion_requires_explicitly_unassigned_posting(self):
+        text = self.charge | dict(id="single", request_id="completion", attempt_id="standalone", task_id=None)
+
+        def lookup(rows):
+            return match_posted_request(rows, "completion", task_id=None, currency="USD", posted="0.01")
+
+        self.assertEqual(lookup([self.charge, text]), text)
+        missing_task = text.copy()
+        del missing_task["task_id"]
+        for rows in ([self.charge], [missing_task], [text | dict(task_id="t")], [text, text],
+                     [text, self.charge | dict(attempt_id="standalone")], [text | dict(id="")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                lookup(rows)
 
     def test_trace_must_explain_the_exact_task_once(self):
         read, model, denied = self.events
