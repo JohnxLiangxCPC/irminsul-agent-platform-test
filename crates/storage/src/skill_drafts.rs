@@ -1,6 +1,7 @@
 //! Private Skill staging. Only the head moves. Every successful save adds
 //! immutable validated bytes, their author and a delivery-backed audit event.
 mod git;
+pub mod review;
 
 use crate::{Error, Identity, Role, ScopedTx, audit::Admission};
 use serde::Serialize;
@@ -46,6 +47,16 @@ impl Stored {
             return Err(Error::CorruptVersion);
         }
         Ok(checked)
+    }
+
+    fn compare(self, previous: Option<Stored>) -> Result<Comparison, Error> {
+        let old = previous.as_ref().map(Stored::checked).transpose()?;
+        let changes = self.checked()?.changes_from(old.as_ref())?;
+        Ok(Comparison {
+            base: previous.map(|row| row.head),
+            target: self.head,
+            changes,
+        })
     }
 
     fn verify(self) -> Result<Draft, Error> {
@@ -157,14 +168,9 @@ impl SkillStore<'_> {
             Some(n) => Some(tx.snapshot(name, Some(n)).await?),
             None => None,
         };
-        let old = previous.as_ref().map(Stored::checked).transpose()?;
-        let changes = target.checked()?.changes_from(old.as_ref())?;
+        let comparison = target.compare(previous)?;
         tx.commit().await?;
-        Ok(Comparison {
-            base: previous.map(|row| row.head),
-            target: target.head,
-            changes,
-        })
+        Ok(comparison)
     }
 
     /// A cursor is exclusive, so a concurrent edit cannot shift older pages.

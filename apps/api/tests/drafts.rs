@@ -319,3 +319,5 @@ async fn s01_studio_skill_revisions(owner: PgPool) -> Result<(), sqlx::Error> {
 
 #[path = "drafts/imports.rs"]
 mod imports;
+#[path = "drafts/reviews.rs"]
+mod reviews;

@@ -7,7 +7,7 @@ import https from "node:https";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { chromium } from "playwright-core";
-import { skillDrafts } from "./skills.mjs";
+import { skillDrafts, skillReviews } from "./skills.mjs";
 import { authorize, exchange, issuer, publicKey } from "./idp.mjs";
 
 const portal = "https://portal.test";
@@ -95,11 +95,14 @@ async function callbacks() {
   console.log("V17 rejected invalid callbacks, replay, cross-client subjects and open redirects");
 }
 
+let nextSubject;
 function proxy(req, res) {
   const origin = "https://" + req.headers.host;
   if (origin === issuer && req.url.startsWith("/authorize?")) {
     assert.ok(!req.headers.cookie);
-    return res.writeHead(303, { location: authorize(issuer + req.url), "cache-control": "no-store" }).end();
+    const location = authorize(issuer + req.url, nextSubject);
+    nextSubject = undefined;
+    return res.writeHead(303, { location, "cache-control": "no-store" }).end();
   }
   if (!sitePorts.has(origin)) return res.writeHead(404).end();
   const page = origin === portal && /^\/(favorites|agents\/[\w.-]+|tasks(?:\/[\w-]+)?)$/.test(req.url);
@@ -156,9 +159,8 @@ async function login(page, site, origin, project = "review") {
   return headers;
 }
 
-async function checkBrowser(browser) {
+async function isolatedSession(browser, errors) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: "block" });
-  const errors = [];
   context.on("page", page => page.on("pageerror", () => errors.push("page error")));
   await context.route("**/*", route => {
     const req = route.request();
@@ -170,6 +172,12 @@ async function checkBrowser(browser) {
     return route.continue();
   });
   context.setDefaultTimeout(8000);
+  return context;
+}
+
+async function checkBrowser(browser) {
+  const errors = [];
+  const context = await isolatedSession(browser, errors);
   const p = await context.newPage();
   const s = await context.newPage();
   await p.goto(portal + "/auth/callback?code=bad&state=bad");
@@ -207,6 +215,20 @@ async function checkBrowser(browser) {
   assert.equal(staged.headers["cache-control"], "no-store");
   assert.deepEqual(JSON.parse(staged.body).package, JSON.parse(skill));
   await skillDrafts(s, skill);
+  const isolated = await isolatedSession(browser, errors);
+  const peer = await isolated.newPage();
+  nextSubject = "peer";
+  const reviewer = await login(peer, "studio", studio);
+  assert.equal(nextSubject, undefined);
+  const queue = "/api/v1/skill-submissions";
+  assert.equal((await direct(portal, queue, user)).status, 404);
+  assert.equal((await direct(studio, queue, { ...reviewer, "x-csrf-token": "stale" })).status, 401);
+  assert.equal((await direct(studio, draftPath, reviewer)).status, 403);
+  await skillReviews(s, peer);
+  await peer.getByRole("button", { name: "登出" }).click();
+  await peer.getByRole("link", { name: "使用 測試組織 登入" }).waitFor();
+  assert.equal((await direct(studio, queue, reviewer)).status, 401);
+  await isolated.close();
   assert.equal((await direct(portal, draftPath, user)).status, 404);
   assert.equal((await direct(studio, draftPath, { cookie: forged })).status, 401);
   assert.equal((await direct(portal, "/auth/logout", { ...user, origin: studio }, "")).status, 403);

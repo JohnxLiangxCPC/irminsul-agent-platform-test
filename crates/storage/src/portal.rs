@@ -125,7 +125,8 @@ impl Sessions {
             .await?;
         let current = sqlx::query_scalar::<_, bool>(
             "SELECT irminsul.has_role('author') OR irminsul.has_role('publisher')
-                    OR irminsul.has_role('viewer') OR irminsul.has_role('auditor')",
+                    OR irminsul.has_role('viewer') OR irminsul.has_role('auditor')
+                    OR irminsul.has_role('skill_reviewer')",
         )
         .fetch_one(&mut **tx)
         .await?;

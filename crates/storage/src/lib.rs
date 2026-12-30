@@ -30,6 +30,7 @@ pub struct Identity {
 pub enum Role {
     Viewer,
     Author,
+    SkillReviewer,
     Publisher,
     Auditor,
     Delivery,
@@ -41,6 +42,7 @@ impl Role {
         match self {
             Self::Viewer => "viewer",
             Self::Author => "author",
+            Self::SkillReviewer => "skill_reviewer",
             Self::Publisher => "publisher",
             Self::Auditor => "auditor",
             Self::Delivery => "delivery",
@@ -67,6 +69,10 @@ pub enum Error {
     Conflict,
     #[error("invalid idempotency key")]
     InvalidKey,
+    #[error("independent Skill reviewer required")]
+    SelfReview,
+    #[error("Skill admission unavailable")]
+    ApprovalUnavailable,
     #[error("configured Skill source unavailable")]
     SourceUnavailable,
     #[error("frozen content failed verification")]

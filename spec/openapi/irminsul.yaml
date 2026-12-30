@@ -126,6 +126,94 @@ paths:
         '422': { description: Invalid package or source request }
         '428': { description: If-Match required }
         '503': { description: Source or storage unavailable }
+  /api/v1/skills/{name}/submissions:
+    parameters:
+      - $ref: '#/components/parameters/SkillName'
+    get:
+      operationId: skillSubmissions
+      summary: Read the private submission and decision history for one Skill
+      parameters:
+        - $ref: '#/components/parameters/BeforeSubmission'
+      responses:
+        '200': { $ref: '#/components/responses/SkillSubmissions' }
+        '400': { description: Invalid cursor }
+        '403': { description: Project author or Skill reviewer required }
+    post:
+      operationId: submitSkill
+      summary: Submit a validated draft at its exact current revision and digest
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, digest]
+              properties:
+                revision: { type: integer, format: int64, minimum: 1 }
+                digest: { type: string }
+      responses:
+        '201': { $ref: '#/components/responses/SkillReviewReceipt' }
+        '403': { description: Project author required }
+        '404': { description: Unknown draft }
+        '409': { description: Already submitted or conflicting key }
+        '412': { description: Stale revision or digest }
+        '422': { description: Invalid submission }
+  /api/v1/skill-submissions:
+    get:
+      operationId: skillReviewQueue
+      summary: List pending reviews in the current project
+      parameters:
+        - $ref: '#/components/parameters/BeforeSubmission'
+      responses:
+        '200': { $ref: '#/components/responses/SkillSubmissions' }
+        '400': { description: Invalid cursor }
+        '403': { description: Project Skill reviewer required }
+  /api/v1/skill-submissions/{id}:
+    get:
+      operationId: readSkillSubmission
+      summary: Compare against the previous submission or show all files and tools
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: full, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Verified submitted content and current reviewer eligibility
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillReview' }
+        '400': { description: Invalid selection }
+        '403': { description: Project author or Skill reviewer required }
+        '404': { description: Unknown submission }
+  /api/v1/skill-submissions/{id}/decisions:
+    post:
+      operationId: decideSkill
+      summary: Record an independent decision on a pending submission
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, digest, decision, reason]
+              properties:
+                revision: { type: integer, format: int64, minimum: 1 }
+                digest: { type: string }
+                decision: { type: string, enum: [request_changes, reject] }
+                reason: { type: string, minLength: 1, maxLength: 1024 }
+      responses:
+        '200': { $ref: '#/components/responses/SkillReviewReceipt' }
+        '403': { description: Independent project Skill reviewer required }
+        '404': { description: Unknown submission }
+        '409': { description: Conflicting key }
+        '412': { description: Stale or closed submission }
+        '422': { description: Invalid decision or missing reason }
   /api/v1/skills/{name}/revisions/{revision}/diff:
     get:
       operationId: compareSkill
@@ -552,6 +640,11 @@ paths:
 components:
   parameters:
     ImportChannel: { name: channel, in: path, required: true, schema: { type: string, enum: [api, git] } }
+    BeforeSubmission:
+      name: before
+      in: query
+      description: Return up to 50 submissions with a smaller ordinal, newest first
+      schema: { type: integer, format: int64, minimum: 1 }
     SkillName: { name: name, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' } }
     RunId:
       name: id
@@ -607,6 +700,21 @@ components:
                 required: [package]
                 properties:
                   package: { $ref: '#/components/schemas/SkillPackage' }
+    SkillSubmissions:
+      description: Up to 50 submissions in descending ordinal order
+      content:
+        application/json:
+          schema: { type: array, items: { $ref: '#/components/schemas/SkillSubmission' } }
+    SkillReviewReceipt:
+      description: Immutable receipt for this operation, also returned on exact replay
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [submissionId, eventId]
+            properties:
+              submissionId: { type: string, format: uuid }
+              eventId: { type: string, format: uuid }
     Saved:
       description: Stored draft revision
       headers:
@@ -628,6 +736,27 @@ components:
         recordedAtMicros: { type: integer, format: int64 }
         source: { type: string, description: Studio or API channel or Git alias and resolved commit }
         validation: { type: string, const: package-v1 }
+    SkillSubmission:
+      allOf:
+        - $ref: '#/components/schemas/SkillRevision'
+        - type: object
+          required: [id, ordinal, submittedBy, submittedAtMicros, status, eligible, reviewer, decidedAtMicros, reason]
+          properties:
+            id: { type: string, format: uuid }
+            ordinal: { type: integer, format: int64, minimum: 1 }
+            submittedBy: { type: string }
+            submittedAtMicros: { type: integer, format: int64 }
+            status: { type: string, enum: [pending, request_changes, reject, superseded] }
+            eligible: { type: boolean }
+            reviewer: { type: [string, 'null'] }
+            decidedAtMicros: { type: [integer, 'null'], format: int64 }
+            reason: { type: [string, 'null'] }
+    SkillReview:
+      type: object
+      required: [submission, comparison]
+      properties:
+        submission: { $ref: '#/components/schemas/SkillSubmission' }
+        comparison: { $ref: '#/components/schemas/SkillComparison' }
     SkillTool:
       type: object
       required: [namespace, name, effect]

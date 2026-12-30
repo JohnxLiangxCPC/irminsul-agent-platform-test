@@ -12,7 +12,8 @@ client.interceptors.error.use((error, response, request) =>
 
 let csrf: string | undefined;
 client.interceptors.request.use(request => {
-  const skillRead = new URL(request.url).pathname.startsWith("/api/v1/skills/");
+  const path = new URL(request.url).pathname;
+  const skillRead = path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
   if (csrf && (request.method !== "GET" || skillRead)) request.headers.set("X-CSRF-Token", csrf);
   return request;
 });
@@ -164,7 +165,7 @@ export async function readRelease(candidate: sdk.ReleaseCandidate, id: string) {
   return data;
 }
 
-export type { SkillComparison, SkillPackage, SkillRevision } from "@irminsul/sdk/studio";
+export type { SkillComparison, SkillPackage, SkillRevision, SkillReview, SkillSubmission } from "@irminsul/sdk/studio";
 
 export async function skillHistory(name: string, before?: number) {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
@@ -214,4 +215,31 @@ export async function saveSkill(input: SkillInput, operation: string, head?: sdk
   return head ? (await sdk.updateSkillDraft({ ...args, path: { name: head.name },
     headers: { ...headers, ...match(head) } })).data :
     (await sdk.createSkillDraft(args)).data;
+}
+
+export async function submissions(name?: string, before?: number) {
+  const query = { before };
+  return name === undefined ? (await sdk.skillReviewQueue({ ...request, query })).data :
+    (await sdk.skillSubmissions({ ...request, path: { name }, query })).data;
+}
+
+export async function submitSkill({ name, revision, digest }: sdk.SkillRevision, operation: string) {
+  return (await sdk.submitSkill({ ...request, path: { name }, headers: key(operation),
+    body: { revision, digest } })).data;
+}
+
+export async function skillReview(row: sdk.SkillSubmission, full = false) {
+  const { data } = await sdk.readSkillSubmission({ ...request, path: { id: row.id }, query: { full } });
+  const target = data.comparison.target;
+  if (data.submission.id !== row.id || data.submission.digest !== row.digest ||
+      target.name !== row.name || target.revision !== row.revision || target.digest !== row.digest ||
+      data.submission.revision !== row.revision || data.submission.name !== row.name) throw new Failure(412);
+  return data;
+}
+
+export type SkillDecision = sdk.DecideSkillData["body"]["decision"];
+export async function decideSkill({ id, revision, digest }: sdk.SkillSubmission, decision: SkillDecision,
+  reason: string, operation: string) {
+  return (await sdk.decideSkill({ ...request, path: { id }, headers: key(operation),
+    body: { revision, digest, decision, reason } })).data;
 }

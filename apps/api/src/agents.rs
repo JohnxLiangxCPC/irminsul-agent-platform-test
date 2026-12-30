@@ -116,7 +116,7 @@ pub(crate) fn expected_revision(headers: &HeaderMap) -> Result<i64, StatusCode> 
 pub(crate) fn status(error: Error) -> StatusCode {
     match error {
         Error::NotFound => StatusCode::NOT_FOUND,
-        Error::Forbidden => StatusCode::FORBIDDEN,
+        Error::Forbidden | Error::SelfReview | Error::ApprovalUnavailable => StatusCode::FORBIDDEN,
         Error::StaleRevision => StatusCode::PRECONDITION_FAILED,
         Error::Conflict | Error::Cancelled => StatusCode::CONFLICT,
         Error::Definition(_) | Error::Skill(_) => StatusCode::UNPROCESSABLE_ENTITY,

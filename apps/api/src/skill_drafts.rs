@@ -1,4 +1,5 @@
-//! Private, author-only Skill staging on the authenticated Studio router.
+//! Private Skill staging and review on the authenticated Studio router.
+mod review;
 use crate::agents::{Caller, expected_revision, key, status};
 use axum::{
     Json, Router,
@@ -15,6 +16,7 @@ use uuid::Uuid;
 
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .merge(review::routes())
         .route("/api/v1/skills", post(create))
         .route("/api/v1/skills/imports/{channel}", post(import_create))
         .route(
@@ -122,19 +124,23 @@ struct Page {
     before: Option<i64>,
 }
 
+fn cursor(raw: Option<String>) -> Result<Option<i64>, StatusCode> {
+    let page: Page = serde_urlencoded::from_str(raw.as_deref().unwrap_or_default())
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if page.before.is_some_and(|n| n < 1) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(page.before)
+}
+
 async fn history(
     caller: Caller,
     State(pool): State<PgPool>,
     Path(name): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<Revision>>, StatusCode> {
-    let page: Page = serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if page.before.is_some_and(|n| n < 1) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     store(&pool, &caller)
-        .history(&name, page.before)
+        .history(&name, cursor(query)?)
         .await
         .map(Json)
         .map_err(status)

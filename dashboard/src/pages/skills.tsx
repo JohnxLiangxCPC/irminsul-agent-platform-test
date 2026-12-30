@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
-import { ArrowRight, BookOpen, CheckCircle2, FileJson, GitBranch, Pencil, Plus, Save, Upload } from "lucide-preact";
-import { Failure, saveSkill, skillDiff, skillDocument, skillHistory,
+import { BookOpen, Inbox, Send, FileJson, GitBranch, Pencil, Plus, Save, Upload } from "lucide-preact";
+import { Failure, saveSkill, skillDiff, skillDocument, skillHistory, submissions, submitSkill,
   type SkillComparison, type SkillInput, type SkillPackage, type SkillRevision } from "../api/studio";
+import { Changes, ReviewHistory, ReviewQueue, useSubmissions } from "./skill-review";
 import "./skills.css";
 
 const errors: Record<number, string> = {
@@ -14,41 +15,6 @@ const errors: Record<number, string> = {
   503: "目前無法讀取來源或儲存修訂，請稍後重試。",
 };
 
-function Changes({ view }: { view: SkillComparison }) {
-  const { base, target, changes } = view;
-  const { files, toolsAdded, toolsRemoved, previousSummary, changeSummary } = changes;
-  return <section class="card skill-changes" aria-label="修訂內容">
-    <div class="row"><h2>{target.name} · {target.version}</h2>
-      <span class="badge compatible push"><CheckCircle2/>套件驗證通過</span>
-    </div>
-    <p>{target.author} · {new Date(target.recordedAtMicros / 1000).toLocaleString("zh-TW")}</p>
-    <dl>
-      <div><dt>修訂</dt><dd>#{target.revision}</dd></div>
-      <div><dt>來源</dt><dd><code>{target.source}</code></dd></div>
-      <div><dt>內容摘要</dt><dd><code>{target.digest}</code></dd></div>
-    </dl>
-    <h3>變更說明</h3>
-    {base && previousSummary !== changeSummary && <del>{previousSummary}</del>}
-    <p>{changeSummary}</p>
-    <div class="skill-divider row">
-      <h3>{base ? "修訂差異" : "全部內容"}</h3>
-      {base && <span class="row push">#{base.revision} <ArrowRight/> #{target.revision}</span>}
-    </div>
-    {base && base.version !== target.version && <p>版本由 {base.version} 變更為 {target.version}</p>}
-    <h4>工具權限</h4>
-    {toolsAdded.length + toolsRemoved.length === 0 && <p>{base ? "權限未變更" : "未宣告工具"}</p>}
-    {toolsRemoved.map(t => <del key={t.namespace + "/" + t.name}>移除 {t.namespace} / {t.name} · 唯讀</del>)}
-    {toolsAdded.map(t => <ins key={t.namespace + "/" + t.name}>新增 {t.namespace} / {t.name} · 唯讀</ins>)}
-    <h4>檔案 · {files.length}</h4>
-    {!files.length && <p>檔案未變更</p>}
-    {files.map(f => <details key={f.path} open>
-      <summary>{f.after === null ? "刪除" : f.before === null ? "新增" : "修改"}　{f.path}</summary>
-      {f.before !== null && <del>{f.before}</del>}
-      {f.after !== null && <ins>{f.after}</ins>}
-    </details>)}
-  </section>;
-}
-
 export function Skills() {
   const [name, setName] = useState("");
   const [mode, setMode] = useState<"file" | "git">("file");
@@ -60,10 +26,17 @@ export function Skills() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [operation, setOperation] = useState("");
+  const [reviewing, setReviewing] = useState(false);
+  const reviews = useSubmissions();
+  const [submitKey, setSubmitKey] = useState("");
+  const [stale, setStale] = useState(false);
   const head = history[0];
   function reset() {
     setView(undefined);
     setHistory([]);
+    reviews.replace();
+    setSubmitKey("");
+    setStale(false);
     setInput(undefined);
     setEdit(undefined);
     setError("");
@@ -79,6 +52,7 @@ export function Skills() {
     } catch (err) {
       const status = err instanceof Failure ? err.status : 0;
       if (status === 401 || status === 403) reset();
+      if (status === 412) setStale(true);
       setError(errors[status] ?? "操作尚未確認，請重試。");
     } finally {
       setBusy(false);
@@ -87,13 +61,27 @@ export function Skills() {
   async function open(skill: string) {
     const rows = await skillHistory(skill);
     if (!rows.length) throw new Failure(404);
-    const next = await skillDiff(rows[0], rows[1]?.revision);
+    const [next, submitted] = await Promise.all([skillDiff(rows[0], rows[1]?.revision), submissions(skill)]);
     reset();
     setName(skill);
     setHistory(rows);
+    reviews.replace(submitted);
     setMore(rows.length === 50);
     setView(next);
     window.scrollTo(0, 0);
+  }
+  function submit() {
+    void run(async () => {
+      const key = submitKey || crypto.randomUUID();
+      setSubmitKey(key);
+      try {
+        await submitSkill(head, key);
+      } catch (err) {
+        if (!(err instanceof Failure) || err.status !== 409) throw err;
+        // Another author may already have submitted this exact draft.
+      }
+      await open(head.name);
+    });
   }
   function save(value: SkillInput) {
     void run(async () => {
@@ -107,10 +95,14 @@ export function Skills() {
     setEdit(value);
     setOperation("");
   }
+  if (reviewing) return <ReviewQueue back={() => setReviewing(false)}/>;
   return <div class="skills">
     <header>
       <div><h1>Skill 草稿</h1><p>匯入、編輯與比較專案內的私有修訂。</p></div>
-      {head && <button disabled={busy} onClick={reset}><Plus/>新增草稿</button>}
+      <div class="row">
+        {!edit && <button disabled={busy} onClick={() => { reset(); setReviewing(true); }}><Inbox/>審核佇列</button>}
+        {head && <button disabled={busy} onClick={reset}><Plus/>新增草稿</button>}
+      </div>
     </header>
     {error && <div class="warning" role="alert">{error}</div>}
     <fieldset class={"skill-workspace" + (head ? " has-draft" : "")} disabled={busy} aria-busy={busy}>
@@ -149,6 +141,8 @@ export function Skills() {
             <Upload/>{head ? "驗證並新增修訂" : "驗證並建立草稿"}
           </button>
         </section>}
+        {head && !edit && reviews.rows.length > 0 && <ReviewHistory list={reviews}
+          more={() => run(() => reviews.older(head.name))}/>}
         {head && !edit && <section class="card">
           <h2>修訂紀錄</h2>
           <div class="skill-log">{history.map(row => <button class="skill-history" key={row.revision}
@@ -187,8 +181,12 @@ export function Skills() {
             setView(await skillDiff(view.target, view.base ? undefined : view.target.revision - 1)))}>
             {view.base ? "顯示全部內容" : "與前一修訂比較"}
           </button>}
-          {view.target.revision === head.revision && <button class="primary"
+          {view.target.revision === head.revision && <button
             onClick={() => run(async () => modify(await skillDocument(head)))}><Pencil/>編輯草稿</button>}
+          {view.target.revision === head.revision && <button class="primary"
+            disabled={stale || reviews.rows[0]?.revision === head.revision} onClick={submit}>
+            <Send/>{reviews.rows[0]?.revision === head.revision ? "已送審" : "送交審核"}
+          </button>}
         </div>
         <Changes view={view}/>
       </div> : <section class="card skill-guide">

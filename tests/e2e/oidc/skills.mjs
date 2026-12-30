@@ -63,3 +63,68 @@ export async function skillDrafts(page, sample) {
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   console.log("S01 verified private imports, revision history and file differences at 1360 and 375 pixels");
 }
+
+export async function skillReviews(author, peer) {
+  const button = (page, name) => page.getByRole("button", { name, exact: true });
+  const click = (page, name) => button(page, name).click();
+  const shown = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
+  const feedback = "Private feedback · <em>Clarify limits</em>";
+  const history = page => page.getByRole("region", { name: "審核紀錄" });
+  const edit = async text => {
+    await click(author, "編輯草稿");
+    await author.getByLabel("references/checklist.md", { exact: true }).fill(text);
+    await click(author, "儲存修訂");
+    await button(author, "送交審核").waitFor();
+  };
+  const submit = async () => {
+    await click(author, "送交審核");
+    await button(author, "已送審").waitFor();
+    assert.ok(await button(author, "已送審").isDisabled());
+  };
+  await submit();
+  await click(author, "審核佇列");
+  await shown(author, "作者、修改者與送審人無法審核自己的內容。");
+  for (const name of ["要求修改", "拒絕"]) assert.ok(await button(author, name).isDisabled());
+  assert.ok(await author.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await click(author, "返回草稿");
+  await peer.getByRole("link", { name: "Skills", exact: true }).click();
+  await click(peer, "審核佇列");
+  const card = peer.getByRole("region", { name: "修訂內容" });
+  const reason = peer.getByLabel("審核理由");
+  await card.getByText(/^git:review@[a-f0-9]{40,64}$/).waitFor();
+  assert.match(await card.innerText(), /github__list_files/);
+  assert.equal(await card.locator("details").count(), 2);
+  assert.ok(await button(peer, "要求修改").isDisabled());
+  await reason.fill(feedback);
+  await click(peer, "要求修改");
+  await history(peer).getByText(feedback, { exact: true }).waitFor();
+  assert.equal(await history(peer).locator("em").count(), 0);
+  await author.getByLabel("草稿名稱").fill("code-review");
+  await click(author, "開啟");
+  await history(author).getByText(feedback, { exact: true }).waitFor();
+  await edit("# Retry checklist\n\nLimit to three attempts.");
+  await submit();
+  await click(peer, "重新整理");
+  await card.getByText("修訂差異", { exact: true }).waitFor();
+  assert.equal(await card.locator("details").count(), 1);
+  assert.match(await card.locator("ins").innerText(), /three attempts/);
+  await click(peer, "顯示全部內容");
+  await card.getByText("全部內容", { exact: true }).waitFor();
+  assert.equal(await card.locator("details").count(), 2);
+  await reason.fill("Private feedback · obsolete");
+  await edit("# Retry checklist\n\nCount all attempts.");
+  await click(peer, "拒絕");
+  await peer.getByRole("alert").getByText(/送審已失效/).waitFor();
+  assert.equal(await reason.count(), 0);
+  await submit();
+  await click(peer, "重新整理");
+  await history(peer).getByText("已有新修訂").waitFor();
+  await reason.fill("Private feedback · insufficient");
+  await click(peer, "拒絕");
+  await history(peer).getByText("已拒絕").waitFor();
+  await click(peer, "檢視 #2");
+  await card.getByText("#2", { exact: true }).waitFor();
+  assert.equal(await reason.count(), 0);
+  assert.deepEqual(await peer.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  console.log("S02 verified independent review, private feedback, exact diffs and stale-tab denial");
+}

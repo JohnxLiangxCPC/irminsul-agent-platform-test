@@ -1,0 +1,193 @@
+use super::*;
+use serde_json::json;
+
+const SAMPLE: &str = include_str!("../../../../spec/fixtures/skills/code-review.json");
+const QUEUE: &str = "/api/v1/skill-submissions";
+const HISTORY: &str = "/api/v1/skills/code-review/submissions";
+const KEY: Option<&str> = Some("00000000-0000-4000-8000-000000000001");
+const RETRY: Option<&str> = Some("00000000-0000-4000-8000-000000000002");
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn review_routes_enforce_project_identity_and_exact_snapshot(
+    owner: PgPool,
+) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!(
+        "../../../../crates/storage/src/tests/identities.sql"
+    ))
+    .execute(&owner)
+    .await?;
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.project_roles VALUES
+        ('north','review','alice','skill_reviewer'), ('north','review','peer','skill_reviewer'),
+        ('north','other','peer','skill_reviewer')",
+    )
+    .execute(&owner)
+    .await?;
+    let options = owner
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username("irminsul_app")
+        .password(&std::env::var("IRMINSUL_TEST_PASSWORD").unwrap());
+    let routes = router(PgPool::connect_with(options).await?);
+    let actor = |name: &str, project: &str| {
+        routes.clone().layer(Extension(Identity {
+            actor: name.into(),
+            scope: ProjectScope {
+                tenant: "north".into(),
+                project: project.into(),
+            },
+        }))
+    };
+    let author = actor("alice", "review");
+    let peer = actor("peer", "review");
+    let viewer = actor("bob", "review");
+    let foreign = actor("peer", "other");
+    let saved = call(&author, "POST", "/api/v1/skills", None, KEY, SAMPLE).await;
+    assert_eq!(saved.0, 201);
+    let digest = &saved.2["digest"];
+    let pin = json!({"revision":1,"digest":digest}).to_string();
+    assert_eq!(call(&routes, "GET", QUEUE, None, None, "").await.0, 401);
+    assert_eq!(call(&viewer, "GET", QUEUE, None, None, "").await.0, 403);
+    assert_eq!(call(&peer, "POST", HISTORY, None, KEY, &pin).await.0, 403);
+    assert_eq!(
+        call(&author, "POST", HISTORY, None, None, &pin).await.0,
+        400
+    );
+    let stale = json!({"revision":1,"digest":"other"}).to_string();
+    assert_eq!(
+        call(&author, "POST", HISTORY, None, KEY, &stale).await.0,
+        412
+    );
+    let forged = json!({"revision":1,"digest":digest,"approved":true}).to_string();
+    assert_eq!(
+        call(&author, "POST", HISTORY, None, KEY, &forged).await.0,
+        422
+    );
+    let submitted = call(&author, "POST", HISTORY, None, KEY, &pin).await;
+    assert_eq!(submitted.0, 201);
+    assert_eq!(
+        submitted,
+        call(&author, "POST", HISTORY, None, KEY, &pin).await
+    );
+    assert_eq!(
+        call(&author, "POST", HISTORY, None, KEY, &stale).await.0,
+        409
+    );
+    assert_eq!(
+        call(&author, "POST", HISTORY, None, RETRY, &pin).await.0,
+        409
+    );
+
+    let id = submitted.2["submissionId"].as_str().unwrap();
+    let detail = format!("{QUEUE}/{id}");
+    let path = format!("{detail}/decisions");
+    let list = call(&peer, "GET", QUEUE, None, None, "").await.2;
+    assert_eq!(list[0]["id"], id);
+    assert_eq!(list[0]["eligible"], true);
+    assert_eq!(list[0]["status"], "pending");
+    assert_eq!(
+        call(&author, "GET", HISTORY, None, None, "").await.2[0]["eligible"],
+        false
+    );
+    let page = format!("{QUEUE}?before={}", list[0]["ordinal"]);
+    assert_eq!(call(&peer, "GET", &page, None, None, "").await.2, json!([]));
+    assert_eq!(
+        call(&foreign, "GET", QUEUE, None, None, "").await.2,
+        json!([])
+    );
+    assert_eq!(call(&foreign, "GET", &detail, None, None, "").await.0, 404);
+    assert_eq!(call(&viewer, "GET", &detail, None, None, "").await.0, 403);
+    assert_eq!(
+        call(
+            &peer,
+            "GET",
+            &format!("{detail}?project=other"),
+            None,
+            None,
+            ""
+        )
+        .await
+        .0,
+        400
+    );
+    let snapshot = call(&peer, "GET", &detail, None, None, "").await.2;
+    assert_eq!(snapshot["submission"], list[0]);
+    assert_eq!(snapshot["comparison"]["target"], saved.2);
+
+    let mut input = json!({"revision":1,"digest":digest,"decision":"approve"});
+    for app in [&author, &peer, &viewer] {
+        assert_eq!(
+            call(app, "POST", &path, None, KEY, &input.to_string())
+                .await
+                .0,
+            403
+        );
+    }
+    assert_eq!(
+        call(&foreign, "POST", &path, None, KEY, &input.to_string())
+            .await
+            .0,
+        404
+    );
+    for (method, uri) in [
+        ("POST", "/api/v1/skills/code-review/versions"),
+        ("PUT", "/api/v1/skills/code-review/versions/1.2.0"),
+    ] {
+        assert_eq!(call(&author, method, uri, None, None, SAMPLE).await.0, 403);
+    }
+    input["decision"] = json!("request_changes");
+    input["reason"] = json!("  ");
+    assert_eq!(
+        call(&peer, "POST", &path, None, KEY, &input.to_string())
+            .await
+            .0,
+        422
+    );
+    input["reason"] = json!("Private reviewer note");
+    input["reviewer"] = json!("alice");
+    assert_eq!(
+        call(&peer, "POST", &path, None, KEY, &input.to_string())
+            .await
+            .0,
+        422
+    );
+    input.as_object_mut().unwrap().remove("reviewer");
+    let body = input.to_string();
+    let decided = call(&peer, "POST", &path, None, KEY, &body).await;
+    assert_eq!(decided.0, 200);
+    assert_eq!(decided.2["submissionId"], id);
+    assert_ne!(decided.2["eventId"], id);
+    assert_eq!(decided, call(&peer, "POST", &path, None, KEY, &body).await);
+    assert_eq!(call(&peer, "POST", &path, None, RETRY, &body).await.0, 412);
+    assert_eq!(call(&peer, "GET", QUEUE, None, None, "").await.2, json!([]));
+    let history = call(&author, "GET", HISTORY, None, None, "").await.2;
+    assert_eq!(history[0]["reviewer"], "peer");
+    assert_eq!(history[0]["reason"], input["reason"]);
+    assert_eq!(history[0]["status"], input["decision"]);
+
+    let reasons:Vec<String>=sqlx::query_scalar("SELECT reason_code FROM irminsul.audit_events a
+        JOIN irminsul.outbox USING(tenant_id,project_id,event_id) WHERE a.event_type='skill_review_denied'")
+        .fetch_all(&owner).await?;
+    for denial in [
+        "independence_required",
+        "admission_disabled",
+        "direct_release_denied",
+        "unknown_submission",
+        "invalid_review",
+        "role_denied",
+        "stale_review",
+    ] {
+        assert!(reasons.iter().any(|r| r == denial));
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM irminsul.audit_events a
+        JOIN irminsul.outbox USING(tenant_id,project_id,event_id)
+        WHERE operation_id=$1 AND skill_validation='package-v1' AND to_jsonb(a)::text NOT LIKE '%Private reviewer note%'",
+    )
+    .bind(id)
+    .fetch_one(&owner)
+    .await?;
+    assert_eq!(count, 2);
+    Ok(())
+}

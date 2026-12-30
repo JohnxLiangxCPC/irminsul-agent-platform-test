@@ -7,13 +7,16 @@ use tokio::process::Command;
 #[sqlx::test(migrator = "storage::MIGRATOR")]
 #[ignore = "requires built sites, OpenSSL and local Chrome"]
 async fn v17_separate_sites(owner: PgPool) {
-    sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES ('north','review','author-17','author');
+    sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
+            ('north','review','author-17','author'),('north','review','author-17','skill_reviewer'),
+            ('north','review','reviewer-17','skill_reviewer');
         INSERT INTO irminsul.portal_subjects (issuer,external_subject)
-            VALUES ('https://idp.test','user-portal'),('https://idp.test','user-studio');
+            VALUES ('https://idp.test','user-portal'),('https://idp.test','user-studio'),('https://idp.test','user-peer');
         INSERT INTO irminsul.portal_memberships
             (tenant_id,project_id,site,subject_id,display_name,studio_actor)
             SELECT 'north','review','portal',id,'入口使用者',NULL FROM irminsul.portal_subjects WHERE external_subject='user-portal'
-            UNION ALL SELECT 'north','review','studio',id,'測試作者','author-17' FROM irminsul.portal_subjects WHERE external_subject='user-studio';")
+            UNION ALL SELECT 'north','review','studio',id,'測試作者','author-17' FROM irminsul.portal_subjects WHERE external_subject='user-studio'
+            UNION ALL SELECT 'north','review','studio',id,'測試審核者','reviewer-17' FROM irminsul.portal_subjects WHERE external_subject='user-peer';")
         .execute(&owner).await.unwrap();
     let repo = skill_git::Repository::new();
     let rev = repo.commit(
@@ -40,11 +43,31 @@ async fn v17_separate_sites(owner: PgPool) {
                   WHERE event_type IN ('login','logout') AND service IN ('portal','studio')),
                 (SELECT count(*) FROM irminsul.sign_in_failures WHERE reason='callback')",
     ).fetch_one(&owner).await.unwrap();
-    assert_eq!((counts.0, counts.1, counts.2), (0, 1, 4));
+    assert_eq!((counts.0, counts.1, counts.2), (0, 1, 6));
     assert!(counts.3 >= 9);
+    let review: Vec<(String, String)> = sqlx::query_as(
+        "SELECT e.actor_id,e.reason_code FROM irminsul.audit_events e
+         JOIN irminsul.outbox USING (tenant_id,project_id,event_id)
+         WHERE event_type LIKE 'skill_review_%' ORDER BY reason_code,actor_id",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        review,
+        [
+            ("reviewer-17".into(), "reject".into()),
+            ("reviewer-17".into(), "request_changes".into()),
+            ("reviewer-17".into(), "stale_review".into()),
+            ("author-17".into(), "submitted".into()),
+            ("author-17".into(), "submitted".into()),
+            ("author-17".into(), "submitted".into()),
+            ("author-17".into(), "superseded".into()),
+        ]
+    );
     let safe:bool=sqlx::query_scalar("SELECT NOT EXISTS (
-        SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'fixture-secret|user-portal|user-studio|@example|Summarize'
-        UNION ALL SELECT FROM irminsul.sign_in_failures f WHERE row_to_json(f)::text ~ 'fixture-secret|user-portal|user-studio|@example|Summarize')")
+        SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback'
+        UNION ALL SELECT FROM irminsul.sign_in_failures f WHERE row_to_json(f)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback')")
         .fetch_one(&owner).await.unwrap();
     assert!(safe);
 }
