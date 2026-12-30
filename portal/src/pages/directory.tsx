@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Agent, ListAgentsResponse, Session } from "@irminsul/sdk/portal";
 import { ClipboardList, ArrowLeft, ChevronLeft, ChevronRight, LayoutGrid, LogOut, Menu, Network,
   RefreshCw, Search, SearchX, ShieldAlert, Star, X, Folder } from "lucide-preact";
@@ -11,7 +11,7 @@ import { messages as t } from "../locales/zh-Hant";
 import "./directory.css";
 
 type Props = { session: Session; leave: () => void; expired: () => void };
-type Result = "loading" | "denied" | "unavailable" | "missing" | ListAgentsResponse;
+type Result = "loading" | "offline" | "denied" | "unavailable" | "missing" | ListAgentsResponse;
 const initial = () => ({ path: location.pathname, search: "", pages: [] as string[] });
 
 export function Directory({ session, leave, expired }: Props) {
@@ -24,6 +24,9 @@ export function Directory({ session, leave, expired }: Props) {
   const [notice, announce] = useState("");
   const sequence = useRef(0);
   const input = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const navigating = useRef(false);
   const favorite = view.path === "/favorites";
   const id = /^\/agents\/([A-Za-z0-9_][\w.-]{0,127})$/.exec(view.path)?.[1];
   const tracking = session.capabilities.includes("history");
@@ -31,6 +34,7 @@ export function Directory({ session, leave, expired }: Props) {
   const reference = view.path.slice("/tasks/".length);
   const title = favorite ? t.favorites : t.directory;
   const reset = () => {
+    navigating.current = true;
     sequence.current++;
     setResult("loading");
     announce("");
@@ -45,6 +49,18 @@ export function Directory({ session, leave, expired }: Props) {
     window.addEventListener("popstate", reset);
     return () => window.removeEventListener("popstate", reset);
   }, []);
+
+  // Move focus once per navigation. Passive refreshes must not interrupt
+  // typing or return keyboard users to the start of the navigation rail.
+  useLayoutEffect(() => {
+    if (!navigating.current) return;
+    navigating.current = false;
+    const target = content.current?.querySelector<HTMLElement>(".back, h1");
+    if (!target) return;
+    if (target.tagName === "H1") target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [view]);
 
   function failure(code: unknown) {
     announce("");
@@ -67,6 +83,11 @@ export function Directory({ session, leave, expired }: Props) {
         announce("");
         return;
       }
+      if (!navigator.onLine) {
+        setResult("offline");
+        announce("");
+        return;
+      }
       controller = new AbortController();
       try {
         const data = await directory(session, { id, favorites: favorite, q: view.search.trim() || undefined,
@@ -80,14 +101,15 @@ export function Directory({ session, leave, expired }: Props) {
     const timer = window.setTimeout(() => void load(false), view.search ? 220 : 0);
     const poll = window.setInterval(revalidate, 15000);
     document.addEventListener("visibilitychange", revalidate);
-    window.addEventListener("focus", revalidate);
+    const events = ["focus", "online", "offline"];
+    events.forEach(name => window.addEventListener(name, revalidate));
     return () => {
       sequence.current++;
       controller?.abort();
       clearTimeout(timer);
       clearInterval(poll);
       document.removeEventListener("visibilitychange", revalidate);
-      window.removeEventListener("focus", revalidate);
+      events.forEach(name => window.removeEventListener(name, revalidate));
     };
   }, [view, revision]);
 
@@ -118,10 +140,15 @@ export function Directory({ session, leave, expired }: Props) {
     id ? "missing" : view.search.trim() ? "miss" : favorite ? "emptyFavorites" : "empty";
   const retry = () => { if (tasks) refresh(n => n + 1); else update(view.search); };
   const items = [["/", LayoutGrid, t.directory], ["/favorites", Star, t.favorites], ["/tasks", ClipboardList, t.myTasks]] as const;
-  return <div class="shell" onKeyDown={event => { if (event.key === "Escape") setMenu(false); }}>
+  return <div class="shell" onKeyDown={event => {
+    if (menu && event.key === "Escape" && !event.isComposing) {
+      setMenu(false);
+      toggle.current?.focus();
+    }
+  }}>
     <aside class={menu ? "open" : ""}>
       <div class="brand"><Network aria-hidden="true"/>{t.brand}<span>{t.product}</span></div>
-      <button class="toggle" aria-expanded={menu} aria-controls="sections" aria-label={t.menu}
+      <button ref={toggle} class="toggle" aria-expanded={menu} aria-controls="sections" aria-label={t.menu}
         onClick={() => setMenu(!menu)}>{menu ? <X/> : <Menu/>}</button>
       <nav id="sections" aria-label={t.navigation}>
         {items.filter(([path]) => path !== "/tasks" || tracking).map(([path, Icon, label]) => <a key={path} href={path}
@@ -143,7 +170,7 @@ export function Directory({ session, leave, expired }: Props) {
         <Folder aria-hidden="true"/><span>{t.account}</span><strong>{session.workspace}</strong>
         <button onClick={retry} disabled={pending}><RefreshCw aria-hidden="true"/>{t.reload}</button>
       </header>
-      <div class="content">
+      <div class="content" ref={content}>
         {tasks ? !tracking ? <p role="alert">{t.noHistory}</p> :
           reference ? <TaskDetail key={reference} reference={reference} go={go} expired={expired}
             revision={revision} session={session} start={agent => {

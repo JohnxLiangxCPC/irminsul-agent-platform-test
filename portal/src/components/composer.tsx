@@ -1,4 +1,4 @@
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { BadgeCheck, CircleCheck, CircleAlert, Plus, RotateCw, Send, TextCursorInput } from "lucide-preact";
 import type { Agent, Session } from "@irminsul/sdk/portal";
 import { submit, type Attempt } from "../api/tasks";
@@ -53,16 +53,34 @@ type Props = {
 export function Composer({ agent, allowed, submissions, open }: Props) {
   const [draft, edit] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+  const receipt = useRef<HTMLHeadingElement>(null);
+  const awaiting = useRef(false);
+  const entry = agent && submissions.entries.get(agent.id);
+  useLayoutEffect(() => {
+    if (!awaiting.current || entry?.phase !== "accepted") return;
+    awaiting.current = false;
+    // Do not move focus if the user has already moved on to another control.
+    if (document.activeElement === document.body) receipt.current?.focus();
+  }, [entry]);
+  useEffect(() => {
+    function resize() {
+      if (area.current && document.activeElement === area.current) {
+        area.current.scrollIntoView({ block: "nearest" });
+      }
+    }
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
   if (!agent?.acceptsText) return null;
   if (!allowed) return <p class="browse-only">{t.browseOnly}</p>;
-  const entry = submissions.entries.get(agent.id);
   const again = () => {
     edit("");
     submissions.reset(agent.id);
     requestAnimationFrame(() => area.current?.focus());
   };
   if (entry?.phase === "accepted") return <section class="composer receipt" role="status">
-    <CircleCheck aria-hidden="true"/><h2>{t.accepted}</h2><p>{t.acceptedHint}</p>
+    <CircleCheck aria-hidden="true"/><h2 ref={receipt} tabIndex={-1}>{t.accepted}</h2><p>{t.acceptedHint}</p>
     <details><summary>{t.reference}</summary><code>{entry.ref}</code></details>
     {open && <button onClick={() => open(entry.ref)}>{t.viewTask}</button>}
     <button onClick={again}><Plus/>{t.another}</button>
@@ -72,7 +90,11 @@ export function Composer({ agent, allowed, submissions, open }: Props) {
   const retry = entry?.phase === "uncertain" || entry?.phase === "limited";
   const busy = entry?.phase === "sending";
   const disabled = !input.trim() || bytes > 4096 || (!!entry && !retry);
-  const send = () => { if (!disabled) void submissions.send(agent.id, input); };
+  const send = () => {
+    if (disabled || composing.current || !navigator.onLine) return;
+    awaiting.current = true;
+    void submissions.send(agent.id, input);
+  };
   return <section class="composer">
     <div class="compose-title">
       <h2>{t.composer}</h2>
@@ -87,8 +109,13 @@ export function Composer({ agent, allowed, submissions, open }: Props) {
     <textarea id="request" ref={area} value={input} rows={6} placeholder={t.placeholder}
       aria-invalid={bytes > 4096} aria-describedby="limit keys" readOnly={!!entry && entry.phase !== "invalid"}
       onInput={e => { if (entry?.phase === "invalid") submissions.reset(agent.id); edit(e.currentTarget.value); }}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onBlur={() => { composing.current = false; }}
       onKeyDown={e => {
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat && !entry) {
+        // Some input methods report Enter with isComposing already cleared.
+        if (composing.current || e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.repeat && !entry) {
           e.preventDefault();
           send();
         }

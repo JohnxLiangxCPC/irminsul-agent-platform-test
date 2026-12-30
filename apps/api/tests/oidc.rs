@@ -267,3 +267,38 @@ async fn v21_portal_scope(owner: PgPool) {
         .fetch_one(&owner).await.unwrap();
     assert!(safe);
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires built Portal, OpenSSL and local Chrome"]
+async fn v22_portal_interactions(owner: PgPool) {
+    // Simulate the idle deadline deterministically. Only the disposable
+    // test database can age a session after the last keyboard action.
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.portal_subjects (id,issuer,external_subject)
+        VALUES ('00000000-0000-4000-8000-000000000023','https://idp.test','user-portal');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,site,subject_id,display_name)
+        SELECT 'north','review','portal',id,'林小安' FROM irminsul.portal_subjects;
+        CREATE FUNCTION irminsul.v22_idle() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            UPDATE irminsul.portal_sessions SET last_seen=clock_timestamp()-interval '16 minutes'
+              WHERE subject_id=NEW.subject_id AND tenant_id=NEW.tenant_id AND project_id=NEW.project_id;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER v22_expire AFTER INSERT ON irminsul.portal_favorites
+            FOR EACH ROW EXECUTE FUNCTION irminsul.v22_idle();",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    browser(&owner, "v22").await;
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM irminsul.portal_tasks WHERE submission='accepted'),
+         (SELECT count(*) FROM irminsul.audit_events WHERE event_type='task_intent'),
+         (SELECT count(*) FROM irminsul.portal_favorites),
+         (SELECT count(*) FROM irminsul.portal_sessions)",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2, 1, 0));
+}

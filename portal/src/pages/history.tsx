@@ -9,7 +9,7 @@ import "./history.css";
 
 type Props = { session: Session; go: (path: string) => void; expired: () => void; revision: number };
 type Report<T> = { data: T; after: number; repeat: boolean };
-type Issue = "loading" | "recovering" | "readDenied";
+type Issue = "loading" | "recovering" | "taskOffline" | "readDenied";
 
 function usePoll<T>(key: string, expired: () => void, request: (s: AbortSignal, passive: boolean) => Promise<Report<T>>) {
   const [state, set] = useState<{ key?: string; data?: T; issue?: Issue }>({ issue: "loading" });
@@ -30,7 +30,7 @@ function usePoll<T>(key: string, expired: () => void, request: (s: AbortSignal, 
     async function check(passive: boolean) {
       stop();
       if (document.hidden) return set({ issue: "loading" });
-      if (!navigator.onLine) return set({ issue: "recovering" });
+      if (!navigator.onLine) return set({ issue: "taskOffline" });
       controller = new AbortController();
       const { signal } = controller;
       try {
@@ -67,7 +67,7 @@ function usePoll<T>(key: string, expired: () => void, request: (s: AbortSignal, 
 function State({ issue, retry }: { issue: Issue; retry: () => void }) {
   return <div class="task-state" role="status">
     <p>{issue === "loading" ? t.loading[0] : t[issue]}</p>
-    {issue !== "loading" && <button onClick={retry}><RefreshCw/>{t.retry}</button>}
+    {issue !== "loading" && issue !== "taskOffline" && <button onClick={retry}><RefreshCw/>{t.retry}</button>}
   </div>;
 }
 
@@ -152,7 +152,7 @@ export function TaskDetail({ reference, session, go, expired, revision, start }:
     {data && <>
       <header>
         <div><h1>{data.agentName ?? data.agentId}</h1><p>{t.submitted} · {when(data.submittedAt)}</p></div>
-        <div role="status"><Badge status={data.status}/></div>
+        <div role="status" aria-live="polite" aria-atomic="true"><Badge status={data.status}/></div>
       </header>
       <div class="task-columns">
         <article>

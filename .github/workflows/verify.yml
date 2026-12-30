@@ -43,7 +43,7 @@ jobs:
           npm run build
       - name: Verify Portal isolation and session UI in Chrome
         run: npm test
-      - name: Verify V17 to V21 website isolation, task recovery and access revocation
+      - name: Verify V17 to V22 website isolation, task lifecycle and accessible interactions
         run: ci/with-postgres.sh cargo test --locked -p api --test oidc -- --ignored --nocapture
       - name: Test Studio in Chrome against the isolated API and gateway
         run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture

@@ -5,7 +5,7 @@ import { client } from "@irminsul/sdk/portal/client";
 client.setConfig(sessionConfig());
 
 export type Access =
-  | { state: "login"; providers: { href: string; name: string }[] }
+  | { state: "login"; expired?: boolean; providers: { href: string; name: string }[] }
   | { state: "account"; session: Session }
   | { state: "loading" | "denied" | "unavailable" | "logoutFailed" };
 

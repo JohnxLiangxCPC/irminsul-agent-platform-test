@@ -19,7 +19,8 @@ const listen = async server => {
   return server.address().port;
 };
 
-const scope = process.argv[3] === "v21";
+const interactions = process.argv[3] === "v22";
+const scope = interactions || process.argv[3] === "v21";
 const tracking = scope || process.argv[3] === "v20";
 const tasks = tracking || process.argv[3] === "v19";
 const catalog = tasks || process.argv[3] === "v18";
@@ -107,7 +108,13 @@ function proxy(req, res) {
 
 async function login(page, site, origin, project = "review") {
   await page.goto(origin);
-  await page.getByRole("link", { name: "使用 測試組織 登入" }).click();
+  const signIn = page.getByRole("link", { name: "使用 測試組織 登入" });
+  if (interactions) {
+    await signIn.waitFor();
+    await page.keyboard.press("Tab");
+    assert.ok(await signIn.evaluate(node => node.matches(":focus-visible")));
+    await page.keyboard.press("Enter");
+  } else await signIn.click();
   await page.getByRole("button", { name: "登出" }).waitFor();
   assert.equal(page.url(), origin + "/");
   const cookies = await page.context().cookies(origin);
@@ -208,7 +215,8 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const verify = scope ? (await import("./v21.mjs")).verifyScope :
+    const verify = interactions ? (await import("./v22.mjs")).verifyInteractions :
+      scope ? (await import("./v21.mjs")).verifyScope :
       tracking ? (await import("./v20.mjs")).verifyTracking :
       tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
     await verify(browser, {

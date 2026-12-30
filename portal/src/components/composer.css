@@ -39,6 +39,7 @@
 }
 .composer textarea::placeholder { color: #67728b }
 .composer textarea:focus { border-color: var(--accent); outline: 2px solid #c6baff; outline-offset: 1px }
+.composer textarea:focus-visible { outline: 3px solid var(--focus-color); outline-offset: 2px }
 .count { text-align: right; margin-top: 6px; font-variant-numeric: tabular-nums }
 .count, .submit-row small { font-size: 13px; color: var(--muted) }
 .composer .announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
@@ -64,4 +65,9 @@
   .composer h2 { font-size: 19px }
   .submit-row .submit { width: 100% }
   .submit-row small { font-size: 12px }
+}
+
+@media (max-height: 480px) and (max-width: 900px) {
+  .composer textarea { height: 32dvh; min-height: 5.5em; scroll-margin-block: 12px }
+  .submit-row { margin-top: 10px }
 }
