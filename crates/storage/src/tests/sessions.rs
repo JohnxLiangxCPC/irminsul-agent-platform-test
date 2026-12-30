@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+mod archive;
 mod fake;
 mod fencing;
 mod restore;

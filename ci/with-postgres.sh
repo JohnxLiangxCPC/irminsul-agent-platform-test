@@ -34,4 +34,6 @@ SHOW server_version;
 SQL
 export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@${port}/postgres"
 unset POSTGRES_PASSWORD
+# Permit the opt-in restore drill to run the server's matching dump tools.
+export IRMINSUL_TEST_PG_CONTAINER="$container"
 "$@"

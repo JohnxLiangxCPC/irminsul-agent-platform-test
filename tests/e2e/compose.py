@@ -104,16 +104,26 @@ def draft(directory, headers):
             expected=201, body=definition)
 
 
-def portal_task(directory, headers, expected=202):
+def submit(directory, headers, expected=202):
     path = "/portal/v1/tasks"
     post = headers | {"content-type": "application/json", "idempotency-key": str(uuid.uuid4())}
     payload = json.dumps({"agentId": "pr-summarizer", "input": "Summarize PR 123."})
     result = request("portal", directory, path, post, expected, payload)[1]
     if expected != 202:
         return result
-    reference = json.loads(result)["ref"]
+    return json.loads(result)["ref"]
+
+
+def portal_task(directory, headers, expected=202):
+    result = submit(directory, headers, expected)
+    if expected != 202:
+        return result
+    return answer(directory, headers, result)
+
+
+def answer(directory, headers, reference):
     for _ in range(30):
-        task = json.loads(request("portal", directory, path + "/" + reference, headers)[1])
+        task = json.loads(request("portal", directory, "/portal/v1/tasks/" + reference, headers)[1])
         if task["status"] == "completed":
             assert "src/retry.rs" in task["answer"] and "five to three" in task["answer"]
             return
@@ -122,15 +132,20 @@ def portal_task(directory, headers, expected=202):
     raise TimeoutError("Portal task incomplete")
 
 
-def ready(compose, mode, timeout=95):
+def ready(compose, mode, timeout=95, replicas=1):
+    required = SERVICES[mode] | {f"agent-runtime-{i}" for i in range(2, replicas + 1)}
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         ids = compose("ps", "--all", "--quiet").splitlines()
-        assert len(ids) == len(SERVICES[mode]), "unexpected container count"
+        assert len(ids) == len(required), "unexpected container count"
         info = json.loads(command("docker", "inspect", *ids))
         statuses = {}
         for item in info:
             service = item["Config"]["Labels"]["com.docker.compose.service"]
+            if service == "agent-runtime" and replicas > 1:
+                number = item["Config"]["Labels"]["com.docker.compose.container-number"]
+                if number != "1":
+                    service += "-" + number
             state = item["State"]
             if service == "migrate":
                 if state["Status"] == "exited":
@@ -150,11 +165,11 @@ def ready(compose, mode, timeout=95):
             if service != "postgres":
                 assert item["HostConfig"]["ReadonlyRootfs"]
             statuses[service] = health + (f"@127.0.0.1:{PORTS[service]}" if service in PORTS else "")
-        if set(statuses) == SERVICES[mode]:
+        if set(statuses) == required:
             print(mode, " ".join(f"{s}={statuses[s]}" for s in sorted(statuses)), flush=True)
             return
         time.sleep(1)
-    raise TimeoutError("not healthy: " + ", ".join(sorted(SERVICES[mode] - set(statuses))))
+    raise TimeoutError("not healthy: " + ", ".join(sorted(required - set(statuses))))
 
 
 def runtime(compose):

@@ -185,6 +185,11 @@ def main():
                     "unexpected ingress network")
         else:
             require(network.get("internal") and not network.get("driver_opts"), "private network required")
+    if "postgres" in names:
+        volume = model["volumes"]["data"]
+        require(volume["name"] == f"{model['name']}_{mode}_data" and
+                not volume.get("external") and not volume.get("driver_opts") and
+                volume.get("driver", "local") == "local", "unexpected installation volume")
     if mode == "development":
         directory = ROOT / ".deploy" / model["name"]
         require(all(Path(item["file"]).parent == directory for item in model["secrets"].values()),

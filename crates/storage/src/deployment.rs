@@ -217,12 +217,31 @@ pub async fn ready(pool: &PgPool) -> bool {
 
 pub async fn connect(role: &str) -> Result<PgPool> {
     let pool = database(role)?;
+    // Compose can start an optional dependency's consumers after it fails.
+    // In a local installation the job has already finished by this point.
+    // A split deployment may still be waiting on an external release.
+    let local = matches!(
+        env::var("IRMINSUL_MODE").as_deref(),
+        Ok("development" | "full")
+    );
     timeout(Duration::from_secs(45), async {
         while !ready(&pool).await {
+            if local
+                && matches!(
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT ready FROM public.installation WHERE boundary='fixture'"
+                    )
+                    .fetch_one(&pool)
+                    .await,
+                    Ok(false)
+                )
+            {
+                return Err("local migration incomplete");
+            }
             sleep(Duration::from_millis(500)).await;
         }
+        Ok(pool)
     })
     .await
-    .map_err(|_| "database unavailable or incompatible schema")?;
-    Ok(pool)
+    .map_err(|_| "database unavailable or incompatible schema")?
 }

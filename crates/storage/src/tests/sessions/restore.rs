@@ -4,7 +4,7 @@ use crate::{
     memory::controls::{Controls, Handle},
 };
 
-async fn assert_clean(owner: &PgPool) {
+pub(super) async fn assert_clean(owner: &PgPool) {
     let rows: (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM irminsul.memory_turns),
                 (SELECT count(*) FROM irminsul.checkpoints),
