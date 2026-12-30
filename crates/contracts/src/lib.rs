@@ -1,6 +1,7 @@
 //! Shared identifiers, events, error codes and wire types.
 pub mod catalog;
 pub mod compatibility;
+pub mod pr;
 
 /// Authorized task projection. Only a committed completion carries content.
 #[derive(Debug, PartialEq, Eq)]

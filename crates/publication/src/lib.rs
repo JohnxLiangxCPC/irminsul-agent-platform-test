@@ -1,0 +1,113 @@
+//! Build redacted, deterministic review material. This crate has no transport,
+//! database, task executor or authority to approve or publish a deployment.
+use contracts::{catalog::ProjectScope, pr};
+use definition::{CompileError, Policy, Snapshot, content_digest};
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use uuid::Uuid;
+
+pub const ENVIRONMENT: &str = "sandbox";
+pub const ACTION: &str = "register_private";
+pub const ALIAS: &str = "pr-summarizer-preview";
+
+pub struct Frozen<'a> {
+    pub id: Uuid,
+    pub content: &'a str,
+    pub digest: &'a str,
+}
+
+pub struct Baseline<'a> {
+    pub deployment: Uuid,
+    pub version: Frozen<'a>,
+    pub review_digest: &'a str,
+}
+
+pub struct Review {
+    manifest: Value,
+    digest: String,
+}
+
+impl Review {
+    pub fn manifest(&self) -> &Value {
+        &self.manifest
+    }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+fn digest(value: &Value) -> String {
+    content_digest(&serde_json::to_vec(value).expect("JSON value"))
+}
+
+/// Bind review to the exact frozen version, trusted endpoint, connection,
+/// approved target, active baseline and changed fields. Never copy draft
+/// instructions, tool routes, model names or credentials to the manifest.
+pub fn review_fixture(
+    scope: &ProjectScope,
+    address: SocketAddr,
+    connection: Uuid,
+    version: Frozen<'_>,
+    previous: Option<Baseline<'_>>,
+) -> Result<Review, CompileError> {
+    if !address.ip().is_loopback()
+        || address.port() == 0
+        || version.id.is_nil()
+        || connection.is_nil()
+    {
+        return Err(CompileError::InvalidScope);
+    }
+    let catalog = pr::fixture_catalog();
+    let snapshot = Snapshot::restore(scope, version.content, version.digest)?;
+    let binding = snapshot.rebind(scope, &catalog, &Policy::default())?;
+    let agent = &snapshot.definition().agent;
+    if agent.metadata.name != pr::AGENT
+        || agent.spec.skills != [pr::SKILL]
+        || agent.spec.memory.mode != "task"
+        || binding.tools.len() != 1
+    {
+        return Err(CompileError::InvalidDocument);
+    }
+    let (base, old) = match previous {
+        Some(base) => {
+            let previous = Snapshot::restore(scope, base.version.content, base.version.digest)?;
+            let metadata = json!({"deploymentId":base.deployment,"versionId":base.version.id,
+                "definitionDigest":previous.digest(),"reviewDigest":base.review_digest});
+            (
+                metadata,
+                serde_json::to_value(&previous.definition().agent.spec).expect("typed spec"),
+            )
+        }
+        None => (Value::Null, Value::Null),
+    };
+    let current = serde_json::to_value(&agent.spec).expect("typed spec");
+    let changed: Vec<_> = [
+        "model",
+        "instructions",
+        "tools",
+        "limits",
+        "memory",
+        "skills",
+    ]
+    .into_iter()
+    .filter(|field| old[*field] != current[*field])
+    .collect();
+    let binding_digest = digest(&json!([
+        connection,
+        binding.connection_ref,
+        binding.tools[0].target_id
+    ]));
+    let mut manifest = json!({
+        "format":"irminsul-registration/v1","contract":"gateway-v1","action":ACTION,
+        "tenant":scope.tenant,"project":scope.project,"environment":ENVIRONMENT,
+        "target":pr::DEPLOYMENT,"alias":ALIAS,"visibility":"private",
+        "versionId":version.id,"definitionDigest":snapshot.digest(),
+        "bindingDigest":binding_digest,
+        "diff":{"baseline":base,"changedDefinitionFields":changed},
+        "agentCard":pr::fixture_card(address,version.id),
+        "registration":{"name":format!("{ALIAS}-{}",version.id),"digest":snapshot.digest()}
+    });
+    manifest.sort_all_objects();
+    let digest = digest(&manifest);
+    Ok(Review { manifest, digest })
+}

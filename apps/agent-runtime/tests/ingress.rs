@@ -7,7 +7,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use contracts::catalog::{Catalog, CatalogTool, Effect, ModelCapability};
 use mock_gateway::{AGENT, Fixture};
 use ring::{
     hmac,
@@ -67,28 +66,7 @@ async fn setup_draft(owner: &PgPool, draft: &str) -> Setup {
         identity: &author,
     };
     let head = store.create("draft", draft).await.unwrap();
-    let catalog = Catalog {
-        scope: service().scope,
-        connection_ref: "sandbox".into(),
-        models: vec![ModelCapability {
-            alias: "review-fast".into(),
-            tool_calling: true,
-            max_output_tokens: 1024,
-        }],
-        tools: vec![CatalogTool {
-            namespace: "engineering".into(),
-            name: "github__read_pr".into(),
-            target_id: "fixture-pr-read".into(),
-            effect: Some(Effect::Read),
-            // Pinned by the gateway-v1 discovery test.
-            schema_digest: Some(
-                hex::decode("5c719e13950aeb0277a31677935c7158d6f964a7ed10c79e29ac51938ed26d08")
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-            ),
-        }],
-    };
+    let catalog = contracts::pr::fixture_catalog();
     let version = store
         .freeze("freeze", head, &catalog, &definition::Policy::default())
         .await

@@ -20,10 +20,8 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const PATH: &str = "/a2a/pr-summarizer";
+pub use contracts::pr::{AGENT, DEPLOYMENT, PATH};
 const PREFIX: &[u8] = b"POST /a2a/pr-summarizer\nA2A-Version: 1.0\n";
-pub const AGENT: &str = "pr-summarizer";
-pub const DEPLOYMENT: &str = "review-private";
 
 pub struct Submission {
     pub platform_task_id: String,
@@ -73,15 +71,7 @@ struct Endpoint<I> {
 }
 
 pub fn fixture<I: Ingress>(addr: SocketAddr, version: Uuid, key: [u8; 32], ingress: I) -> Router {
-    assert!(addr.ip().is_loopback() && addr.port() != 0);
-    let card = json!({
-        "name":AGENT,"description":"Summarize a pull request.","version":version,
-        "supportedInterfaces":[{"url":format!("http://{addr}{PATH}"),
-            "protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
-        "capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
-        "skills":[{"id":"summarize-pull-request","name":"Summarize a pull request",
-            "description":"Summarize a pull request using read-only access.","tags":["review"]}]
-    });
+    let card = contracts::pr::fixture_card(addr, version);
     let endpoint = Arc::new(Endpoint {
         key: hmac::Key::new(hmac::HMAC_SHA256, &key),
         version,

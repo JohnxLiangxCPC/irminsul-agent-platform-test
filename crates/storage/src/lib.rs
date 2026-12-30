@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod delivery;
 pub mod drafts;
+pub mod releases;
 pub mod runtime;
 
 use contracts::catalog::ProjectScope;

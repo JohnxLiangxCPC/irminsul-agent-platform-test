@@ -1,0 +1,51 @@
+//! Reviewed card shared by the private listener and registration manifest.
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use uuid::Uuid;
+
+pub const PATH: &str = "/a2a/pr-summarizer";
+pub const AGENT: &str = "pr-summarizer";
+pub const DEPLOYMENT: &str = "review-private";
+pub const SKILL: &str = "summarize-pull-request";
+
+pub fn fixture_card(addr: SocketAddr, version: Uuid) -> Value {
+    assert!(addr.ip().is_loopback() && addr.port() != 0);
+    json!({
+        "name":AGENT,"description":"Summarize a pull request.","version":version,
+        "supportedInterfaces":[{"url":format!("http://{addr}{PATH}"),
+            "protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
+        "capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
+        "skills":[{"id":SKILL,"name":"Summarize a pull request",
+            "description":"Summarize a pull request using read-only access.","tags":["review"]}]
+    })
+}
+
+/// Approved target inputs for isolated review only. Runtime clients must
+/// still discover and verify actual grants and schemas before execution.
+pub fn fixture_catalog() -> crate::catalog::Catalog {
+    use crate::catalog::{Catalog, CatalogTool, Effect, ModelCapability, ProjectScope};
+    Catalog {
+        scope: ProjectScope {
+            tenant: "demo".into(),
+            project: "review".into(),
+        },
+        connection_ref: "sandbox".into(),
+        models: vec![ModelCapability {
+            alias: "review-fast".into(),
+            tool_calling: true,
+            max_output_tokens: 1024,
+        }],
+        tools: vec![CatalogTool {
+            namespace: "engineering".into(),
+            name: "github__read_pr".into(),
+            target_id: "fixture-pr-read".into(),
+            effect: Some(Effect::Read),
+            schema_digest: Some(
+                hex::decode("5c719e13950aeb0277a31677935c7158d6f964a7ed10c79e29ac51938ed26d08")
+                    .expect("gateway-v1 digest")
+                    .try_into()
+                    .expect("SHA-256"),
+            ),
+        }],
+    }
+}
