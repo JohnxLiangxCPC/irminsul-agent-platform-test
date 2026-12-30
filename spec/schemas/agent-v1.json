@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Irminsul Agent v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "irminsul.celestia.dev/v1" },
+    "kind": { "const": "Agent" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": { "name": { "$ref": "#/$defs/slug" } }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "instructions"],
+      "properties": {
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["alias"],
+          "properties": {
+            "alias": { "$ref": "#/$defs/identifier" },
+            "maxOutputTokens": { "$ref": "#/$defs/positive", "default": 512 }
+          }
+        },
+        "instructions": { "type": "string", "pattern": "\\S", "maxLength": 32768 },
+        "tools": {
+          "type": "array", "default": [], "uniqueItems": true, "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace", "name", "effect"],
+            "properties": {
+              "namespace": { "$ref": "#/$defs/identifier" },
+              "name": { "$ref": "#/$defs/identifier" },
+              "effect": { "const": "read" }
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxModelCalls": { "$ref": "#/$defs/positive", "default": 3 },
+            "maxToolCalls": { "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 2 },
+            "maxWallSeconds": { "$ref": "#/$defs/positive", "default": 60 },
+            "maxToolResultBytes": { "$ref": "#/$defs/positive", "default": 32768 }
+          }
+        },
+        "memory": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "default": { "mode": "task" },
+          "properties": { "mode": { "const": "task" } }
+        },
+        "skills": {
+          "type": "array", "default": [], "uniqueItems": true, "maxItems": 64,
+          "items": { "$ref": "#/$defs/slug" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+    "identifier": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" },
+    "positive": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+  }
+}
