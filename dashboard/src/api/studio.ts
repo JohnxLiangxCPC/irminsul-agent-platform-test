@@ -112,7 +112,9 @@ export async function reviewRelease(candidate: sdk.ReleaseCandidate) {
   const { data } = await sdk.reviewRelease({ ...request, path });
   const m = data.manifest;
   if (m.versionId !== path.id || m.sourcePreview !== candidate.previewId ||
-      m.definitionDigest !== candidate.definitionDigest || m.action !== "promote_fixture" ||
+      m.definitionDigest !== candidate.definitionDigest || (candidate.releaseId ?
+        m.action !== "rollback_fixture" || m.rollbackOf !== candidate.releaseId || !m.baseline :
+        m.action !== "promote_fixture" || m.rollbackOf) ||
       m.environment !== "target-fixture" || m.target !== "review-public") throw new Failure(409);
   return data;
 }
@@ -120,7 +122,11 @@ export async function reviewRelease(candidate: sdk.ReleaseCandidate) {
 export async function approveRelease(review: sdk.ReleaseReview, operation: string) {
   const path = { id: review.manifest.versionId };
   const body = { reviewDigest: review.reviewDigest, expiresAt: review.expiresAt };
-  const { data } = await sdk.approveRelease({ ...request, path, headers: key(operation), body });
+  const args = { ...request, headers: key(operation) };
+  const { data } = review.manifest.rollbackOf ?
+    await sdk.rollbackRelease({ ...args, path: { id: review.manifest.rollbackOf }, body: { ...body, versionId: path.id } }) :
+    await sdk.approveRelease({ ...args, path, body });
+  if (data.action !== review.manifest.action) throw new Failure(409);
   if (data.reviewDigest !== review.reviewDigest || data.versionId !== path.id ||
       data.definitionDigest !== review.manifest.definitionDigest || data.expiresAt !== body.expiresAt) throw new Failure(409);
   return data;
@@ -129,6 +135,11 @@ export async function approveRelease(review: sdk.ReleaseReview, operation: strin
 export async function readRelease(candidate: sdk.ReleaseCandidate, id: string) {
   const { data } = await sdk.readRelease({ ...request, path: { id } });
   if (data.releaseId !== id || data.versionId !== candidate.versionId ||
-      data.definitionDigest !== candidate.definitionDigest) throw new Failure(409);
+      data.definitionDigest !== candidate.definitionDigest || data.target !== "review-public" ||
+      data.environment !== "target-fixture" || data.alias !== "pr-summarizer") throw new Failure(409);
+  if ((data.deployment === "active" || data.deployment === "draining") &&
+      (data.state !== "completed" || data.phase !== "smoke" || !data.registrationId ||
+       !data.revision || data.smokeTask !== "smoke-" + id || data.rejectedNodes.length ||
+       data.nodes.join(",") !== "node-a,node-b")) throw new Failure(409);
   return data;
 }

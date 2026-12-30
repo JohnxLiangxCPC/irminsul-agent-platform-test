@@ -18,6 +18,13 @@ const states = {
   queued: "等待註冊", running: "處理中", pending: "等待節點回報", blocked: "已阻擋",
   unknown: "等待核對結果", completed: "節點已確認",
 };
+const phases = { register: "註冊", validate: "驗證代理卡", publish: "發布修訂", status: "節點回報", smoke: "基本功能測試" };
+function status(job: Release) {
+  if (job.deployment === "active") return "已生效";
+  if (job.deployment === "draining") return "已停止接收新任務";
+  if (job.state === "pending" && job.phase !== "status") return "等待" + phases[job.phase];
+  return states[job.state];
+}
 const label = { same: "相符", changed: "變更", retest: "需重測" };
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { hour12: false });
 
@@ -86,6 +93,17 @@ function Review({ candidate }: { candidate: ReleaseCandidate }) {
     return () => clearTimeout(timer);
   }, [review]);
 
+  const rollback = async () => {
+    if (busy || job?.deployment !== "draining") return;
+    setBusy(true);
+    try {
+      setReview(await reviewRelease(candidate));
+      setConfirmed(false);
+      setJob(undefined);
+    } catch (e) { setError(problem(e)); }
+    finally { setBusy(false); }
+  };
+  const restoring = review?.manifest.action === "rollback_fixture";
   const approve = async () => {
     if (busy || !confirmed || !review?.manifest.eligible || expired || job || error) return;
     setBusy(true);
@@ -114,39 +132,56 @@ function Review({ candidate }: { candidate: ReleaseCandidate }) {
         <p>已確認節點　{candidate.nodes.join("、") || "尚無回報"}</p>
       </section>
       <ArrowRight/>
-      <section class="card">
+      <section class={"card " + (job?.deployment === "active" && !error ? "release-active" : "")}>
         <div class="row"><ShieldCheck/><h2>公開註冊 · 模擬</h2>
-          <span class="badge draft push">{error ? "無法確認" : job ? states[job.state] :
+          <span class={"badge push " + (job?.deployment === "active" && !error ? "compatible" : "draft")}>
+            {error ? "無法確認" : job ? status(job) :
             pending ? "核對中" : reason || !review ? "暫停審批" : "待核准"}</span>
         </div>
         {job ? <>
-          <p>核准人 {job.approvedBy} · 到期 {time(job.expiresAt)}</p>
+          <p>核准人 {job.approvedBy} · 核准期限 {time(job.expiresAt)}</p>
           <p>已確認節點　{job.nodes.join("、") || "尚無回報"}</p>
+          {job.phase === "status" && job.state === "pending" &&
+            <p>等待回報　{["node-a", "node-b"].filter(node => !job.nodes.includes(node)).join("、")}</p>}
+          {!!job.rejectedNodes.length && <p class="release-warning">拒絕修訂　{job.rejectedNodes.join("、")}</p>}
         </> : <>
           <p>目標環境　target-fixture</p><p>部署識別　review-public</p>
         </>}
       </section>
     </div>
     {job && <section class="card release-receipt" role="status">
-      <div class="row"><Clock3/><h2>發布工作已建立</h2></div>
+      <div class="row">
+        {job.state === "completed" ? <Check/> : job.state === "blocked" ? <CircleAlert/> : <Clock3/>}
+        <h2>{job.action === "rollback_fixture" ? "回滾" : "發布"}工作{job.state === "completed" ? "已完成" :
+          job.state === "blocked" ? "已停止" : job.state === "queued" ? "已建立" : "進度"}</h2>
+      </div>
       <p>{job.target} · {job.alias} · {job.environment}</p>
-      <p>完成註冊後，還要確認節點回報並執行基本功能測試。核准不會切換流量。</p>
-      <dl>{[["工作 ID", job.releaseId], ["核准 ID", job.approvalId], ["審批摘要", job.reviewDigest],
+      <p>{job.deployment === "active" ? "兩個節點都已確認，模擬基本功能測試通過。" :
+          job.deployment === "draining" ? "既有任務沿用原版本。回滾需重新核准並發布新修訂。" :
+          job.state === "blocked" ? phases[job.phase] + "未通過，這筆工作已停止。" :
+          job.state === "unknown" ? "回應未確認。發布服務會先查詢原工作，請勿重複提交。" :
+          "需要兩個節點確認並通過基本功能測試後才會生效。核准不會切換流量。"}</p>
+      <dl>{[["階段", phases[job.phase]], ["註冊 ID", job.registrationId ?? "尚未確認"],
+        ["修訂", job.revision?.toString() ?? "尚未確認"], ["測試任務", job.smokeTask ?? "尚未通過"],
+        ["工作 ID", job.releaseId], ["核准 ID", job.approvalId], ["審批摘要", job.reviewDigest],
         ["版本摘要", job.definitionDigest]].map(([name, value]) =>
         <div key={name}><dt>{name}</dt><dd><code>{value}</code></dd></div>)}</dl>
+      {job.deployment === "draining" && !error &&
+        <button disabled={busy} onClick={rollback}>核對回滾差異</button>}
     </section>}
     {!error && !job && reason && <div class="card release-warning" role="status"><CircleAlert/>{reason}</div>}
     {!error && !job && pending && <p role="status">正在核對發布證據…</p>}
     {review && !job && <>
       <Comparison review={review}/>
       <section class="card release-approval">
-        <h2>核准模擬發布</h2>
+        <h2>{restoring ? "核准模擬回滾" : "核准模擬發布"}</h2>
+        {restoring && <p>將重新發布先前核准的版本。原工作 ID　<code>{review.manifest.rollbackOf}</code></p>}
         <p>核准期限至 {time(review.expiresAt)}。只建立模擬發布工作，不會連線至正式環境。</p>
         <p>需要確認的節點　{review.manifest.requiredNodes.join("、")}</p>
         <label><input type="checkbox" checked={confirmed} disabled={!!reason || busy}
           onChange={e => setConfirmed(e.currentTarget.checked)}/>我已核對目標環境與版本摘要</label>
         <button class="primary" disabled={busy || !confirmed || !!reason} onClick={approve}>
-          <Check/>{busy ? "送出中…" : "核准並排入佇列"}
+          <Check/>{busy ? "送出中…" : restoring ? "核准回滾並排入佇列" : "核准並排入佇列"}
         </button>
       </section>
     </>}

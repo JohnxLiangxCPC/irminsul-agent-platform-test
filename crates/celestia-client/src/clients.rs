@@ -70,6 +70,37 @@ impl<T: Transport> UserClient<T> {
         &self.0.grant.access
     }
 
+    /// The synthetic smoke principal has no management credentials. Reconnect
+    /// by operation key after an uncertain result without submitting twice.
+    #[cfg(feature = "publisher")]
+    pub async fn smoke(
+        &self,
+        pin: &contracts::rollout::ReleasePin,
+        lookup: bool,
+    ) -> Result<contracts::rollout::SmokeReceipt, Error> {
+        let a = self.access();
+        if a.environment != "target-fixture"
+            || a.connection_ref != "target-fixture"
+            || a.actor != "smoke"
+            || a.scope.tenant != "demo"
+            || a.scope.project != "review"
+        {
+            return Err(Error::Denied);
+        }
+        let path = "/api/v1/tasks/smoke";
+        let request = if lookup {
+            Request::get(format!("{path}/{}", pin.job_id)).body(vec![])
+        } else {
+            Request::post(path)
+                .header("idempotency-key", pin.job_id.to_string())
+                .header(CONTENT_TYPE, "application/json")
+                .body(serde_json::to_vec(pin).map_err(|_| Error::Binding)?)
+        }
+        .map_err(|_| Error::Binding)?;
+        let bytes = self.0.send(Gateway::Agent, request).await?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)
+    }
+
     /// A repeated operation reads the original gateway reference. It can never
     /// generate another task after a lost acknowledgement.
     pub async fn preview(

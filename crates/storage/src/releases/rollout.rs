@@ -1,11 +1,12 @@
-//! One committed, fenced intent per private management request. No network I/O
+//! One committed, fenced intent per management or smoke request. No network I/O
 //! occurs inside a database transaction.
 use super::{Receipt, ReleaseStore, Request};
 use crate::{Error, Role, ScopedTx};
-use contracts::rollout::Registration;
+use contracts::rollout::{Registration, ReleasePin, SmokeReceipt};
+use publication::promotion::{ENV, FixtureTarget};
 use publication::{
     ENVIRONMENT,
-    rollout::{Decision, Phase, assess},
+    rollout::{Decision, Phase, assess_for},
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -17,6 +18,7 @@ pub enum Progress {
     Unknown,
     Blocked,
     Preview,
+    Completed,
 }
 
 pub enum Claim {
@@ -26,12 +28,14 @@ pub enum Claim {
 
 pub enum Observation {
     Response(Registration),
+    Smoke(SmokeReceipt),
     Unavailable,
     Rejected,
 }
 
 #[derive(sqlx::FromRow)]
 struct Job {
+    environment: String,
     state: String,
     phase: String,
     attempt_id: Option<Uuid>,
@@ -71,11 +75,34 @@ impl Attempt {
         &self.snapshot.manifest
     }
 
+    pub fn candidate(&self) -> (&Value, &Value) {
+        let m = self.manifest();
+        if self.snapshot.environment == ENV {
+            (&m["alias"], &m["definitionDigest"])
+        } else {
+            (&m["registration"]["name"], &m["registration"]["digest"])
+        }
+    }
+
+    pub fn pin(&self) -> Option<ReleasePin> {
+        Some(ReleasePin {
+            job_id: self.job,
+            version_id: self.snapshot.version_id,
+            registration_id: self.snapshot.registration_id.clone()?,
+            revision: self.snapshot.revision?,
+            digest: self.manifest()["definitionDigest"].as_str()?.to_owned(),
+        })
+    }
+
+    pub fn version(&self) -> Uuid {
+        self.snapshot.version_id
+    }
+
     fn matches(&self, r: &Registration) -> bool {
-        let payload = &self.manifest()["registration"];
+        let (name, digest) = self.candidate();
         r.operation == self.job.to_string()
-            && r.name == payload["name"]
-            && r.digest == payload["digest"]
+            && r.name == *name
+            && r.digest == *digest
             && self.registration_id().is_none_or(|id| id == r.id)
             && self
                 .snapshot
@@ -100,16 +127,20 @@ impl ScopedTx {
         .fetch_optional(&mut *self.tx)
         .await?;
         sqlx::query_as(
-            "SELECT j.state,j.phase,j.attempt_id,j.registration_id,j.revision,j.deployment_id,
+            "SELECT d.environment,j.state,j.phase,j.attempt_id,j.registration_id,j.revision,j.deployment_id,
                 coalesce(j.lease_until > clock_timestamp(),false) AS busy,
-                a.expires_at > clock_timestamp() AND p.expires_at>extract(epoch FROM clock_timestamp()) AS valid,p.expires_at,
+                a.expires_at > clock_timestamp() AND
+                (d.environment='target-fixture' OR p.expires_at>extract(epoch FROM clock_timestamp())) AS valid,
+                coalesce(p.expires_at,extract(epoch FROM a.expires_at)::bigint) AS expires_at,
                 d.version_id,d.review_digest,d.manifest
              FROM irminsul.release_jobs j
-             JOIN irminsul.previews p ON (p.tenant_id,p.project_id,p.job_id)=(j.tenant_id,j.project_id,j.id)
+             LEFT JOIN irminsul.previews p ON (p.tenant_id,p.project_id,p.job_id)=(j.tenant_id,j.project_id,j.id)
              JOIN irminsul.deployments d ON (d.tenant_id,d.project_id,d.id)=(j.tenant_id,j.project_id,j.deployment_id)
              JOIN irminsul.approvals a ON (a.tenant_id,a.project_id,a.id)=(j.tenant_id,j.project_id,j.approval_id)
              WHERE j.tenant_id=$1 AND j.project_id=$2 AND j.id=$3 AND a.approved_by=$4
-               AND j.action='register_private' AND d.environment='sandbox'"
+               AND ((j.action='register_private' AND d.environment='sandbox' AND p.id IS NOT NULL)
+                 OR (j.action IN ('promote_fixture','rollback_fixture') AND d.environment='target-fixture'
+                     AND d.manifest->>'action'=j.action))"
         ).bind(&scope.tenant).bind(&scope.project).bind(id).bind(&self.identity.actor)
             .fetch_optional(&mut *self.tx).await?.ok_or(Error::NotFound)
     }
@@ -118,16 +149,23 @@ impl ScopedTx {
         &mut self,
         job: &Job,
         store: &ReleaseStore<'_>,
+        target: Option<&FixtureTarget>,
         event: Uuid,
     ) -> Result<(), Error> {
         if !job.valid {
             return Err(Error::Forbidden);
         }
-        let (Receipt::Review(review), _) = self
-            .prepare(store.runtime, job.version_id, Request::Review, event)
-            .await?
-        else {
-            return Err(Error::CorruptVersion);
+        let review = if let Some(target) = target {
+            self.recheck_target(store.runtime, target, job.version_id, event)
+                .await?
+        } else {
+            let (Receipt::Review(review), _) = self
+                .prepare(store.runtime, job.version_id, Request::Review, event)
+                .await?
+            else {
+                return Err(Error::CorruptVersion);
+            };
+            review
         };
         if job.review_digest != review.digest() || job.manifest != *review.manifest() {
             return Err(Error::Conflict);
@@ -161,7 +199,7 @@ impl ScopedTx {
         .bind(&self.identity.actor)
         .bind(kind)
         .bind(attempt.snapshot.version_id)
-        .bind(ENVIRONMENT)
+        .bind(&attempt.snapshot.environment)
         .bind(attempt.job.to_string())
         .bind(attempt.id.to_string())
         .bind(attempt.phase.name())
@@ -177,8 +215,19 @@ impl ScopedTx {
 
 impl ReleaseStore<'_> {
     pub async fn claim_rollout(&self, job: Uuid) -> Result<Claim, Error> {
+        self.claim_for(job, None).await
+    }
+
+    pub async fn claim_for(
+        &self,
+        job: Uuid,
+        target: Option<&FixtureTarget>,
+    ) -> Result<Claim, Error> {
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         let current = tx.locked_job(job).await?;
+        if current.environment != if target.is_some() { ENV } else { ENVIRONMENT } {
+            return Err(Error::NotFound);
+        }
         if current.busy {
             return Err(Error::Conflict);
         }
@@ -186,7 +235,10 @@ impl ReleaseStore<'_> {
         if current.state == "blocked" {
             return Ok(Claim::Finished(Progress::Blocked));
         }
-        if let Err(e) = tx.check_review(&current, self, id).await {
+        if target.is_some() && current.state == "completed" {
+            return Ok(Claim::Finished(Progress::Completed));
+        }
+        if let Err(e) = tx.check_review(&current, self, target, id).await {
             if matches!(
                 e,
                 Error::Forbidden | Error::Conflict | Error::Definition(_) | Error::CorruptVersion
@@ -197,7 +249,7 @@ impl ReleaseStore<'_> {
                     Some(job),
                     None,
                     "stale_or_denied",
-                    publication::ENVIRONMENT,
+                    &current.environment,
                 )
                 .await?;
                 tx.commit().await?;
@@ -212,6 +264,7 @@ impl ReleaseStore<'_> {
             "validate" => Phase::Validate,
             "publish" => Phase::Publish,
             "status" => Phase::Status,
+            "smoke" if target.is_some() => Phase::Smoke,
             _ => return Err(Error::CorruptVersion),
         };
         let attempt = Attempt {
@@ -245,22 +298,52 @@ impl ReleaseStore<'_> {
         attempt: Attempt,
         observation: Observation,
     ) -> Result<Progress, Error> {
+        self.record_for(attempt, observation, None).await
+    }
+
+    pub async fn record_for(
+        &self,
+        attempt: Attempt,
+        observation: Observation,
+        target: Option<&FixtureTarget>,
+    ) -> Result<Progress, Error> {
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         let current = tx.locked_job(attempt.job).await?;
+        if current.environment != if target.is_some() { ENV } else { ENVIRONMENT } {
+            return Err(Error::NotFound);
+        }
         if !current.busy || current.attempt_id != Some(attempt.id) {
             return Err(Error::Conflict);
         }
         let event = tx.new_event_id().await?;
-        tx.check_review(&current, self, event).await?;
+        tx.check_review(&current, self, target, event).await?;
         let mut phase = attempt.phase;
         let mut registration = current.registration_id;
         let mut revision = current.revision;
         let mut receipts = None;
+        let mut smoke_receipt = None;
         let progress = match observation {
             Observation::Unavailable if phase == Phase::Status => Progress::Pending,
             Observation::Unavailable => Progress::Unknown,
+            Observation::Smoke(r)
+                if phase == Phase::Smoke
+                    && r.completed
+                    && r.task_id == format!("smoke-{}", attempt.job)
+                    && attempt.pin().as_ref() == Some(&r.pin) =>
+            {
+                smoke_receipt = Some(serde_json::json!(r));
+                Progress::Completed
+            }
             Observation::Response(r) if attempt.matches(&r) => {
-                let decision = assess(phase, &r);
+                let decision = assess_for(
+                    phase,
+                    &r,
+                    if target.is_some() {
+                        "public"
+                    } else {
+                        "private"
+                    },
+                );
                 // Store only receipts for the configured nodes and pinned revision.
                 if phase == Phase::Status
                     && r.nodes.len() <= contracts::rollout::NODES.len()
@@ -279,6 +362,10 @@ impl ReleaseStore<'_> {
                         revision = Some(r.revision);
                         Progress::Continue
                     }
+                    Decision::Preview if target.is_some() => {
+                        phase = Phase::Smoke;
+                        Progress::Continue
+                    }
                     Decision::Preview => Progress::Preview,
                     Decision::Pending => Progress::Pending,
                     Decision::Blocked => Progress::Blocked,
@@ -291,19 +378,40 @@ impl ReleaseStore<'_> {
             Progress::Unknown => ("unknown", None),
             Progress::Blocked => ("blocked", Some("blocked")),
             Progress::Preview => ("completed", Some("preview")),
+            Progress::Completed => ("completed", Some("active")),
         };
         let scope = &self.identity.scope;
         let saved=sqlx::query(
             "UPDATE irminsul.release_jobs SET state=$1,phase=$2,registration_id=$3,revision=$4,
-             receipts=coalesce($5,receipts),attempt_id=NULL,lease_until=NULL
+             receipts=coalesce($5,receipts),attempt_id=NULL,lease_until=NULL,smoke_receipt=$10
              WHERE tenant_id=$6 AND project_id=$7 AND id=$8 AND attempt_id=$9 AND lease_until>clock_timestamp()"
         ).bind(state).bind(phase.name()).bind(registration).bind(revision).bind(receipts)
-            .bind(&scope.tenant).bind(&scope.project).bind(attempt.job).bind(attempt.id)
+            .bind(&scope.tenant).bind(&scope.project).bind(attempt.job).bind(attempt.id).bind(smoke_receipt)
             .execute(&mut *tx.tx).await?;
         if saved.rows_affected() != 1 {
             return Err(Error::Conflict);
         }
         if let Some(next) = deployment {
+            if next == "active"
+                && let Some(previous) = current.manifest["baseline"]["deploymentId"].as_str()
+            {
+                let drained = sqlx::query(
+                    "UPDATE irminsul.deployments SET state='draining' WHERE tenant_id=$1
+                 AND project_id=$2 AND id=$3 AND state='active' AND environment='target-fixture'",
+                )
+                .bind(&scope.tenant)
+                .bind(&scope.project)
+                .bind(
+                    previous
+                        .parse::<Uuid>()
+                        .map_err(|_| Error::CorruptVersion)?,
+                )
+                .execute(&mut *tx.tx)
+                .await?;
+                if drained.rows_affected() != 1 {
+                    return Err(Error::Conflict);
+                }
+            }
             let changed = sqlx::query(
                 "UPDATE irminsul.deployments SET state=$1 WHERE tenant_id=$2 AND project_id=$3
                  AND id=$4 AND state='pending'",
@@ -314,14 +422,19 @@ impl ReleaseStore<'_> {
             .bind(current.deployment_id)
             .execute(&mut *tx.tx)
             .await?;
-            let projected=sqlx::query(
+            if changed.rows_affected() != 1 {
+                return Err(Error::Conflict);
+            }
+            if target.is_none() {
+                let projected=sqlx::query(
                 "UPDATE irminsul.previews p SET state=$1,registration_id=j.registration_id,revision=j.revision
                  FROM irminsul.release_jobs j WHERE (p.tenant_id,p.project_id,p.job_id)=(j.tenant_id,j.project_id,j.id)
                  AND p.tenant_id=$2 AND p.project_id=$3 AND p.job_id=$4 AND p.state='pending'",
             ).bind(next).bind(&scope.tenant).bind(&scope.project).bind(attempt.job)
                 .execute(&mut *tx.tx).await?;
-            if projected.rows_affected() != 1 || changed.rows_affected() != 1 {
-                return Err(Error::Conflict);
+                if projected.rows_affected() != 1 {
+                    return Err(Error::Conflict);
+                }
             }
         }
         tx.rollout_event(event, &attempt, state).await?;

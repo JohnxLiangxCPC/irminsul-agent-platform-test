@@ -36,13 +36,14 @@ pub(super) struct Registration {
     status: &'static str,
     revision: usize,
     nodes: Vec<Value>,
+    version: Option<String>,
     expires_at: Option<i64>,
 }
 
 impl Registration {
     fn view(&self) -> Value {
         json!({"id":self.id, "name":self.candidate.name, "digest":self.candidate.digest,
-            "status":self.status, "visibility":"private", "operation":self.key,
+            "status":self.status, "visibility":if self.candidate.name==crate::AGENT {"public"}else{"private"}, "operation":self.key,
             "revision":self.revision, "nodes":self.nodes})
     }
 }
@@ -58,6 +59,12 @@ fn publisher(headers: &HeaderMap) -> Result<(), StatusCode> {
     }
 }
 
+fn target(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-fixture-environment")
+        .is_some_and(|v| v == "target-fixture")
+}
+
 async fn register(
     State(f): State<Fixture>,
     h: HeaderMap,
@@ -66,6 +73,9 @@ async fn register(
     f.respond(Operation::Register, |world| {
         publisher(&h)?;
         let key = key(&h)?;
+        if target(&h) != (candidate.name == crate::AGENT) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if let Some(r) = world.registrations.iter().find(|r| r.key == key) {
             return if r.candidate == candidate {
                 Ok(r.view())
@@ -77,12 +87,17 @@ async fn register(
             return Err(StatusCode::BAD_REQUEST);
         }
         let registration = Registration {
-            id: format!("registration-{}", world.registrations.len() + 1),
+            id: format!(
+                "{}-{}",
+                if target(&h) { "target" } else { "registration" },
+                world.registrations.len() + 1
+            ),
             candidate,
             key: key.into(),
             status: "registered",
             revision: world.registrations.len() + 1,
             nodes: Vec::new(),
+            version: None,
             expires_at: None,
         };
         let result = registration.view();
@@ -97,7 +112,7 @@ async fn lookup(State(f): State<Fixture>, h: HeaderMap, Path(key): Path<String>)
         world
             .registrations
             .iter()
-            .find(|r| r.key == key)
+            .find(|r| r.key == key && target(&h) == (r.candidate.name == crate::AGENT))
             .map(Registration::view)
             .ok_or(StatusCode::NOT_FOUND)
     })
@@ -125,14 +140,17 @@ fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, body: Value) ->
         let r = world
             .registrations
             .iter_mut()
-            .find(|r| r.id == id)
+            .find(|r| r.id == id && target(&h) == (r.candidate.name == crate::AGENT))
             .ok_or(StatusCode::NOT_FOUND)?;
         let card = body.get("agentCard");
         if op == Operation::Validate
-            && r.candidate.name.starts_with("pr-summarizer-preview-")
+            && (target(&h) || r.candidate.name.starts_with("pr-summarizer-preview-"))
             && (card.is_none() || card != world.runtime_card.as_ref())
         {
             return Err(StatusCode::CONFLICT);
+        }
+        if target(&h) && op == Operation::Validate {
+            r.version = body["agentCard"]["version"].as_str().map(str::to_owned);
         }
         match (op, r.status) {
             (Operation::Status, _) => (),
@@ -176,6 +194,28 @@ async fn publish(
 }
 
 impl crate::World {
+    pub(super) fn ready_for_smoke(&self, pin: &contracts::rollout::ReleasePin) -> bool {
+        use contracts::rollout::NODES;
+        self.registrations.iter().any(|r| {
+            r.candidate.name == crate::AGENT
+                && r.status == "pending"
+                && r.id == pin.registration_id
+                && r.version.as_ref() == Some(&pin.version_id.to_string())
+                && r.key == pin.job_id.to_string()
+                && r.revision as i64 == pin.revision
+                && r.candidate.digest == pin.digest
+                && r.nodes.len() == NODES.len()
+                && NODES.iter().all(|name| {
+                    r.nodes.iter().any(|n| {
+                        n["node"] == *name
+                            && n["accepted"] == true
+                            && n["revision"] == pin.revision
+                            && n["digest"] == pin.digest
+                    })
+                })
+        })
+    }
+
     pub(super) fn permits(&self, pin: &contracts::rollout::PreviewPin) -> bool {
         use contracts::rollout::NODES;
         use std::time::{SystemTime, UNIX_EPOCH};

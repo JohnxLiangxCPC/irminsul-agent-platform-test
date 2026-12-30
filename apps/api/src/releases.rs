@@ -31,6 +31,7 @@ pub fn fixture(pool: PgPool, runtime: SocketAddr, target: FixtureTarget) -> Rout
     Router::new()
         .route("/api/v1/releases", get(list))
         .route("/api/v1/releases/{id}", get(read))
+        .route("/api/v1/releases/{id}/rollback", post(rollback))
         .route("/api/v1/versions/{id}/release-review", get(review))
         .route("/api/v1/versions/{id}/releases", post(approve))
         .layer(DefaultBodyLimit::max(1024))
@@ -101,13 +102,52 @@ async fn approve(
     headers: HeaderMap,
     Json(body): Json<Approval>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    let key = key(&headers)?
-        .parse()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    enqueue(&s, &who, version, None, &headers, body).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rollback {
+    version_id: Uuid,
+    review_digest: String,
+    expires_at: i64,
+}
+
+async fn rollback(
+    Caller(who): Caller,
+    State(s): State<Arc<Context>>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Rollback>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    enqueue(
+        &s,
+        &who,
+        body.version_id,
+        Some(id),
+        &headers,
+        Approval {
+            review_digest: body.review_digest,
+            expires_at: body.expires_at,
+        },
+    )
+    .await
+}
+
+async fn enqueue(
+    s: &Context,
+    who: &Identity,
+    version: Uuid,
+    rollback_of: Option<Uuid>,
+    headers: &HeaderMap,
+    body: Approval,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    let key = key(headers)?.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
     let result = s
         .execute(
-            &who,
+            who,
             Command::Approve {
+                rollback_of,
                 version,
                 key,
                 digest: &body.review_digest,

@@ -1,6 +1,8 @@
-//! Loopback-only HTTP/1 transport for the isolated mock management listener.
+//! Loopback-only HTTP/1 transport for the isolated mock listeners.
 //! No DNS, redirects, proxies, credential lookup or alternate destinations.
-use celestia_client::{Access, Audience, Error, Gateway, Grant, PublisherClient, Reply, Transport};
+use celestia_client::{
+    Access, Audience, Error, Gateway, Grant, PublisherClient, Reply, Transport, UserClient,
+};
 use http::{Request, Response, header::HOST};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Bytes, client::conn::http1};
@@ -25,6 +27,21 @@ pub fn client(address: SocketAddr, access: Access) -> Result<PublisherClient<Loc
     )
 }
 
+pub fn smoke(address: SocketAddr, access: Access) -> Result<UserClient<Local>, Error> {
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err(Error::Binding);
+    }
+    UserClient::fixture(
+        Grant {
+            access,
+            audience: Audience::User,
+            task_id: None,
+            expires_at: Instant::now() + Duration::from_secs(60),
+        },
+        Local(address),
+    )
+}
+
 impl Transport for Local {
     async fn send(
         &self,
@@ -32,15 +49,17 @@ impl Transport for Local {
         gateway: Gateway,
         mut request: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
-        if gateway != Gateway::Management
-            || grant.audience != Audience::Publisher
-            || grant.access.actor != "publisher"
-            || request.uri().authority().is_some()
-            || !request
+        let allowed = match (gateway, grant.audience, grant.access.actor.as_str()) {
+            (Gateway::Management, Audience::Publisher, "publisher") => request
                 .uri()
                 .path()
-                .starts_with("/admin/v1/orgs/demo/projects/review/agents")
-        {
+                .starts_with("/admin/v1/orgs/demo/projects/review/agents"),
+            (Gateway::Agent, Audience::User, "smoke") => {
+                request.uri().path().starts_with("/api/v1/tasks/smoke")
+            }
+            _ => false,
+        };
+        if !allowed || request.uri().authority().is_some() {
             return Err(Error::Denied);
         }
         request.headers_mut().insert(
@@ -49,7 +68,15 @@ impl Transport for Local {
         );
         request.headers_mut().insert(
             "x-fixture-actor",
-            http::HeaderValue::from_static("publisher"),
+            grant.access.actor.parse().map_err(|_| Error::Binding)?,
+        );
+        request.headers_mut().insert(
+            "x-fixture-environment",
+            grant
+                .access
+                .environment
+                .parse()
+                .map_err(|_| Error::Binding)?,
         );
         let socket = TcpStream::connect(self.0)
             .await

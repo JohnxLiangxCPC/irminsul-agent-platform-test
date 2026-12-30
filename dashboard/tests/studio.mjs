@@ -295,6 +295,40 @@ async function verifySessions(version) {
 async function verifyReleases(mode, version) {
   await page.goto(origin + "/#releases");
   await shown("測試通過");
+  if (mode === "rollback" || mode === "blocked") {
+    await page.locator(".release-select select").selectOption({ index: 1 });
+  }
+  if (mode === "rollback") {
+    await shown("已停止接收新任務");
+    await button("核對回滾差異").click();
+    await shown("核准模擬回滾");
+    const confirm = button("核准回滾並排入佇列");
+    assert.ok(await confirm.isDisabled());
+    await page.getByRole("checkbox", { name: "我已核對目標環境與版本摘要" }).check();
+    await confirm.click();
+    await shown("回滾工作已建立");
+    await shown("等待註冊");
+    const writes = requests.filter(r => r.method === "POST");
+    assert.equal(writes.length, 1);
+    assert.match(writes[0].path, /^\/api\/v1\/releases\/[a-f0-9-]{36}\/rollback$/);
+    assert.equal(JSON.parse(writes[0].body).versionId, version);
+    assert.deepEqual(failures, []);
+    return;
+  }
+  if (["unknown", "pending", "active", "blocked"].includes(mode)) {
+    const badge = { unknown: "等待核對結果", pending: "等待節點回報", active: "已生效", blocked: "已阻擋" };
+    await shown(badge[mode]);
+    assert.equal(await page.getByText("已生效", { exact: true }).count(), Number(mode === "active"));
+    if (mode === "active") {
+      await shown("target-1");
+      await page.getByText(/^smoke-[a-f0-9-]{36}$/).waitFor();
+    }
+    if (mode === "blocked") await page.getByText(/拒絕修訂.*node-b/).waitFor();
+    assert.equal(requests.filter(r => r.method === "POST").length, 0);
+    assert.deepEqual(failures, []);
+    await shot("release-" + mode);
+    return;
+  }
   await shown("工具結構摘要");
   await shown("記憶模式");
   await shown("版本摘要");

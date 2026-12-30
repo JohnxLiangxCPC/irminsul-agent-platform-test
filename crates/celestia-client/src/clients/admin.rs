@@ -43,7 +43,7 @@ impl<T: Transport> PublisherClient<T> {
             || id.is_some_and(|id| result.id != id)
             || result.name.trim().is_empty()
             || result.digest.trim().is_empty()
-            || result.visibility != "private"
+            || result.visibility != if self.target() { "public" } else { "private" }
             || result.revision <= 0
             || !identifier(&result.operation)
         {
@@ -70,8 +70,17 @@ impl<T: Transport> PublisherClient<T> {
         Ok(result)
     }
 
+    fn target(&self) -> bool {
+        self.access().environment == "target-fixture"
+            && self.access().connection_ref == "target-fixture"
+    }
+
     async fn post(&self, segments: &[&str], body: Value, key: &str) -> Result<Registration, Error> {
-        if !identifier(key) || self.access().environment != "sandbox" {
+        if !identifier(key)
+            || !(self.target()
+                || self.access().environment == "sandbox"
+                    && self.access().connection_ref == "sandbox")
+        {
             return Err(Error::Binding);
         }
         let req = Request::post(self.path(segments)?)
@@ -82,14 +91,18 @@ impl<T: Transport> PublisherClient<T> {
         self.send(req, segments.first().copied()).await
     }
 
-    pub async fn register_private(
+    pub async fn register_fixture(
         &self,
         name: &str,
         digest: &str,
         key: &str,
     ) -> Result<Registration, Error> {
         if !identifier(name)
-            || !name.starts_with("pr-summarizer-preview-")
+            || if self.target() {
+                name != contracts::pr::AGENT
+            } else {
+                !name.starts_with("pr-summarizer-preview-")
+            }
             || !digest
                 .strip_prefix("sha256:")
                 .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -105,7 +118,7 @@ impl<T: Transport> PublisherClient<T> {
         Ok(result)
     }
 
-    pub async fn validate_private(
+    pub async fn validate_fixture(
         &self,
         id: &str,
         card: &Value,
@@ -115,13 +128,17 @@ impl<T: Transport> PublisherClient<T> {
             .await
     }
 
-    pub async fn publish_private(
+    pub async fn publish_fixture(
         &self,
         id: &str,
         expires_at: i64,
         key: &str,
     ) -> Result<Registration, Error> {
-        self.post(&[id, "publish"], json!({"expiresAt":expires_at}), key)
-            .await
+        let payload = if self.target() {
+            json!({})
+        } else {
+            json!({"expiresAt":expires_at})
+        };
+        self.post(&[id, "publish"], payload, key).await
     }
 }

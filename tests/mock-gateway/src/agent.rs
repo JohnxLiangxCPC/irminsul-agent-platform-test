@@ -10,10 +10,13 @@ use serde_json::{Value, json};
 
 use crate::{AGENT, Fixture, Operation, World, actor, key};
 mod private;
+mod smoke;
 use private::PrivateRoute;
 
 pub(super) fn routes() -> Router<Fixture> {
     Router::new()
+        .route("/api/v1/tasks/smoke", post(smoke::submit))
+        .route("/api/v1/tasks/smoke/{key}", get(smoke::lookup))
         .route("/api/v1/agents", get(agents))
         .route("/api/v1/tasks", post(submit))
         .route("/api/v1/tasks/{id}", get(task))

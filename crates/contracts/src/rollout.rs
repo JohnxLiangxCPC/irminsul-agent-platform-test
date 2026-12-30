@@ -51,3 +51,22 @@ impl PreviewPin {
         format!("pr-summarizer-preview-{}", self.version_id)
     }
 }
+
+/// Exact destination for the isolated target Agent Gateway check.
+#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReleasePin {
+    pub job_id: uuid::Uuid,
+    pub version_id: uuid::Uuid,
+    pub registration_id: String,
+    pub revision: i64,
+    pub digest: String,
+}
+
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SmokeReceipt {
+    pub task_id: String,
+    pub pin: ReleasePin,
+    pub completed: bool,
+}

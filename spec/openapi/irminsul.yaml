@@ -360,6 +360,34 @@ paths:
         '403': { description: Publisher role or connection grant missing }
         '404': { description: Candidate unavailable }
         '409': { description: Stale comparison or conflicting operation }
+  /api/v1/releases/{id}/rollback:
+    post:
+      operationId: rollbackRelease
+      description: Queue a new revision from the prior draining release identified by id.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [versionId, reviewDigest, expiresAt]
+              properties:
+                versionId: { type: string, format: uuid }
+                reviewDigest: { type: string }
+                expiresAt: { type: integer, format: int64 }
+      responses:
+        '202':
+          description: Fresh rollback approval and job or replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '403': { description: Publisher role or connection grant missing }
+        '404': { description: Candidate unavailable }
+        '409': { description: Prior job or comparison no longer matches }
   /api/v1/releases/{id}:
     get:
       operationId: readRelease
@@ -426,7 +454,8 @@ components:
           required: [format, action, tenant, project, visibility, target, alias, environment, versionId, definitionDigest, bindingDigest, sourcePreview, sourceReview, sourceRevision, testEvent, baseline, requiredNodes, eligible, checks]
           properties:
             format: { const: irminsul-promotion/v1 }
-            action: { const: promote_fixture }
+            action: { type: string, enum: [promote_fixture, rollback_fixture] }
+            rollbackOf: { type: string, format: uuid }
             tenant: { type: string }
             project: { type: string }
             visibility: { const: public }
@@ -466,7 +495,7 @@ components:
         - { type: object, additionalProperties: { type: integer } }
     Release:
       type: object
-      required: [releaseId, versionId, definitionDigest, reviewDigest, target, alias, environment, state, nodes, approvalId, approvedBy, expiresAt]
+      required: [releaseId, versionId, definitionDigest, reviewDigest, target, alias, environment, state, nodes, rejectedNodes, action, phase, deployment, registrationId, revision, smokeTask, approvalId, approvedBy, expiresAt]
       properties:
         releaseId: { type: string, format: uuid }
         versionId: { type: string, format: uuid }
@@ -477,6 +506,13 @@ components:
         environment: { type: string }
         state: { $ref: '#/components/schemas/ReleaseState' }
         nodes: { type: array, items: { type: string } }
+        rejectedNodes: { type: array, items: { type: string } }
+        action: { type: string, enum: [promote_fixture, rollback_fixture] }
+        phase: { type: string, enum: [register, validate, publish, status, smoke] }
+        deployment: { type: string, enum: [pending, blocked, active, draining] }
+        registrationId: { type: [string, 'null'] }
+        revision: { type: [integer, 'null'] }
+        smokeTask: { type: [string, 'null'] }
         approvalId: { type: string, format: uuid }
         approvedBy: { type: string }
         expiresAt: { type: integer, format: int64 }

@@ -3,7 +3,7 @@
 use super::*;
 use contracts::rollout::{NODES, NodeAck};
 pub use publication::promotion::FixtureTarget;
-use publication::promotion::{ENV, Evidence, PROMOTE, TARGET, compare};
+use publication::promotion::{ENV, Evidence, PROMOTE, ROLLBACK, TARGET, compare};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Serialize)]
@@ -12,6 +12,8 @@ pub enum Command<'a> {
     Review(Uuid),
     Approve {
         version: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rollback_of: Option<Uuid>,
         key: Uuid,
         digest: &'a str,
         expires_at: i64,
@@ -31,6 +33,7 @@ struct Candidate {
     receipts: Value,
     test_event: Option<Uuid>,
     release_id: Option<Uuid>,
+    rollback_of: Option<Uuid>,
 }
 
 // Never trust a registration response as a node receipt. Show only positive
@@ -67,6 +70,11 @@ impl ReleaseStore<'_> {
         let (kind, key) = match command {
             Command::List => ("promotion_list", None),
             Command::Review(_) => ("promotion_review", None),
+            Command::Approve {
+                key,
+                rollback_of: Some(_),
+                ..
+            } => ("rollback_queued", Some(key)),
             Command::Approve { key, .. } => ("promotion_queued", Some(key)),
             Command::Status(_) => ("promotion_status", None),
         };
@@ -150,6 +158,7 @@ impl ScopedTx {
             Command::Review(version) => (version, None),
             Command::Approve {
                 version,
+                rollback_of,
                 key,
                 digest,
                 expires_at,
@@ -178,7 +187,7 @@ impl ScopedTx {
                     }
                     Admission::New => (),
                 }
-                (version, Some((key, digest, expires_at)))
+                (version, Some((key, digest, expires_at, rollback_of)))
             }
             _ => unreachable!(),
         };
@@ -191,7 +200,7 @@ impl ScopedTx {
         let review = self
             .compare_target(runtime, target, connection, &c, event)
             .await?;
-        let Some((key, digest, expires_at)) = approval else {
+        let Some((key, digest, expires_at, rollback_of)) = approval else {
             let expires_at: i64 = sqlx::query_scalar(
                 "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint+600",
             )
@@ -202,7 +211,9 @@ impl ScopedTx {
         };
         if digest != review.digest()
             || review.manifest()["eligible"] != true
-            || c.release_id.is_some()
+            || c.rollback_of != rollback_of
+            || c.release_id != rollback_of
+            || (rollback_of.is_some() && review.manifest()["baseline"].is_null())
         {
             return Err(Error::Conflict);
         }
@@ -211,7 +222,11 @@ impl ScopedTx {
             .await?;
         self.publication_event(
             approval,
-            "promotion_approved",
+            if rollback_of.is_some() {
+                "rollback_approved"
+            } else {
+                "promotion_approved"
+            },
             Some(key),
             Some(version),
             "authorized",
@@ -237,7 +252,12 @@ impl ScopedTx {
                   (SELECT q.id FROM irminsul.deployments d JOIN irminsul.release_jobs q
                      ON (q.tenant_id,q.project_id,q.deployment_id)=(d.tenant_id,d.project_id,d.id)
                    WHERE (d.tenant_id,d.project_id,d.source_preview,d.connection_id)=(p.tenant_id,p.project_id,p.id,$4)
-                     AND q.action='promote_fixture' ORDER BY q.queued_at DESC,q.id LIMIT 1) AS release_id
+                     AND q.action IN ('promote_fixture','rollback_fixture') ORDER BY q.queued_at DESC,q.id LIMIT 1) AS release_id,
+                  (SELECT q.id FROM irminsul.deployments d JOIN irminsul.release_jobs q
+                     ON (q.tenant_id,q.project_id,q.deployment_id)=(d.tenant_id,d.project_id,d.id)
+                   WHERE (d.tenant_id,d.project_id,d.source_preview,d.connection_id)=(p.tenant_id,p.project_id,p.id,$4)
+                     AND d.state='draining' AND irminsul.fixture_evidence(q,d)
+                   ORDER BY q.queued_at DESC,q.id LIMIT 1) AS rollback_of
            FROM irminsul.previews p JOIN irminsul.release_jobs j
              ON (j.tenant_id,j.project_id,j.id,j.deployment_id)=(p.tenant_id,p.project_id,p.job_id,p.id)
            JOIN irminsul.approvals a ON (a.tenant_id,a.project_id,a.id)=(j.tenant_id,j.project_id,j.approval_id)
@@ -250,6 +270,28 @@ impl ScopedTx {
            ORDER BY p.version_id,j.queued_at DESC,j.id) latest ORDER BY queued_at DESC,id LIMIT 50"
         ).bind(&scope.tenant).bind(&scope.project).bind(sandbox).bind(connection).bind(version)
           .fetch_all(&mut *self.tx).await?)
+    }
+
+    pub(super) async fn recheck_target(
+        &mut self,
+        runtime: SocketAddr,
+        target: &FixtureTarget,
+        version: Uuid,
+        event: Uuid,
+    ) -> Result<Review, Error> {
+        let sandbox = self
+            .connection_id(ENVIRONMENT)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        let connection = self.connection_id(ENV).await?.ok_or(Error::Forbidden)?;
+        let c = self
+            .candidates(sandbox, connection, Some(version))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(Error::Conflict)?;
+        self.compare_target(runtime, target, connection, &c, event)
+            .await
     }
 
     async fn compare_target(
@@ -279,6 +321,17 @@ impl ScopedTx {
         {
             return Err(Error::Conflict);
         }
+        // Serialize baseline comparison and replacement even on first activation
+        // when there is no previous row to lock. Never held during HTTP.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!(
+                "{}:{}:{ENV}:{TARGET}:{}",
+                p.tenant,
+                p.project,
+                pr::AGENT
+            ))
+            .execute(&mut *self.tx)
+            .await?;
         let active=sqlx::query_as(
             "SELECT id,version_id,definition_digest,review_digest FROM irminsul.deployments
              WHERE tenant_id=$1 AND project_id=$2 AND environment=$3 AND target=$4 AND alias=$5 AND state='active'"
@@ -292,6 +345,7 @@ impl ScopedTx {
                 digest: &c.definition_digest,
             },
             Evidence {
+                rollback_of: c.rollback_of,
                 source: c.id,
                 test_event: c.test_event,
                 review: &private,
@@ -313,13 +367,18 @@ impl ScopedTx {
         job: Uuid,
     ) -> Result<(), Error> {
         let p = &self.identity.scope;
+        let action = if c.rollback_of.is_some() {
+            ROLLBACK
+        } else {
+            PROMOTE
+        };
         let accepted=sqlx::query(
             "INSERT INTO irminsul.approvals
              (tenant_id,project_id,id,approved_by,version_id,definition_digest,environment,target,alias,action,review_digest,expires_at)
              SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,to_timestamp($12::bigint)
              WHERE $12::bigint>extract(epoch FROM clock_timestamp()) AND $12::bigint<=extract(epoch FROM clock_timestamp())+900"
         ).bind(&p.tenant).bind(&p.project).bind(approval).bind(&self.identity.actor).bind(c.version_id)
-         .bind(&c.definition_digest).bind(ENV).bind(TARGET).bind(pr::AGENT).bind(PROMOTE).bind(review.digest()).bind(expires)
+         .bind(&c.definition_digest).bind(ENV).bind(TARGET).bind(pr::AGENT).bind(action).bind(review.digest()).bind(expires)
          .execute(&mut *self.tx).await?;
         if accepted.rows_affected() != 1 {
             return Err(Error::Conflict);
@@ -341,7 +400,7 @@ impl ScopedTx {
         .bind(job)
         .bind(deployment)
         .bind(approval)
-        .bind(PROMOTE)
+        .bind(action)
         .bind(review.digest())
         .execute(&mut *self.tx)
         .await?;
@@ -358,21 +417,44 @@ impl ScopedTx {
         connection: Uuid,
     ) -> Result<Value, Error> {
         let p = &self.identity.scope;
-        let (mut result,receipts,revision,digest):(Value,Value,Option<i64>,String)=sqlx::query_as(
+        let (mut result,receipts,revision,digest,verified):(Value,Value,Option<i64>,String,bool)=sqlx::query_as(
           "SELECT jsonb_build_object('releaseId',j.id,'state',j.state,'versionId',d.version_id,
               'definitionDigest',d.definition_digest,'reviewDigest',j.review_digest,'approvalId',a.id,
               'approvedBy',a.approved_by,'expiresAt',extract(epoch FROM a.expires_at)::bigint,
-              'target',d.target,'environment',d.environment,'alias',d.alias),
-              j.receipts,j.revision,d.definition_digest
+              'target',d.target,'environment',d.environment,'alias',d.alias,
+              'action',j.action,'phase',j.phase,'deployment',d.state,'registrationId',j.registration_id,
+              'revision',j.revision,'smokeTask',j.smoke_receipt->>'taskId'),
+              j.receipts,j.revision,d.definition_digest,irminsul.fixture_evidence(j,d)
            FROM irminsul.release_jobs j JOIN irminsul.deployments d
              ON (d.tenant_id,d.project_id,d.id)=(j.tenant_id,j.project_id,j.deployment_id)
            JOIN irminsul.approvals a ON (a.tenant_id,a.project_id,a.id)=(j.tenant_id,j.project_id,j.approval_id)
            JOIN irminsul.previews p ON (p.tenant_id,p.project_id,p.id)=(d.tenant_id,d.project_id,d.source_preview)
            WHERE j.tenant_id=$1 AND j.project_id=$2 AND j.id=$3 AND p.connection_id=$4 AND d.connection_id=$5
-              AND j.action='promote_fixture' AND d.environment='target-fixture'"
+              AND j.action IN ('promote_fixture','rollback_fixture') AND d.environment='target-fixture'"
         ).bind(&p.tenant).bind(&p.project).bind(id).bind(sandbox).bind(connection)
          .fetch_optional(&mut *self.tx).await?.ok_or(Error::NotFound)?;
-        result["nodes"] = json!(applied(receipts, revision, &digest));
+        let nodes = applied(receipts.clone(), revision, &digest);
+        if matches!(result["deployment"].as_str(), Some("active" | "draining"))
+            && (!verified || nodes != NODES)
+        {
+            return Err(Error::Conflict);
+        }
+        result["rejectedNodes"] = json!(
+            receipts
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| {
+                    let node = n["node"].as_str()?;
+                    (NODES.contains(&node)
+                        && n["accepted"] == false
+                        && n["digest"] == digest
+                        && n["revision"].as_i64() == revision)
+                        .then_some(node)
+                })
+                .collect::<Vec<_>>()
+        );
+        result["nodes"] = json!(nodes);
         Ok(result)
     }
 }

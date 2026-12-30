@@ -403,7 +403,52 @@ async fn studio_browser_session(owner: PgPool) {
 #[ignore = "requires the dashboard build and local Chromium"]
 async fn studio_browser_release(owner: PgPool) {
     let t = promotion::tested(&owner).await;
-    for mode in ["retest", "approve"] {
+    let control = promotion::rollout::Control::new(&t).await;
+    for mode in [
+        "retest", "approve", "unknown", "pending", "active", "rollback", "blocked",
+    ] {
+        if mode == "rollback" {
+            let b = promotion::rollout::second_version(&owner, &t).await;
+            let api = promotion::routes(&b, actor("publisher"), promotion::target());
+            let job = promotion::rollout::queue_target(&b, &api, 555).await;
+            control.activate(&b, job, 2).await;
+        }
+        if mode == "blocked" {
+            let job: Uuid = sqlx::query_scalar(
+                "SELECT id FROM irminsul.release_jobs WHERE action='rollback_fixture'",
+            )
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            control
+                .f
+                .observe_runtime_card(pr::fixture_card(promotion::target().address, t.version));
+            assert_eq!(control.run(&t, job).await.unwrap(), "pending");
+            control.f.report_node("target-3", "node-a", true);
+            control.f.report_node("target-3", "node-b", false);
+            assert_eq!(control.run(&t, job).await.unwrap(), "blocked");
+            let active:Uuid=sqlx::query_scalar("SELECT version_id FROM irminsul.deployments WHERE state='active' AND environment='target-fixture'")
+                .fetch_one(&owner).await.unwrap();
+            assert_ne!(active, t.version);
+        }
+        if matches!(mode, "unknown" | "pending" | "active") {
+            let job: Uuid = sqlx::query_scalar(
+                "SELECT id FROM irminsul.release_jobs WHERE action='promote_fixture'",
+            )
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            if mode == "unknown" {
+                control.f.inject(Register, Fault::LostReply);
+            }
+            if mode == "active" {
+                for node in contracts::rollout::NODES {
+                    control.f.report_node("target-1", node, true);
+                }
+            }
+            let expected = if mode == "active" { "completed" } else { mode };
+            assert_eq!(control.run(&t, job).await.unwrap(), expected);
+        }
         let mut target = promotion::target();
         if mode == "retest" {
             target.catalog.tools[0].schema_digest = Some([5; 32]);
@@ -425,8 +470,9 @@ async fn studio_browser_release(owner: PgPool) {
           .fetch_one(&owner).await.unwrap();
         assert_eq!(count, i64::from(mode == "approve"));
     }
-    assert_eq!(t.f.attempts(Chat), 2);
-    assert_eq!(t.f.attempts(CallTool), 1);
+    assert_eq!(t.f.attempts(Chat), 4);
+    assert_eq!(t.f.attempts(CallTool), 2);
+    assert_eq!(control.f.attempts(Smoke), 2);
     public_denied(&t.f, t.version).await;
     t.pool.close().await;
 }

@@ -1,4 +1,4 @@
-//! Operator CLI for a single private fixture project.
+//! Operator CLI for a single fixture project.
 mod fixture;
 use contracts::catalog::ProjectScope;
 use serde_json::json;
@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 enum Command<'a> {
     Prepare(Uuid, Request<'a>),
-    Dispatch(Uuid),
+    Dispatch(Uuid, bool),
 }
 
 fn id(value: &str) -> Result<Uuid, &'static str> {
@@ -23,7 +23,8 @@ fn id(value: &str) -> Result<Uuid, &'static str> {
 async fn main() -> Result<(), &'static str> {
     let args: Vec<_> = env::args().skip(1).collect();
     let command = match args.as_slice() {
-        [mode, job] if mode == "dispatch-fixture" => Command::Dispatch(id(job)?),
+        [mode, job] if mode == "dispatch-fixture" => Command::Dispatch(id(job)?, false),
+        [mode, job] if mode == "dispatch-target-fixture" => Command::Dispatch(id(job)?, true),
         [mode, version] if mode == "review-fixture" => {
             Command::Prepare(id(version)?, Request::Review)
         }
@@ -44,7 +45,7 @@ async fn main() -> Result<(), &'static str> {
         ),
         _ => {
             return Err(
-                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY, queue-fixture VERSION APPROVAL KEY or dispatch-fixture JOB",
+                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY, queue-fixture VERSION APPROVAL KEY dispatch-fixture JOB or dispatch-target-fixture JOB",
             );
         }
     };
@@ -71,42 +72,60 @@ async fn main() -> Result<(), &'static str> {
     };
     let (version, request) = match command {
         Command::Prepare(version, request) => (version, request),
-        Command::Dispatch(job) => {
+        Command::Dispatch(job, public) => {
+            let environment = if public {
+                publication::promotion::ENV
+            } else {
+                publication::ENVIRONMENT
+            };
             use storage::releases::rollout::Progress;
             let address = env::var("IRMINSUL_MOCK_MANAGEMENT_BIND")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .ok_or("missing mock management address")?;
-            let client = fixture::client(
-                address,
-                celestia_client::Access {
-                    scope: identity.scope.clone(),
-                    actor: identity.actor.clone(),
-                    environment: publication::ENVIRONMENT.into(),
-                    connection_ref: publication::ENVIRONMENT.into(),
-                    revision: "gateway-v1".into(),
-                },
-            )
-            .map_err(|_| "invalid mock management binding")?;
-            let state =
-                publisher::run_fixture(&store, &client, job)
-                    .await
-                    .map_err(|err| match err {
-                        storage::Error::Conflict => "busy job or stale review",
-                        storage::Error::Forbidden | storage::Error::NotFound => {
-                            "missing job, access or valid approval"
-                        }
-                        _ => {
-                            eprintln!("publisher storage alarm for {job}");
-                            "publisher storage or integrity failure"
-                        }
-                    })?;
+            let access = |actor: &str| celestia_client::Access {
+                scope: identity.scope.clone(),
+                actor: actor.into(),
+                environment: environment.into(),
+                connection_ref: environment.into(),
+                revision: "gateway-v1".into(),
+            };
+            let client = fixture::client(address, access(&identity.actor))
+                .map_err(|_| "invalid mock management binding")?;
+            let state = if public {
+                let target = publication::promotion::FixtureTarget::new(
+                    env::var("IRMINSUL_TARGET_RUNTIME_BIND")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or("missing target runtime")?,
+                );
+                let addr = env::var("IRMINSUL_MOCK_AGENT_BIND")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("missing mock agent")?;
+                let smoke =
+                    fixture::smoke(addr, access("smoke")).map_err(|_| "invalid smoke binding")?;
+                publisher::run_target(&store, &client, job, &target, &smoke).await
+            } else {
+                publisher::run_fixture(&store, &client, job).await
+            }
+            .map_err(|err| match err {
+                storage::Error::Conflict => "busy job or stale review",
+                storage::Error::Forbidden | storage::Error::NotFound => {
+                    "missing job, access or valid approval"
+                }
+                _ => {
+                    eprintln!("publisher storage alarm for {job}");
+                    "publisher storage or integrity failure"
+                }
+            })?;
             let status = match state {
+                Progress::Completed => "completed",
                 Progress::Preview => "preview",
                 Progress::Pending => "pending",
                 Progress::Blocked => "blocked",
                 Progress::Unknown => "unknown",
-                Progress::Continue => return Err("unfinished private rollout"),
+                Progress::Continue => return Err("unfinished rollout"),
             };
             println!("{}", json!({"jobId":job,"status":status}));
             return Ok(());

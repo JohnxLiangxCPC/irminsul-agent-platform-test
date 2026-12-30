@@ -1,4 +1,4 @@
-//! Only authoritative status reads can qualify a private preview.
+//! Only authoritative status reads can qualify a rollout.
 use contracts::rollout::{NODES, Registration, RegistrationState};
 use std::collections::HashSet;
 
@@ -8,6 +8,7 @@ pub enum Phase {
     Validate,
     Publish,
     Status,
+    Smoke,
 }
 
 impl Phase {
@@ -17,6 +18,7 @@ impl Phase {
             Self::Validate => "validate",
             Self::Publish => "publish",
             Self::Status => "status",
+            Self::Smoke => "smoke",
         }
     }
 }
@@ -32,10 +34,14 @@ pub enum Decision {
 /// A partial set of positive receipts is pending. Contradictory or unrelated
 /// evidence cannot be repaired by adding positive receipts later.
 pub fn assess(phase: Phase, result: &Registration) -> Decision {
+    assess_for(phase, result, "private")
+}
+
+pub fn assess_for(phase: Phase, result: &Registration, visibility: &str) -> Decision {
     use Phase::*;
     use RegistrationState as Remote;
 
-    if result.visibility != "private" || result.revision <= 0 {
+    if result.visibility != visibility || result.revision <= 0 {
         return Decision::Blocked;
     }
     match (phase, &result.status) {

@@ -1,3 +1,5 @@
+#[path = "target.rs"]
+pub(super) mod rollout;
 use super::*;
 use storage::releases::promotion::FixtureTarget;
 

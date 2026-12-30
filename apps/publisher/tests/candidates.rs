@@ -145,6 +145,8 @@ async fn invoke(pool: &PgPool, bind: &str, args: &[&str], management: &str) -> R
         .args(args)
         .env("IRMINSUL_RUNTIME_BIND", bind)
         .env("IRMINSUL_MOCK_MANAGEMENT_BIND", management)
+        .env("IRMINSUL_MOCK_AGENT_BIND", management)
+        .env("IRMINSUL_TARGET_RUNTIME_BIND", "127.0.0.1:8390")
         .env("DATABASE_URL", url.as_str())
         .output()
         .await

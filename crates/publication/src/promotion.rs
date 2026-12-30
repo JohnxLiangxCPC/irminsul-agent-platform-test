@@ -6,6 +6,7 @@ use contracts::catalog::{Catalog, Effect};
 pub const ENV: &str = "target-fixture";
 pub const TARGET: &str = "review-public";
 pub const PROMOTE: &str = "promote_fixture";
+pub const ROLLBACK: &str = "rollback_fixture";
 const IMAGE: &str = "irminsul/agent-runtime:fixture-v1";
 
 pub struct FixtureTarget {
@@ -44,6 +45,7 @@ pub struct Evidence<'a> {
     pub test_event: Option<Uuid>,
     pub revision: Option<i64>,
     pub review: &'a Review,
+    pub rollback_of: Option<Uuid>,
     pub active: Option<(Uuid, Uuid, String, String)>,
 }
 
@@ -204,6 +206,10 @@ pub fn compare(
             "deploymentId":id,"versionId":version,"definitionDigest":definition,"reviewDigest":review})),
         "requiredNodes":contracts::rollout::NODES,"checks":rows,"eligible":eligible
     });
+    if let Some(job) = evidence.rollback_of {
+        manifest["action"] = json!(ROLLBACK);
+        manifest["rollbackOf"] = json!(job);
+    }
     manifest.sort_all_objects();
     Ok(Review {
         digest: digest(&manifest),
