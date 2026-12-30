@@ -87,6 +87,15 @@ impl<T: Transport> Session<T> {
         request: Request<Vec<u8>>,
         expected: StatusCode,
     ) -> Result<Vec<u8>, Error> {
+        Ok(self.exchange(gateway, request, expected).await?.into_body())
+    }
+
+    pub(crate) async fn exchange(
+        &self,
+        gateway: Gateway,
+        request: Request<Vec<u8>>,
+        expected: StatusCode,
+    ) -> Result<http::Response<Vec<u8>>, Error> {
         match (self.grant.audience, gateway) {
             (Audience::User, Gateway::Agent | Gateway::Llm | Gateway::Mcp)
             | (Audience::Runtime, Gateway::Llm | Gateway::Mcp) => (),
@@ -140,6 +149,6 @@ impl<T: Transport> Session<T> {
         {
             return Err(Error::Malformed);
         }
-        Ok(response.into_body())
+        Ok(response)
     }
 }

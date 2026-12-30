@@ -19,7 +19,8 @@ const listen = async server => {
   return server.address().port;
 };
 
-const tasks = process.argv[3] === "v19";
+const tracking = process.argv[3] === "v20";
+const tasks = tracking || process.argv[3] === "v19";
 const catalog = tasks || process.argv[3] === "v18";
 const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
 const studioDb = process.env.IRMINSUL_STUDIO_DATABASE_URL;
@@ -86,7 +87,7 @@ function proxy(req, res) {
     return res.writeHead(303, { location: authorize(issuer + req.url), "cache-control": "no-store" }).end();
   }
   if (!sitePorts.has(origin)) return res.writeHead(404).end();
-  const page = origin === portal && /^\/(favorites|agents\/[\w.-]+)$/.test(req.url);
+  const page = origin === portal && /^\/(favorites|agents\/[\w.-]+|tasks(?:\/[\w-]+)?)$/.test(req.url);
   const asset = new Map([["/", ["index.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
     ["/app.css", ["app.css", "text/css"]]]).get(page ? "/" : req.url);
   if (asset) {
@@ -122,7 +123,7 @@ async function login(page, site, origin, project = "review") {
   assert.equal(me.headers["cache-control"], "no-store");
   assert.doesNotMatch(me.body, /fixture-secret|id_token|access_token|@example|user-portal|user-studio/);
   const account = JSON.parse(me.body);
-  assert.deepEqual(account.capabilities, tasks ? ["discover", "submit"] : catalog ? ["discover"] : []);
+  assert.deepEqual(account.capabilities, tracking ? ["discover", "submit", "history", "cancel"] : tasks ? ["discover", "submit"] : catalog ? ["discover"] : []);
   assert.equal(account.workspace, project);
   const headers = { cookie: value, origin, "x-csrf-token": account.csrfToken };
   if (site === "portal" && !tasks) {
@@ -206,7 +207,8 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const verify = tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
+    const verify = tracking ? (await import("./v20.mjs")).verifyTracking :
+      tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
     await verify(browser, {
       portal, issuer, listen, direct,
       deploy: (project, gateway) => api("portal", portal, port, project, gateway),

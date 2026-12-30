@@ -370,3 +370,146 @@ async fn submission_requires_durable_evidence_and_a_current_lease(owner: PgPool)
         Admission::Conflict
     ));
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn portal_tracking_fences_cancellation_and_stale_reads(owner: PgPool) {
+    use crate::portal::{
+        submissions::{Admission, Outcome},
+        tracking::{CancelReply, Cancellation},
+    };
+    let options = owner
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username("irminsul_portal")
+        .password(&std::env::var("IRMINSUL_PORTAL_PASSWORD").unwrap());
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let sessions = Sessions::new(
+        pool,
+        Site::Portal,
+        principal("north", "one", "unused").scope,
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql("INSERT INTO irminsul.portal_subjects (issuer,external_subject) VALUES ('idp','member'),('idp','other');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,subject_id,site,display_name)
+        SELECT 'north','one',id,'portal','Member' FROM irminsul.portal_subjects;").execute(&owner).await.unwrap();
+    let login = &[1u8; 32];
+    let second = &[2u8; 32];
+    sessions.login("idp", "member", login).await.unwrap();
+    sessions.login("idp", "other", second).await.unwrap();
+    let account = sessions
+        .resolve(login, SessionUse::Activity)
+        .await
+        .unwrap()
+        .unwrap();
+    let outsider = sessions
+        .resolve(second, SessionUse::Activity)
+        .await
+        .unwrap()
+        .unwrap();
+    let binding = &[7u8; 32];
+    let allowed = ["test".to_owned()];
+    let mut ids = Vec::new();
+    for i in 0..7 {
+        let key = format!("id-{i}");
+        let Admission::Dispatch(lease) = sessions
+            .reserve_submission(&account, &key, "test", "text", binding)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        ids.push(lease.reference());
+        sessions
+            .finish_submission(&account, lease, Outcome::Accepted(&key))
+            .await
+            .unwrap();
+    }
+    let history = sessions
+        .history(&account, binding, &allowed, Some("pending"), None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 7);
+    assert_eq!(history[5].reference, ids[1]);
+    assert_eq!(
+        sessions
+            .history(&account, binding, &allowed, None, Some(ids[1]))
+            .await
+            .unwrap()[0]
+            .reference,
+        ids[0]
+    );
+    assert!(
+        sessions
+            .history(&outsider, binding, &allowed, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        sessions.owned_task(&outsider, ids[0], binding).await,
+        Err(Error::NotFound)
+    ));
+    assert!(
+        sessions
+            .owned_task(&account, ids[0], &[9; 32])
+            .await
+            .is_err()
+    );
+    let task = &history[0];
+    let reserve = || sessions.request_cancel(&account, task, binding, "cancel1");
+    let revoke =
+        "REVOKE INSERT (tenant_id,project_id,event_id) ON irminsul.outbox FROM irminsul_portal";
+    let restore =
+        "GRANT INSERT (tenant_id,project_id,event_id) ON irminsul.outbox TO irminsul_portal";
+    sqlx::query(revoke).execute(&owner).await.unwrap();
+    assert!(reserve().await.is_err());
+    sqlx::query(restore).execute(&owner).await.unwrap();
+    let (a, b) = tokio::join!(reserve(), reserve());
+    assert!(matches!(
+        (a.unwrap(), b.unwrap()),
+        (Cancellation::Send, Cancellation::Reconcile)
+            | (Cancellation::Reconcile, Cancellation::Send)
+    ));
+    assert!(matches!(
+        sessions
+            .request_cancel(&account, &history[1], binding, "cancel1")
+            .await
+            .unwrap(),
+        Cancellation::Conflict
+    ));
+    let observed =
+        |version, state| sessions.observe_task(&account, task, binding, version, state, true);
+    sqlx::query(revoke).execute(&owner).await.unwrap();
+    assert!(observed(4, "completed").await.is_err());
+    sqlx::query(restore).execute(&owner).await.unwrap();
+    assert_eq!(
+        sessions
+            .owned_task(&account, task.reference, binding)
+            .await
+            .unwrap()
+            .status,
+        "cancel_requested"
+    );
+    assert_eq!(observed(4, "completed").await.unwrap().status, "completed");
+    sessions
+        .cancel_reply(&account, task, "cancel1", CancelReply::Unknown)
+        .await
+        .unwrap();
+    assert!(observed(3, "working").await.is_err());
+    assert!(observed(5, "canceled").await.is_err());
+    assert_eq!(
+        sessions
+            .owned_task(&account, task.reference, binding)
+            .await
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert!(matches!(reserve().await.unwrap(), Cancellation::Reconcile));
+}

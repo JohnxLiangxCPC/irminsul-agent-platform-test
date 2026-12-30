@@ -19,6 +19,17 @@ struct Projection {
     upstream_id: Option<String>,
     version: u64,
     state: String,
+    answer: Option<String>,
+    cost_pending: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub state: &'static str,
+    pub version: i64,
+    pub answer: Option<String>,
+    pub cost_pending: Option<bool>,
+    pub retry_after: Option<u32>,
 }
 
 pub fn valid_text(text: &str) -> bool {
@@ -55,11 +66,81 @@ impl<T: Transport> TaskClient<T> {
             .0
             .send_expected(Gateway::Agent, request, StatusCode::ACCEPTED)
             .await?;
-        platform_id(&self.0.grant.access.scope, agent, &reply)
+        Ok(projection(&self.0.grant.access.scope, agent, &reply)?.task_id)
+    }
+
+    pub async fn query(&self, agent: &str, id: &str) -> Result<Report, Error> {
+        self.observe(agent, id, None).await
+    }
+
+    /// Call once per committed cancellation. An uncertain response must
+    /// be reconciled by query, never by resending the mutation.
+    pub async fn cancel(&self, agent: &str, id: &str, key: &str) -> Result<Report, Error> {
+        if !valid_key(key) {
+            return Err(Error::InvalidArguments);
+        }
+        self.observe(agent, id, Some(key)).await
+    }
+
+    async fn observe(&self, agent: &str, id: &str, cancel: Option<&str>) -> Result<Report, Error> {
+        if !identifier(agent) || !identifier(id) {
+            return Err(Error::InvalidArguments);
+        }
+        let path = format!("/api/v1/tasks/{id}");
+        let request = if let Some(key) = cancel {
+            Request::post(format!("{path}/cancel"))
+                .header("Idempotency-Key", key)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(b"{}".to_vec())
+        } else {
+            Request::get(path).body(Vec::new())
+        }
+        .map_err(|_| Error::Binding)?;
+        let response = self
+            .0
+            .exchange(Gateway::Agent, request, StatusCode::OK)
+            .await?;
+        let mut p = projection(&self.0.grant.access.scope, agent, response.body())?;
+        if p.task_id != id {
+            return Err(Error::Binding);
+        }
+        let state = match p.state.as_str() {
+            "submitted" => "pending",
+            "working" => "working",
+            "cancel_requested" => "cancel_requested",
+            "completed" => "completed",
+            "failed" => "failed",
+            "canceled" => "canceled",
+            _ => "unknown",
+        };
+        // The synthetic project returns status alone. The loopback Portal
+        // fixture has an additional, separately authorized text contract.
+        if cancel.is_some() || self.0.grant.access.revision != "agent-tasks-v1" {
+            p.answer = None;
+            p.cost_pending = None;
+        }
+        if p.answer
+            .as_deref()
+            .is_some_and(|s| state != "completed" || !valid_text(s))
+        {
+            return Err(Error::Malformed);
+        }
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|h| h.to_str().ok()?.parse::<u32>().ok())
+            .filter(|n| *n > 0);
+        Ok(Report {
+            state,
+            version: p.version.try_into().map_err(|_| Error::Malformed)?,
+            answer: p.answer,
+            cost_pending: p.cost_pending,
+            retry_after,
+        })
     }
 }
 
-fn platform_id(scope: &ProjectScope, agent: &str, bytes: &[u8]) -> Result<String, Error> {
+fn projection(scope: &ProjectScope, agent: &str, bytes: &[u8]) -> Result<Projection, Error> {
     let p: Projection = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
     if p.schema_version != 1
         || p.org_id != scope.tenant
@@ -83,7 +164,7 @@ fn platform_id(scope: &ProjectScope, agent: &str, bytes: &[u8]) -> Result<String
     {
         return Err(Error::Binding);
     }
-    Ok(p.task_id)
+    Ok(p)
 }
 
 #[cfg(test)]
@@ -98,8 +179,9 @@ mod tests {
         };
         let reply = json!({"schema_version":1,"org_id":"north","project_id":"review","agent_id":"test",
             "task_id":"platform","upstream_id":"external","version":1,"state":"working"});
-        let parse =
-            |body: &serde_json::Value| platform_id(&scope, "test", body.to_string().as_bytes());
+        let parse = |body: &serde_json::Value| {
+            projection(&scope, "test", body.to_string().as_bytes()).map(|p| p.task_id)
+        };
         assert_eq!(parse(&reply).unwrap(), "platform");
         for (name, value) in [
             ("schema_version", json!(2)),

@@ -1,6 +1,7 @@
 //! Fixture-only authentication. Portal never mounts a Studio router.
 //! Login and the optional test Agent Gateway grant are independent.
 mod directory;
+mod history;
 mod oidc;
 mod tasks;
 pub use directory::FixtureGateway;
@@ -117,6 +118,7 @@ pub async fn fixture_router(
         protected = protected.merge(
             directory::routes()
                 .merge(tasks::routes())
+                .merge(history::routes())
                 .with_state(state.clone()),
         );
     }

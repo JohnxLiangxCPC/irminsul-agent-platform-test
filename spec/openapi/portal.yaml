@@ -123,11 +123,14 @@ paths:
     get:
       operationId: listTasks
       parameters:
+        - { $ref: '#/components/parameters/Poll' }
         - { name: status, in: query, schema: { $ref: '#/components/schemas/Status' } }
         - { $ref: '#/components/parameters/Cursor' }
       responses:
         '200':
           description: Paged history of the current user's Portal submissions
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
           content:
             application/json:
               schema:
@@ -141,7 +144,7 @@ paths:
   /portal/v1/tasks/{ref}:
     get:
       operationId: readTask
-      parameters: [{ $ref: '#/components/parameters/Reference' }]
+      parameters: [{ $ref: '#/components/parameters/Reference' }, { $ref: '#/components/parameters/Poll' }]
       responses:
         '200':
           description: Latest verified state. Include the answer only after checking result access.
@@ -175,6 +178,11 @@ components:
       name: __Host-irminsul-portal
       description: Secure, HttpOnly, host-only session cookie issued by the Portal.
   parameters:
+    Poll:
+      name: X-Portal-Poll
+      in: header
+      description: Passive read without extending session idle time
+      schema: { type: string, enum: ['1'] }
     Csrf:
       name: X-CSRF-Token
       in: header
@@ -239,7 +247,7 @@ components:
         workspace: { type: string, minLength: 1 }
         capabilities:
           type: array
-          items: { type: string, enum: [discover, submit, cancel] }
+          items: { type: string, enum: [discover, submit, history, cancel] }
         csrfToken: { type: string, minLength: 1 }
     AgentId:
       type: string
@@ -267,13 +275,14 @@ components:
         ref: { $ref: '#/components/schemas/TaskRef' }
     Status:
       type: string
-      enum: [pending, working, cancel_requested, completed, failed, canceled, unknown]
+      enum: [pending, working, cancel_requested, completed, failed, canceled, unknown, denied]
     Summary:
       type: object
       required: [ref, agentId, status, submittedAt]
       properties:
         ref: { $ref: '#/components/schemas/TaskRef' }
         agentId: { $ref: '#/components/schemas/AgentId' }
+        agentName: { type: string }
         status: { $ref: '#/components/schemas/Status' }
         submittedAt: { type: string, format: date-time }
     Task:
@@ -283,6 +292,7 @@ components:
           properties:
             answer: { type: string }
             costPending: { type: boolean }
+            canCancel: { type: boolean }
             activity:
               type: array
               items:

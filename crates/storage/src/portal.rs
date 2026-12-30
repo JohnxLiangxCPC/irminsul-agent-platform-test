@@ -4,6 +4,7 @@ use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
 
 pub mod submissions;
+pub mod tracking;
 
 struct Evidence<'a> {
     action: &'static str,

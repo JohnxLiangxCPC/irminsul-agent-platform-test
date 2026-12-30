@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Agent, ListAgentsResponse, Session } from "@irminsul/sdk/portal";
-import { ArrowLeft, ChevronLeft, ChevronRight, LayoutGrid, LogOut, Menu, Network,
+import { ClipboardList, ArrowLeft, ChevronLeft, ChevronRight, LayoutGrid, LogOut, Menu, Network,
   RefreshCw, Search, SearchX, ShieldAlert, Star, X, Folder } from "lucide-preact";
 import { RetryButton } from "@irminsul/ui";
 import { changeFavorite, directory } from "../api/directory";
+import { History, TaskDetail } from "./history";
 import { Composer, useSubmissions } from "../components/composer";
 import { AgentCard } from "../components/agent";
 import { messages as t } from "../locales/zh-Hant";
@@ -25,6 +26,9 @@ export function Directory({ session, leave, expired }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const favorite = view.path === "/favorites";
   const id = /^\/agents\/([A-Za-z0-9_][\w.-]{0,127})$/.exec(view.path)?.[1];
+  const tracking = session.capabilities.includes("history");
+  const tasks = view.path === "/tasks" || view.path.startsWith("/tasks/");
+  const reference = view.path.slice("/tasks/".length);
   const title = favorite ? t.favorites : t.directory;
   const reset = () => {
     sequence.current++;
@@ -49,6 +53,7 @@ export function Directory({ session, leave, expired }: Props) {
   }
 
   useEffect(() => {
+    if (tasks) return;
     if (!session.capabilities.includes("discover")) {
       setResult("denied");
       return;
@@ -111,16 +116,16 @@ export function Directory({ session, leave, expired }: Props) {
   const data = typeof result !== "string" ? result : undefined;
   const empty = typeof result === "string" ? result : result.agents.length ? undefined :
     id ? "missing" : view.search.trim() ? "miss" : favorite ? "emptyFavorites" : "empty";
-  const retry = () => update(view.search);
-  const items = [["/", LayoutGrid, t.directory], ["/favorites", Star, t.favorites]] as const;
+  const retry = () => { if (tasks) refresh(n => n + 1); else update(view.search); };
+  const items = [["/", LayoutGrid, t.directory], ["/favorites", Star, t.favorites], ["/tasks", ClipboardList, t.myTasks]] as const;
   return <div class="shell" onKeyDown={event => { if (event.key === "Escape") setMenu(false); }}>
     <aside class={menu ? "open" : ""}>
       <div class="brand"><Network aria-hidden="true"/>{t.brand}<span>{t.product}</span></div>
       <button class="toggle" aria-expanded={menu} aria-controls="sections" aria-label={t.menu}
         onClick={() => setMenu(!menu)}>{menu ? <X/> : <Menu/>}</button>
       <nav id="sections" aria-label={t.navigation}>
-        {items.map(([path, Icon, label]) => <a key={path} href={path}
-          aria-current={(path === view.path || (id && path === "/")) ? "page" : undefined}
+        {items.filter(([path]) => path !== "/tasks" || tracking).map(([path, Icon, label]) => <a key={path} href={path}
+          aria-current={(path === view.path || (id && path === "/") || (tasks && path === "/tasks")) ? "page" : undefined}
           onClick={event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
@@ -139,6 +144,13 @@ export function Directory({ session, leave, expired }: Props) {
         <button onClick={retry} disabled={pending}><RefreshCw aria-hidden="true"/>{t.reload}</button>
       </header>
       <div class="content">
+        {tasks ? !tracking ? <p role="alert">{t.noHistory}</p> :
+          reference ? <TaskDetail key={reference} reference={reference} go={go} expired={expired}
+            revision={revision} session={session} start={agent => {
+              if (submissions.entries.get(agent)?.phase === "accepted") submissions.reset(agent);
+              go("/agents/" + agent);
+            }}/> :
+          <History go={go} expired={expired} revision={revision}/> : <>
         {id ? <button class="back" onClick={() => go("/")}><ArrowLeft/>{t.back}</button> : <>
           <h1>{title}</h1>
           <p class="hint">{favorite ? t.favoriteHint : t.directoryHint}</p>
@@ -162,7 +174,7 @@ export function Directory({ session, leave, expired }: Props) {
         {id && <div class="selected">
           {data?.agents[0] && <AgentCard agent={data.agents[0]} busy={pending} change={change}/>}
           <Composer key={id} agent={data?.agents[0]} allowed={session.capabilities.includes("submit")}
-            submissions={submissions}/>
+            submissions={submissions} open={tracking ? ref => go("/tasks/" + ref) : undefined}/>
         </div>}
         {data && !id && <>
           <div class="agent-grid">
@@ -176,6 +188,9 @@ export function Directory({ session, leave, expired }: Props) {
             <button disabled={!data.nextCursor} onClick={() => update(view.search, [...view.pages, data.nextCursor!])}>
               {t.next}<ChevronRight/></button>
           </div>}
+        </>}
+        {tracking && !favorite && <History recent go={go} expired={expired} revision={revision}
+          key={[...submissions.entries.values()].map(v => v.phase === "accepted" ? v.ref : "").join()}/>}
         </>}
       </div>
     </main>

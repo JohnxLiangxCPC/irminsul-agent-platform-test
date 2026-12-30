@@ -147,3 +147,44 @@ async fn v19_task_submission(owner: PgPool) {
     )").fetch_one(&owner).await.unwrap();
     assert!(clean);
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires built Portal, OpenSSL and local Chrome"]
+async fn v20_task_tracking(owner: PgPool) {
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.portal_subjects (id,issuer,external_subject)
+        VALUES ('00000000-0000-4000-8000-000000000020','https://idp.test','user-portal');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,site,subject_id,display_name)
+        SELECT 'north','review','portal',id,'林小安' FROM irminsul.portal_subjects;",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    browser(&owner, "v20").await;
+    let tasks: Vec<(String, String)> = sqlx::query_as(
+        "SELECT observed,cancel_outcome FROM irminsul.portal_tasks WHERE cancel_key IS NOT NULL ORDER BY submitted_at",
+    ).fetch_all(&owner).await.unwrap();
+    assert_eq!(
+        tasks,
+        [
+            ("canceled".into(), "unknown".into()),
+            ("completed".into(), "acknowledged".into()),
+        ]
+    );
+    let evidence: (i64,i64,i64) = sqlx::query_as(
+        "SELECT count(*) FILTER(WHERE event_type='task_cancel_intent' AND outcome='pending'),
+         count(*) FILTER(WHERE event_type='task_cancel_reply'),
+         count(*) FILTER(WHERE event_type='task_result')
+         FROM irminsul.audit_events e JOIN irminsul.outbox USING(tenant_id,project_id,event_id)
+         JOIN irminsul.portal_tasks t ON e.tenant_id=t.tenant_id AND e.project_id=t.project_id
+         AND e.actor_id=t.subject_id::text AND e.operation_id=t.ref::text AND e.task_id=t.platform_task_id"
+    ).fetch_one(&owner).await.unwrap();
+    assert_eq!((evidence.0, evidence.1), (2, 2));
+    assert!(evidence.2 > 0);
+    let clean:bool=sqlx::query_scalar("SELECT NOT EXISTS(
+        SELECT FROM irminsul.portal_tasks t WHERE row_to_json(t)::text ~ 'private-answer|onerror|upstream-secret'
+        UNION ALL SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'private-answer|onerror|upstream-secret'
+        UNION ALL SELECT FROM irminsul.outbox o WHERE row_to_json(o)::text ~ 'private-answer|onerror|upstream-secret'
+    )").fetch_one(&owner).await.unwrap();
+    assert!(clean);
+}

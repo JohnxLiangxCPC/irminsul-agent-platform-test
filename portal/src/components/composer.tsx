@@ -46,10 +46,11 @@ export function useSubmissions(session: Session, expired: () => void) {
 type Props = {
   agent?: Agent;
   allowed: boolean;
+  open?: (reference: string) => void;
   submissions: ReturnType<typeof useSubmissions>;
 };
 
-export function Composer({ agent, allowed, submissions }: Props) {
+export function Composer({ agent, allowed, submissions, open }: Props) {
   const [draft, edit] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   if (!agent?.acceptsText) return null;
@@ -63,6 +64,7 @@ export function Composer({ agent, allowed, submissions }: Props) {
   if (entry?.phase === "accepted") return <section class="composer receipt" role="status">
     <CircleCheck aria-hidden="true"/><h2>{t.accepted}</h2><p>{t.acceptedHint}</p>
     <details><summary>{t.reference}</summary><code>{entry.ref}</code></details>
+    {open && <button onClick={() => open(entry.ref)}>{t.viewTask}</button>}
     <button onClick={again}><Plus/>{t.another}</button>
   </section>;
   const input = entry && "request" in entry ? entry.request.input : draft;

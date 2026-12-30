@@ -51,6 +51,8 @@ struct Credential {
     expires_at: u64,
     #[serde(default)]
     submit: bool,
+    #[serde(default)]
+    manage: bool,
 }
 
 impl FixtureGateway {
@@ -60,7 +62,8 @@ impl FixtureGateway {
         self.address.ip().is_loopback()
             && self.address.port() != 0
             && self.grants.iter().all(|g| {
-                g.tenant == scope.tenant
+                (!g.manage || g.submit)
+                    && g.tenant == scope.tenant
                     && g.project == scope.project
                     && subjects.insert(g.subject)
                     && tokens.insert(&g.token)
@@ -105,8 +108,19 @@ impl Transport for Wire<'_> {
                 .as_str(),
         ) {
             (&Method::GET, "/api/v1/agents") if request.body().is_empty() => (),
-            (&Method::POST, "/api/v1/tasks")
-                if c.submit && grant.access.revision == SUBMISSION_REVISION =>
+            (&Method::GET, path)
+                if c.manage
+                    && request.body().is_empty()
+                    && path.strip_prefix("/api/v1/tasks/").is_some_and(valid_id) => {}
+            (&Method::POST, path)
+                if c.submit
+                    && grant.access.revision == SUBMISSION_REVISION
+                    && (path == "/api/v1/tasks"
+                        || (c.manage
+                            && path
+                                .strip_prefix("/api/v1/tasks/")
+                                .and_then(|p| p.strip_suffix("/cancel"))
+                                .is_some_and(valid_id))) =>
             {
                 let key = request
                     .headers()
@@ -159,10 +173,18 @@ impl Transport for Wire<'_> {
 impl Web {
     pub(super) fn capabilities(&self, account: &Account) -> Vec<&'static str> {
         match self.gateway_access(account) {
+            Some((_, wire)) if wire.credential.manage => {
+                vec!["discover", "submit", "history", "cancel"]
+            }
             Some((_, wire)) if wire.credential.submit => vec!["discover", "submit"],
             Some(_) => vec!["discover"],
             None => vec![],
         }
+    }
+
+    pub(super) fn manages(&self, account: &Account) -> bool {
+        self.gateway_access(account)
+            .is_some_and(|(_, wire)| wire.credential.manage)
     }
 
     fn gateway_access(&self, account: &Account) -> Option<(Grant, Wire<'_>)> {
