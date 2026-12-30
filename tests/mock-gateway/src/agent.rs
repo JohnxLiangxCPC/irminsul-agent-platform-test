@@ -1,14 +1,16 @@
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{AGENT, Fixture, Operation, World, actor, key};
+mod private;
+use private::PrivateRoute;
 
 pub(super) fn routes() -> Router<Fixture> {
     Router::new()
@@ -32,6 +34,7 @@ pub(super) struct Task {
     request: Request,
     created_ms: u64,
     cancelled: bool,
+    runtime_id: Option<String>,
 }
 
 impl Task {
@@ -71,36 +74,60 @@ async fn agents(State(f): State<Fixture>, h: HeaderMap) -> Response {
     })
 }
 
-async fn submit(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Request>) -> Response {
-    f.respond(Operation::SubmitTask, |world| {
+async fn submit(
+    State(f): State<Fixture>,
+    h: HeaderMap,
+    route: Option<Extension<PrivateRoute>>,
+    Json(req): Json<Request>,
+) -> Response {
+    let mut pending = None;
+    let response = f.respond(Operation::SubmitTask, |world| {
         let owner = actor(&h)?;
         let key = key(&h)?;
-        if let Some(t) = world
+        if route.is_some() && (owner != "alice" || world.no_delegation) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let task = if let Some(t) = world
             .tasks
             .iter()
             .find(|t| t.owner == owner && t.key == key)
         {
-            return if req == t.request {
-                Ok(t.view())
-            } else {
-                Err(StatusCode::CONFLICT)
-            };
-        }
-        if req.agent != AGENT || req.input.trim().is_empty() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let task = Task {
-            id: format!("task-{}", world.tasks.len() + 1),
-            request: req,
-            owner: owner.into(),
-            key: key.into(),
-            created_ms: world.now_ms,
-            cancelled: false,
+            if t.request != req {
+                return Err(StatusCode::CONFLICT);
+            }
+            t
+        } else {
+            if req.agent != AGENT || req.input.trim().is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let i = world.tasks.len();
+            world.tasks.push(Task {
+                id: format!("task-{}", i + 1),
+                request: req,
+                owner: owner.into(),
+                key: key.into(),
+                created_ms: world.now_ms,
+                cancelled: false,
+                runtime_id: None,
+            });
+            &world.tasks[i]
         };
-        let result = task.view();
-        world.tasks.push(task);
-        Ok(result)
-    })
+        if route.is_some() && !task.cancelled && task.runtime_id.is_none() {
+            pending = Some((
+                task.id.clone(),
+                task.owner.clone(),
+                task.request.input.clone(),
+            ));
+        }
+        Ok(task.view())
+    });
+    if response.status().is_success()
+        && let (Some(Extension(route)), Some((id, owner, text))) = (route, pending)
+        && let Err(status) = route.forward(&f, id, owner, text).await
+    {
+        return ([("x-fixture-revision", crate::REVISION)], status).into_response();
+    }
+    response
 }
 
 async fn task(State(f): State<Fixture>, Path(id): Path<String>, h: HeaderMap) -> Response {

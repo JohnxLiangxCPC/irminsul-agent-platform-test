@@ -12,6 +12,7 @@ pub struct Event {
     pub source_sequence: i64,
     pub recorded_at_micros: i64,
     pub actor_id: String,
+    pub delegated_subject: Option<String>,
     pub service: String,
     pub event_type: String,
     pub version_id: Option<Uuid>,

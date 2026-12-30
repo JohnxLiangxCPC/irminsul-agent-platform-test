@@ -1,0 +1,23 @@
+[package]
+name = "agent-runtime"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+a2a = { path = "../../crates/a2a" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+contracts = { path = "../../crates/contracts" }
+hex = "0.4"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
+storage = { path = "../../crates/storage" }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal"] }
+uuid = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "process", "time"] }
+definition = { path = "../../crates/definition" }
+mock-gateway = { path = "../../tests/mock-gateway" }
+ring = "0.17"
+serde_json = "1"
+tower = { version = "0.5", features = ["util"] }

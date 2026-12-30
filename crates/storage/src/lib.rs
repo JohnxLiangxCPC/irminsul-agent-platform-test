@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod delivery;
 pub mod drafts;
+pub mod runtime;
 
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
@@ -25,6 +26,7 @@ pub enum Role {
     Publisher,
     Auditor,
     Delivery,
+    Runtime,
 }
 
 impl Role {
@@ -35,6 +37,7 @@ impl Role {
             Self::Publisher => "publisher",
             Self::Auditor => "auditor",
             Self::Delivery => "delivery",
+            Self::Runtime => "runtime",
         }
     }
 }

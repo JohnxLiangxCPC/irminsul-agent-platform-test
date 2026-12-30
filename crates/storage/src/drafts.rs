@@ -218,7 +218,7 @@ impl DraftStore<'_> {
     pub async fn version(&self, id: Uuid) -> Result<Version, Error> {
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         let scope = &self.identity.scope;
-        // RLS allows only project authors and publishers to see frozen content.
+        // Runtime readers also need a scoped task pin for this version.
         let (agent_id, version, digest, content): (Uuid, i64, String, String) = sqlx::query_as(
             "SELECT agent_id, version, digest, content::text FROM irminsul.versions
              WHERE tenant_id = $1 AND project_id = $2 AND id = $3",

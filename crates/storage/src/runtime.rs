@@ -1,0 +1,226 @@
+//! Atomic task admission and fenced claims. Inputs live only in checkpoints.
+use crate::{Error, Identity, Role, ScopedTx};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, types::Uuid};
+
+pub struct Submission {
+    pub environment: String,
+    pub deployment: String,
+    pub agent: String,
+    pub version_id: Uuid,
+    pub platform_task_id: String,
+    pub subject: String,
+    pub operation_id: String,
+    pub input: String,
+    pub expires_at: i64,
+}
+
+#[derive(sqlx::FromRow, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    pub runtime_task_id: Uuid,
+    pub run_id: Uuid,
+}
+
+pub struct Queue<'a> {
+    pub pool: &'a PgPool,
+    pub service: &'a Identity,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Lease {
+    pub run_id: Uuid,
+    pub runtime_task_id: Uuid,
+    pub platform_task_id: String,
+    pub subject: String,
+    pub version_id: Uuid,
+    pub environment: String,
+    pub deployment: String,
+    pub input: String,
+    pub state_version: i64,
+    pub lease_epoch: i64,
+    pub lease_owner: Uuid,
+}
+
+impl Queue<'_> {
+    async fn begin(&self) -> Result<ScopedTx, Error> {
+        let mut tx = ScopedTx::begin(self.pool, self.service).await?;
+        tx.require_role(Role::Runtime).await?;
+        Ok(tx)
+    }
+
+    pub async fn admit(&self, request: &Submission) -> Result<Mapping, Error> {
+        let mut tx = self.begin().await?;
+        let scope = &self.service.scope;
+        // A refreshed signature or RPC correlation ID does not create new work.
+        let digest = Sha256::digest(request.input.as_bytes());
+        let task: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO irminsul.runtime_tasks
+                (tenant_id, project_id, environment, deployment, version_id, platform_task_id,
+                 subject_id, operation_id, request_digest)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE to_timestamp($10::bigint) > clock_timestamp()
+             ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(&request.environment)
+        .bind(&request.deployment)
+        .bind(request.version_id)
+        .bind(&request.platform_task_id)
+        .bind(&request.subject)
+        .bind(&request.operation_id)
+        .bind(digest.as_slice())
+        .bind(request.expires_at)
+        .fetch_optional(&mut *tx.tx)
+        .await?;
+        let Some(task) = task else {
+            // A competing INSERT can commit while we wait. Read in a fresh statement.
+            let existing = sqlx::query_as(
+                "SELECT r.runtime_task_id, r.id AS run_id FROM irminsul.runtime_tasks t
+                 JOIN irminsul.runs r ON (r.tenant_id,r.project_id,r.runtime_task_id) =
+                                            (t.tenant_id,t.project_id,t.id)
+                 JOIN irminsul.versions v ON (v.tenant_id,v.project_id,v.id) =
+                                               (t.tenant_id,t.project_id,t.version_id)
+                 WHERE t.tenant_id=$1 AND t.project_id=$2 AND t.environment=$3 AND t.deployment=$4
+                   AND t.version_id=$5 AND t.platform_task_id=$6 AND t.subject_id=$7
+                   AND t.operation_id=$8 AND t.request_digest=$9 AND to_timestamp($10::bigint) > clock_timestamp()
+                   AND v.content -> 'agent' -> 'metadata' ->> 'name' = $11",
+            )
+            .bind(&scope.tenant).bind(&scope.project).bind(&request.environment)
+            .bind(&request.deployment).bind(request.version_id).bind(&request.platform_task_id)
+            .bind(&request.subject).bind(&request.operation_id).bind(digest.as_slice())
+            .bind(request.expires_at).bind(&request.agent)
+            .fetch_optional(&mut *tx.tx).await?.ok_or(Error::Conflict)?;
+            tx.commit().await?;
+            return Ok(existing);
+        };
+
+        // The new scoped task pin makes this one frozen definition visible via RLS.
+        let (content, expected, limit): (String, String, i32) = sqlx::query_as(
+            "SELECT content::text, digest,
+                    (content #>> '{agent,spec,limits,maxWallSeconds}')::integer
+             FROM irminsul.versions WHERE tenant_id=$1 AND project_id=$2 AND id=$3
+               AND content #>> '{agent,metadata,name}' = $4",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(request.version_id)
+        .bind(&request.agent)
+        .fetch_optional(&mut *tx.tx)
+        .await?
+        .ok_or(Error::Forbidden)?;
+        if limit <= 0 || definition::content_digest(content.as_bytes()) != expected {
+            return Err(Error::CorruptVersion);
+        }
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO irminsul.runs (tenant_id,project_id,runtime_task_id,deadline)
+             SELECT $1,$2,$3,least(to_timestamp($4::bigint), clock_timestamp() + make_interval(secs => $5::int))
+             WHERE to_timestamp($4::bigint) > clock_timestamp() RETURNING id",
+        ).bind(&scope.tenant).bind(&scope.project).bind(task).bind(request.expires_at).bind(limit)
+        .fetch_optional(&mut *tx.tx).await?.ok_or(Error::Forbidden)?;
+        let checkpoint = sqlx::query(
+            "INSERT INTO irminsul.checkpoints (tenant_id,project_id,run_id,ordinal,payload)
+             VALUES ($1,$2,$3,0,$4)",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(run_id)
+        .bind(&request.input)
+        .execute(&mut *tx.tx)
+        .await?;
+        if checkpoint.rows_affected() != 1 {
+            return Err(Error::IncompleteWrite);
+        }
+        tx.runtime_event(run_id, "task_admitted").await?;
+        tx.commit().await?;
+        Ok(Mapping {
+            runtime_task_id: task,
+            run_id,
+        })
+    }
+
+    /// Never reclaim an attempt whose effect may already have been dispatched.
+    pub async fn claim(&self, worker: Uuid) -> Result<Option<Lease>, Error> {
+        let mut tx = self.begin().await?;
+        let scope = &self.service.scope;
+        let lease: Option<Lease> = sqlx::query_as(
+            "WITH due AS (
+                SELECT r.id FROM irminsul.runs r
+                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.deadline > clock_timestamp()
+                  AND (r.state='queued' OR (r.state='running' AND r.lease_until <= clock_timestamp()))
+                  AND NOT EXISTS (SELECT 1 FROM irminsul.steps s
+                      WHERE (s.tenant_id,s.project_id,s.run_id)=(r.tenant_id,r.project_id,r.id))
+                ORDER BY r.queued_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+             )
+             UPDATE irminsul.runs r SET state='running', state_version=r.state_version+1,
+                lease_owner=$3, lease_epoch=r.lease_epoch+1,
+                lease_until=least(r.deadline,clock_timestamp()+interval '15 seconds')
+             FROM due, irminsul.runtime_tasks t, irminsul.checkpoints c
+             WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.id=due.id
+               AND (t.tenant_id,t.project_id,t.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
+               AND (c.tenant_id,c.project_id,c.run_id)=(r.tenant_id,r.project_id,r.id) AND c.ordinal=0
+             RETURNING r.id AS run_id,r.runtime_task_id,t.platform_task_id,t.subject_id AS subject,
+                t.version_id,t.environment,t.deployment,c.payload AS input,
+                r.state_version,r.lease_epoch,r.lease_owner",
+        ).bind(&scope.tenant).bind(&scope.project).bind(worker)
+        .fetch_optional(&mut *tx.tx).await?;
+        if let Some(lease) = &lease {
+            tx.runtime_event(lease.run_id, "run_claimed").await?;
+        }
+        tx.commit().await?;
+        Ok(lease)
+    }
+
+    /// A stale worker cannot revive a lease, even if its worker ID was reused.
+    pub async fn renew(&self, lease: &mut Lease) -> Result<(), Error> {
+        let mut tx = self.begin().await?;
+        let scope = &self.service.scope;
+        let version = sqlx::query_scalar(
+            "UPDATE irminsul.runs SET state_version=state_version+1,
+                lease_until=least(deadline,clock_timestamp()+interval '15 seconds')
+             WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND state='running'
+               AND lease_owner=$4 AND lease_epoch=$5 AND state_version=$6
+               AND lease_until > clock_timestamp() RETURNING state_version",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(lease.run_id)
+        .bind(lease.lease_owner)
+        .bind(lease.lease_epoch)
+        .bind(lease.state_version)
+        .fetch_optional(&mut *tx.tx)
+        .await?
+        .ok_or(Error::StaleRevision)?;
+        tx.commit().await?;
+        lease.state_version = version;
+        Ok(())
+    }
+}
+
+impl ScopedTx {
+    async fn runtime_event(&mut self, run_id: Uuid, kind: &str) -> Result<(), Error> {
+        let event_id = self.new_event_id().await?;
+        let scope = &self.identity.scope;
+        let result = sqlx::query(
+            "INSERT INTO irminsul.audit_events
+                (tenant_id,project_id,event_id,actor_id,delegated_subject,service,event_type,
+                 version_id,environment,release_id,task_id,run_id,operation_id,reason_code,outcome)
+             SELECT $1,$2,$3,$4,t.subject_id,'agent-runtime',$5,t.version_id,t.environment,
+                    t.deployment,t.platform_task_id,r.id::text,t.operation_id,'authorized',r.state
+             FROM irminsul.runs r JOIN irminsul.runtime_tasks t
+               ON (r.tenant_id,r.project_id,r.runtime_task_id)=(t.tenant_id,t.project_id,t.id)
+             WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.id=$6",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(event_id)
+        .bind(&self.identity.actor)
+        .bind(kind)
+        .bind(run_id)
+        .execute(&mut *self.tx)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(Error::IncompleteWrite);
+        }
+        self.enqueue(event_id).await
+    }
+}
