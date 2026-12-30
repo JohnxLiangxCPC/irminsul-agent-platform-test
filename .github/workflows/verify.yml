@@ -27,6 +27,11 @@ jobs:
         run: ci/with-postgres.sh cargo test --workspace --locked
       - name: Verify V15 offline PostgreSQL restore, deletion ledger and outbox replay
         run: ci/with-postgres.sh cargo test --locked -p storage --lib v15_archive -- --ignored --nocapture
+      - name: Measure private preview and database latency with synthetic gateways
+        run: |
+          set -o pipefail
+          IRMINSUL_TEST_TRACK_COMMITS=1 ci/with-postgres.sh cargo test --locked -p publisher --test candidates f12_latency -- --ignored --nocapture | tee "$RUNNER_TEMP/latency.log"
+          grep -q '^F12 end_to_end n=100 ' "$RUNNER_TEMP/latency.log"
       - name: Verify opt-in publisher and gateway role isolation
         run: |
           cargo clippy --locked -p celestia-client --features publisher --all-targets -- -D warnings

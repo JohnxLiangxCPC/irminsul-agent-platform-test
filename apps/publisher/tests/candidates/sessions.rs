@@ -1,3 +1,5 @@
+#[path = "latency.rs"]
+mod latency;
 #[path = "privacy.rs"]
 mod privacy;
 

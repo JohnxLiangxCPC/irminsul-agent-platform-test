@@ -12,8 +12,12 @@ IRMINSUL_TEST_PASSWORD=$(openssl rand -hex 24)
 export IRMINSUL_PORTAL_PASSWORD
 IRMINSUL_PORTAL_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD IRMINSUL_TEST_PASSWORD
+options=()
+if [[ ${IRMINSUL_TEST_TRACK_COMMITS:-0} == 1 ]]; then
+    options=(-c track_commit_timestamp=on)
+fi
 container=$(docker run --rm --detach --env POSTGRES_PASSWORD \
-    --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432 "$image")
+    --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432 "$image" "${options[@]}")
 trap 'docker stop --time 5 "$container" >/dev/null' EXIT
 port=$(docker port "$container" 5432/tcp)
 # Probe TCP so the temporary Unix-only postmaster used by initdb cannot pass.
