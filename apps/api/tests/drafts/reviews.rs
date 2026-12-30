@@ -320,3 +320,131 @@ async fn admission_returns_stable_release_and_only_exact_versions(
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn revocation_requires_exact_pin_reason_and_current_grant(
+    owner: PgPool,
+) -> Result<(), sqlx::Error> {
+    let routes = setup(&owner).await?;
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.project_roles VALUES
+        ('north','review','maint','skill_maintainer'),('north','review','audit','auditor'),
+        ('north','other','maint','skill_maintainer')",
+    )
+    .execute(&owner)
+    .await?;
+    let author = actor(&routes, "alice", "review");
+    let peer = actor(&routes, "peer", "review");
+    let maint = actor(&routes, "maint", "review");
+    let audit = actor(&routes, "audit", "review");
+    let other = actor(&routes, "maint", "other");
+    let saved = call(&author, "POST", "/api/v1/skills", None, KEY, SAMPLE).await;
+    let digest = &saved.2["digest"];
+    let pin = json!({"revision":1,"digest":digest}).to_string();
+    let submit = call(&author, "POST", HISTORY, None, KEY, &pin).await;
+    let path = format!(
+        "{QUEUE}/{}/decisions",
+        submit.2["submissionId"].as_str().unwrap()
+    );
+    let vote = json!({"revision":1,"digest":digest,"decision":"approve"}).to_string();
+    let receipt = call(&peer, "POST", &path, None, KEY, &vote).await;
+    let id = &receipt.2["releaseId"];
+    let release = "/api/v1/skills/code-review/versions/1.2.0";
+    let impact = &format!("{release}/impact");
+    let revoke = &format!("{release}/revoke");
+    let search = "/api/v1/skills/audit?name=code-review&version=1.2.0&actor=maint&eventType=skill_release_revoked";
+    let note = "Remove for private review";
+    let mut body = json!({"releaseId":id,"digest":digest,"reason":note});
+    let valid = body.to_string();
+    for (who, expected) in [
+        (&routes, 401),
+        (&author, 403),
+        (&peer, 403),
+        (&audit, 403),
+        (&other, 404),
+    ] {
+        assert_eq!(
+            call(who, "POST", revoke, None, KEY, &valid).await.0,
+            expected
+        );
+    }
+    assert_eq!(
+        call(&maint, "POST", revoke, None, None, &valid).await.0,
+        400
+    );
+    for reason in ["", "   ", "secret://private/review", &"a".repeat(1025)] {
+        body["reason"] = json!(reason);
+        assert_eq!(
+            call(&maint, "POST", revoke, None, KEY, &body.to_string())
+                .await
+                .0,
+            422
+        );
+    }
+    body["reason"] = json!(note);
+    body["maintainer"] = json!("alice");
+    assert_eq!(
+        call(&maint, "POST", revoke, None, KEY, &body.to_string())
+            .await
+            .0,
+        422
+    );
+    body.as_object_mut().unwrap().remove("maintainer");
+    body["digest"] = json!("stale");
+    assert_eq!(
+        call(&maint, "POST", revoke, None, KEY, &body.to_string())
+            .await
+            .0,
+        412
+    );
+    assert_eq!(
+        call(&maint, "GET", impact, None, None, "").await.2["canRevoke"],
+        true
+    );
+    assert_eq!(
+        call(&peer, "GET", impact, None, None, "").await.2["canRevoke"],
+        false
+    );
+    assert_eq!(call(&maint, "GET", search, None, None, "").await.0, 403);
+    assert_eq!(call(&audit, "GET", release, None, None, "").await.0, 403);
+    let revoked = call(&maint, "POST", revoke, None, KEY, &valid).await;
+    assert_eq!(revoked.0, 200);
+    assert_eq!(revoked.2["releaseId"], *id);
+    assert_eq!(
+        call(&maint, "POST", revoke, None, KEY, &valid).await,
+        revoked
+    );
+    assert_eq!(
+        call(&maint, "POST", revoke, None, RETRY, &valid).await.0,
+        409
+    );
+    assert_eq!(
+        call(&maint, "POST", revoke, None, KEY, &body.to_string())
+            .await
+            .0,
+        409
+    );
+    assert_eq!(call(&maint, "GET", release, None, None, "").await.0, 404);
+    assert_eq!(call(&peer, "GET", impact, None, None, "").await.0, 404);
+    let history = call(&audit, "GET", impact, None, None, "").await;
+    assert_eq!(history.2["revocationId"], revoked.2["eventId"]);
+    let found = call(&audit, "GET", search, None, None, "").await;
+    assert_eq!(found.2.as_array().unwrap().len(), 1);
+    assert_eq!(found.2[0]["eventId"], revoked.2["eventId"]);
+    assert!(!found.2.to_string().contains(note));
+    for route in [
+        "/api/v1/skills/audit?before=0",
+        "/api/v1/skills/audit?scope=other",
+        "/api/v1/skills/audit?name=a&name=b",
+        "/api/v1/skills/notices?before=2",
+    ] {
+        assert_eq!(call(&audit, "GET", route, None, None, "").await.0, 400);
+    }
+    assert_eq!(
+        call(&author, "GET", "/api/v1/skills/notices", None, None, "")
+            .await
+            .2,
+        json!([])
+    );
+    Ok(())
+}

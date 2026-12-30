@@ -37,7 +37,9 @@ impl SkillStore<'_> {
         tx.registry_reader().await?;
         let scope = &self.identity.scope;
         let rows = sqlx::query_as(
-            "SELECT * FROM irminsul.skill_release_history
+            "SELECT id,submission_id,approval_event_id,name,version,revision,digest,validation,
+                    source,author,reviewer,recorded_at_micros,admitted_at_micros,change_summary
+             FROM irminsul.skill_release_history
              WHERE tenant_id=$1 AND project_id=$2 AND name=$3
                AND ($4::bigint IS NULL OR revision<$4) ORDER BY revision DESC LIMIT 50",
         )
@@ -61,8 +63,7 @@ impl SkillStore<'_> {
         tx.registry_reader().await?;
         let scope = &self.identity.scope;
         let row: PackageRow = sqlx::query_as(
-            "SELECT h.*,r.content FROM irminsul.skill_release_history h
-             JOIN irminsul.skill_releases r USING (tenant_id,project_id,id)
+            "SELECT h.* FROM irminsul.skill_release_history h
              WHERE h.tenant_id=$1 AND h.project_id=$2 AND h.name=$3 AND h.version=$4",
         )
         .bind(&scope.tenant)
@@ -92,9 +93,12 @@ impl SkillStore<'_> {
 }
 
 impl ScopedTx {
-    async fn registry_reader(&mut self) -> Result<(), Error> {
+    pub(super) async fn registry_reader(&mut self) -> Result<(), Error> {
         match self.review_reader(false).await {
-            Err(Error::Forbidden) => self.require_role(Role::Publisher).await,
+            Err(Error::Forbidden) => match self.require_role(Role::Publisher).await {
+                Err(Error::Forbidden) => self.require_role(Role::SkillMaintainer).await,
+                result => result,
+            },
             result => result,
         }
     }
@@ -105,8 +109,7 @@ impl ScopedTx {
     ) -> Result<Option<Stored>, Error> {
         let scope = &self.identity.scope;
         Ok(sqlx::query_as(
-            "SELECT *, (extract(epoch FROM recorded_at)*1000000)::bigint AS recorded_at_micros
-             FROM irminsul.skill_releases WHERE tenant_id=$1 AND project_id=$2 AND name=$3
+            "SELECT * FROM irminsul.skill_release_history WHERE tenant_id=$1 AND project_id=$2 AND name=$3
                AND revision<$4 ORDER BY revision DESC LIMIT 1",
         )
         .bind(&scope.tenant)
@@ -165,7 +168,7 @@ impl ScopedTx {
              SELECT tenant_id,project_id,id,reviewer,'api','skill_release_admitted',
                     submission_id::text,id::text,'admitted','completed',name,version,revision,
                     digest,source,validation
-             FROM irminsul.skill_releases
+             FROM irminsul.skill_release_history
              WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND approval_event_id=$4
                AND reviewer=irminsul.actor() AND irminsul.has_role('skill_reviewer')",
         )

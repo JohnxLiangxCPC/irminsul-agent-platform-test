@@ -237,14 +237,14 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/SkillRelease' } }
         '400': { description: Invalid cursor }
-        '403': { description: Project author, reviewer or publisher required }
+        '403': { description: Project author, reviewer, publisher or Skill maintainer required }
   /api/v1/skills/{name}/versions/{version}:
     get:
       operationId: readSkillVersion
-      summary: Inspect an exact immutable release and compare to the preceding release
+      summary: Inspect an exact immutable release and compare to the preceding active release
       parameters:
         - $ref: '#/components/parameters/SkillName'
-        - { name: version, in: path, required: true, schema: { type: string }, description: Exact semantic version }
+        - $ref: '#/components/parameters/SkillVersion'
         - { name: full, in: query, schema: { type: boolean, default: false } }
       responses:
         '200':
@@ -253,9 +253,93 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SkillReleaseDetail' }
         '400': { description: Invalid selection }
-        '403': { description: Project author, reviewer or publisher required }
+        '403': { description: Project author, reviewer, publisher or Skill maintainer required }
         '404': { description: Unknown release }
         '503': { description: Integrity or storage failure }
+  /api/v1/skills/{name}/versions/{version}/impact:
+    get:
+      operationId: skillImpact
+      summary: Inspect affected consumer versions and deployments, including history for maintainers and auditors
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - $ref: '#/components/parameters/SkillVersion'
+        - $ref: '#/components/parameters/BeforeSkillEvent'
+      responses:
+        '200':
+          description: Release status and up to 50 bindings by descending ordinal
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillImpact' }
+        '400': { description: Invalid cursor }
+        '403': { description: Registry or audit access required }
+        '404': { description: Release unavailable }
+  /api/v1/skills/{name}/versions/{version}/revoke:
+    post:
+      operationId: revokeSkill
+      summary: Permanently revoke one exact Skill release
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - $ref: '#/components/parameters/SkillVersion'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [releaseId, digest, reason]
+              properties:
+                releaseId: { type: string, format: uuid }
+                digest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                reason: { type: string, minLength: 1, maxLength: 1024 }
+      responses:
+        '200':
+          description: Stable revocation receipt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillRevocation' }
+        '400': { description: Invalid request key }
+        '403': { description: Project Skill maintainer required }
+        '404': { description: Release unavailable }
+        '409': { description: Conflicting request key or already revoked }
+        '412': { description: Release ID or digest mismatch }
+        '422': { description: Invalid revocation or unsafe reason }
+        '503': { description: Status or required evidence unavailable }
+  /api/v1/skills/notices:
+    get:
+      operationId: skillNotices
+      summary: List my affected consumer versions using both cursor fields together
+      parameters:
+        - $ref: '#/components/parameters/BeforeSkillEvent'
+        - { name: ordinal, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        '200':
+          description: Up to 50 owner notices by descending event sequence and binding ordinal
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SkillNotice' } }
+        '400': { description: Invalid or incomplete cursor }
+        '403': { description: Current project membership required }
+  /api/v1/skills/audit:
+    get:
+      operationId: skillAudit
+      summary: Search local Skill evidence with exact optional filters
+      parameters:
+        - { name: name, in: query, schema: { type: string } }
+        - { name: version, in: query, schema: { type: string } }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: eventType, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/BeforeSkillEvent'
+      responses:
+        '200':
+          description: Up to 50 redacted events by descending source sequence
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SkillEvidence' } }
+        '400': { description: Invalid filter or cursor }
+        '403': { description: Project auditor required }
+        '503': { description: Required evidence unavailable }
   /api/v1/skills/{name}/revisions/{revision}/diff:
     get:
       operationId: compareSkill
@@ -687,6 +771,12 @@ components:
       in: query
       description: Return up to 50 submissions with a smaller ordinal, newest first
       schema: { type: integer, format: int64, minimum: 1 }
+    SkillVersion: { name: version, in: path, required: true, schema: { type: string }, description: Exact semantic version }
+    BeforeSkillEvent:
+      name: before
+      in: query
+      description: Exclusive source sequence or binding ordinal for impact
+      schema: { type: integer, format: int64, minimum: 1 }
     SkillName: { name: name, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' } }
     RunId:
       name: id
@@ -819,6 +909,73 @@ components:
       properties:
         release: { $ref: '#/components/schemas/SkillRelease' }
         comparison: { $ref: '#/components/schemas/SkillComparison' }
+    SkillRevocation:
+      type: object
+      required: [releaseId, eventId]
+      properties:
+        releaseId: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+    SkillConsumer:
+      type: object
+      required: [ordinal, kind, consumerName, consumerVersionId]
+      properties:
+        ordinal: { type: integer, format: int64 }
+        kind: { type: string, enum: [agent, workflow] }
+        consumerName: { type: string }
+        consumerVersionId: { type: string, format: uuid }
+    SkillNotice:
+      allOf:
+        - $ref: '#/components/schemas/SkillRevocation'
+        - $ref: '#/components/schemas/SkillConsumer'
+        - type: object
+          required: [name, version, sourceSequence, revokedAtMicros]
+          properties:
+            name: { type: string }
+            version: { type: string }
+            sourceSequence: { type: integer, format: int64 }
+            revokedAtMicros: { type: integer, format: int64 }
+    SkillImpact:
+      type: object
+      required: [releaseId, revocationId, canRevoke, bindings]
+      properties:
+        releaseId: { type: string, format: uuid }
+        revocationId: { type: [string, 'null'], format: uuid }
+        canRevoke: { type: boolean }
+        bindings:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/SkillConsumer'
+              - type: object
+                required: [ownerId, deploymentIds]
+                properties:
+                  ownerId: { type: string }
+                  deploymentIds: { type: array, items: { type: string, format: uuid } }
+    SkillEvidence:
+      type: object
+      required: [projectId, sourceSequence, eventId, actorId, recordedAtMicros, eventType, reasonCode, outcome,
+                 operationId, releaseId, versionId, runId, taskId, skillName, skillVersion, skillSource, skillRevision,
+                 skillDigest, skillValidation]
+      properties:
+        projectId: { type: string }
+        sourceSequence: { type: integer, format: int64 }
+        eventId: { type: string, format: uuid }
+        actorId: { type: string }
+        recordedAtMicros: { type: integer, format: int64 }
+        eventType: { type: string }
+        reasonCode: { type: string }
+        outcome: { type: string }
+        operationId: { type: [string, 'null'] }
+        releaseId: { type: [string, 'null'] }
+        versionId: { type: [string, 'null'], format: uuid }
+        runId: { type: [string, 'null'] }
+        taskId: { type: [string, 'null'] }
+        skillName: { type: [string, 'null'] }
+        skillVersion: { type: [string, 'null'] }
+        skillSource: { type: [string, 'null'] }
+        skillRevision: { type: [integer, 'null'], format: int64 }
+        skillDigest: { type: [string, 'null'] }
+        skillValidation: { type: [string, 'null'] }
     SkillTool:
       type: object
       required: [namespace, name, effect]

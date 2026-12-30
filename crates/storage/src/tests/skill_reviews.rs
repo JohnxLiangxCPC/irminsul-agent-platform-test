@@ -356,3 +356,5 @@ async fn submission_and_decision_require_evidence_and_sql_independence(
 }
 
 mod admission;
+
+mod revocation;

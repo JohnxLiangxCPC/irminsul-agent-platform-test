@@ -80,11 +80,25 @@ fn invalid() -> Error {
     Error::Skill(skills::Error::Format)
 }
 
-fn decode<T: DeserializeOwned>(input: &[u8]) -> Result<T, Error> {
+pub(super) fn decode<T: DeserializeOwned>(input: &[u8]) -> Result<T, Error> {
     if input.len() > 8192 || !input.trim_ascii_start().starts_with(b"{") {
         return Err(invalid());
     }
     serde_json::from_slice(input).map_err(|_| invalid())
+}
+
+pub(super) fn checked_reason(value: &str) -> Result<&str, Error> {
+    let reason = value.trim();
+    if reason.is_empty()
+        || reason.chars().count() > 1024
+        || definition::sensitive_text(reason)
+        || reason
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(invalid());
+    }
+    Ok(reason)
 }
 
 impl SkillStore<'_> {
@@ -396,16 +410,7 @@ impl ScopedTx {
                 return self.admit_skill(id, &s.head, event).await.map(Some);
             }
         };
-        let reason = request.reason.as_deref().unwrap_or_default().trim();
-        if reason.is_empty()
-            || reason.chars().count() > 1024
-            || definition::sensitive_text(reason)
-            || reason
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-        {
-            return Err(invalid());
-        }
+        let reason = checked_reason(request.reason.as_deref().unwrap_or_default())?;
         self.submitted_snapshot(id).await?.checked()?;
         let scope = &self.identity.scope;
         let result = sqlx::query(

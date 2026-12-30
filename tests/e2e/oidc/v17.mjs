@@ -7,7 +7,7 @@ import https from "node:https";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { chromium } from "playwright-core";
-import { skillDrafts, skillReviews } from "./skills.mjs";
+import { skillDrafts, skillReviews, skillRevocation } from "./skills.mjs";
 import { authorize, exchange, issuer, publicKey } from "./idp.mjs";
 
 const portal = "https://portal.test";
@@ -231,6 +231,13 @@ async function checkBrowser(browser) {
   const admitted = await direct(studio, versions, reviewer);
   assert.equal(admitted.headers["cache-control"], "no-store");
   assert.deepEqual(JSON.parse(admitted.body).map(row => row.revision), [6, 5]);
+  const revoke = versions + "/1.2.0/revoke";
+  assert.equal((await direct(studio, revoke, { ...author, ...json, "x-csrf-token": "stale" }, "{}")).status, 403);
+  assert.equal((await direct(studio, "/api/v1/skills/audit", { ...author, "x-csrf-token": "stale" })).status, 401);
+  assert.equal((await direct(portal, "/api/v1/skills/audit", user)).status, 404);
+  await skillRevocation(s, peer);
+  assert.deepEqual(JSON.parse((await direct(studio, versions, reviewer)).body).map(row => row.revision), [6]);
+  assert.equal((await direct(studio, versions + "/1.2.0?full=true", reviewer)).status, 404);
   await peer.getByRole("button", { name: "登出" }).click();
   await peer.getByRole("link", { name: "使用 測試組織 登入" }).waitFor();
   assert.equal((await direct(studio, queue, reviewer)).status, 401);

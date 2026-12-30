@@ -44,3 +44,13 @@
 .release-row span { flex: 0 0 100%; font-size: 13px; font-weight: 420; line-height: 1.6 }
 .release-meta small, .skill-confirm code { display: block; margin-top: 14px }
 .skill-confirm p { margin: 12px 0 }
+.skill-impact, .skill-evidence, .impact-list { overflow-wrap: anywhere }
+.impact-list p, .skill-evidence h2, .skill-evidence button, .skill-evidence .impact-list { margin-top: 14px }
+.skill-evidence small { display: block; margin-top: 8px }
+.skill-evidence .impact-list { border-top: 1px solid var(--line); padding-top: 16px }
+.skill-impact .skill-divider, .revoke-start { margin-top: 18px }
+.revoke-start { color: #9f351e; border-color: #eacac1 }
+button.revoke-confirm { color: #fff; background: #a43720; border-color: #a43720 }
+.skill-impact textarea { min-height: 90px }
+.revocation-receipt { margin-bottom: 18px; background: #eff9f2 }
+.revocation-receipt h2 { margin-top: 0 }

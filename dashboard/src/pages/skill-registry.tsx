@@ -1,10 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
-import { ArrowLeft, Library, Search, ShieldCheck } from "lucide-preact";
-import { Failure, skillVersion, skillVersions, type SkillRelease, type SkillReleaseDetail } from "../api/studio";
+import { ArrowLeft, FileSearch, Library, Search, ShieldCheck } from "lucide-preact";
+import { Failure, skillImpact, type SkillImpact, skillVersion, skillVersions, type SkillRelease, type SkillReleaseDetail } from "../api/studio";
+import { Audit, Impact, Notices, Revoke } from "./skill-governance";
 import { Changes } from "./skill-review";
 
 const errors: Record<number, string> = {
-  401: "登入已失效，請重新登入。", 403: "需要這個專案的作者、審核者或發布者權限。",
+  401: "登入已失效，請重新登入。", 403: "需要這個專案的作者、審核者、發布者或維護者權限。",
   404: "找不到此版本，請確認 Skill 名稱後重新查詢。",
   409: "版本與登錄紀錄不符，請重新查詢。",
 };
@@ -16,10 +17,14 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
   const [view, setView] = useState<SkillReleaseDetail>();
   const [full, setFull] = useState(false);
   const [searched, setSearched] = useState("");
+  const [auditing, setAuditing] = useState(false);
+  const [impact, setImpact] = useState<SkillImpact>();
+  const [receipt, setReceipt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function run(action: () => Promise<void>) {
     setBusy(true);
+    setReceipt("");
     setError("");
     try {
       await action();
@@ -35,7 +40,11 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
     }
   }
   async function open(row: SkillRelease, all = false) {
-    setView(await skillVersion(row, all));
+    setView(undefined);
+    const [detail, affected] = await Promise.all([skillVersion(row, all), skillImpact(row.name, row.version)]);
+    if (affected.releaseId !== row.id || affected.revocationId) throw new Failure(409);
+    setImpact(affected);
+    setView(detail);
     setFull(all);
   }
   function lookup(skill: string, before?: number) {
@@ -51,12 +60,28 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
     });
   }
   useEffect(() => { if (initial) lookup(initial); }, []);
+  function closed(id?: string) {
+    setView(undefined);
+    setRows([]);
+    setCursor(undefined);
+    setImpact(undefined);
+    setSearched("");
+    setReceipt(id ?? "");
+    setError(id === "" ? "無法確認版本狀態或權限，請重新查詢。" : "");
+  }
   const current = view?.release;
+  if (auditing) return <Audit initial={name.trim()} back={() => setAuditing(false)}/>;
   return <div class="skills">
     <header>
       <div><h1>版本登錄庫</h1><p>查閱專案中通過獨立審核的 Skill 版本與變更紀錄。</p></div>
-      <button disabled={busy} onClick={back}><ArrowLeft/>返回草稿</button>
+      <div class="row skill-buttons">
+        <button disabled={busy} onClick={() => { closed(); setAuditing(true); }}><FileSearch/>稽核搜尋</button>
+        <button disabled={busy} onClick={back}><ArrowLeft/>返回草稿</button>
+      </div>
     </header>
+    {receipt && <section class="card skill-evidence revocation-receipt" role="status">
+      <h2>已永久撤銷版本</h2><small>事件　<code>{receipt}</code></small>
+    </section>}
     {error && <div class="warning" role="alert">{error}</div>}
     <fieldset class="skill-workspace" disabled={busy} aria-busy={busy}>
       <div class="stack">
@@ -68,6 +93,7 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
             <button disabled={!name.trim()}><Search/>查詢</button>
           </form>
         </section>
+        <Notices/>
         {rows.length > 0 && <section class="card" aria-label="版本紀錄">
           <h2>{searched}</h2>
           <div class="skill-log">{rows.map(row => <button key={row.id} class="skill-history release-row"
@@ -88,6 +114,10 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
           </div>
           <small>登錄識別碼　<code>{current.id}</code></small>
         </section>
+        {impact && <section key={current.id} class="card skill-impact">
+          <Impact target={current} page={impact} more={setImpact} invalidate={() => closed("")} lock={setBusy}/>
+          {impact.canRevoke && <Revoke row={current} done={closed} lock={setBusy}/>}
+        </section>}
         <Changes view={view.comparison}/>
       </div> : !busy && !error && <section class="card skill-guide">
         <span class="tile"><Library/></span>

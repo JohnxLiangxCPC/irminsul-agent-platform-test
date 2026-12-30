@@ -262,3 +262,26 @@ export async function skillVersion(row: sdk.SkillRelease, full = false) {
   if (data.release.id !== row.id) throw new Failure(409);
   return data;
 }
+
+export type { SkillEvidence, SkillImpact, SkillNotice } from "@irminsul/sdk/studio";
+
+export async function skillImpact(name: string, version: string, before?: number) {
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name) || !/^[0-9][0-9a-zA-Z.+-]*$/.test(version)) throw new Failure(404);
+  return (await sdk.skillImpact({ ...request, path: { name, version }, query: { before } })).data;
+}
+
+export async function revokeSkill({ id, name, version, digest }: sdk.SkillRelease, reason: string, operation: string) {
+  const { data } = await sdk.revokeSkill({ ...request, path: { name, version }, headers: key(operation),
+    body: { releaseId: id, digest, reason } });
+  if (data.releaseId !== id || !data.eventId) throw new Failure(502);
+  return data;
+}
+
+export async function skillNotices(last?: sdk.SkillNotice) {
+  return (await sdk.skillNotices({ ...request,
+    query: { before: last?.sourceSequence, ordinal: last?.ordinal } })).data;
+}
+
+export async function skillAudit(query: sdk.SkillAuditData["query"]) {
+  return (await sdk.skillAudit({ ...request, query })).data;
+}

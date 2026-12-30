@@ -168,3 +168,47 @@ export async function skillReviews(author, peer) {
   assert.deepEqual(await peer.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   console.log("S02 verified review, stale approval denial, immutable releases and the registry on both screens");
 }
+
+export async function skillRevocation(author, peer) {
+  const btn = (page, name) => page.getByRole("button", { name, exact: true });
+  const click = name => btn(author, name).click();
+  const shown = name => author.getByText(name, { exact: true }).first().waitFor();
+  const fits = async () => assert.ok(await author.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await peer.getByText("影響範圍", { exact: true }).waitFor();
+  assert.equal(await btn(peer, "撤銷版本").count(), 0);
+  await author.getByLabel("Skill 名稱").fill("code-review");
+  await click("查詢");
+  await author.getByRole("region", { name: "版本紀錄" }).getByRole("button", { name: /1\.2\.0/ }).click();
+  await shown("code-review · 1.2.0");
+  await shown("尚無 Agent 或 Workflow 綁定此版本。");
+  await click("撤銷版本");
+  assert.ok(await btn(author, "確認永久撤銷").isDisabled());
+  await click("取消");
+  await click("撤銷版本");
+  await author.getByLabel("撤銷原因").fill("Private feedback · withdraw release");
+  await fits();
+  await click("確認永久撤銷");
+  await shown("已永久撤銷版本");
+  assert.equal(await author.getByRole("region", { name: "修訂內容" }).count(), 0);
+  await click("稽核搜尋");
+  await author.getByLabel("事件類型").fill("skill_release_revoked");
+  await click("搜尋事件");
+  await shown("skill_release_revoked");
+  await click("查看影響範圍");
+  await shown("已撤銷");
+  await fits();
+  await author.setViewportSize({ width: 1360, height: 960 });
+  await fits();
+  const evidence = author.getByRole("article");
+  assert.equal(await evidence.count(), 1);
+  assert.match(await evidence.innerText(), /maintainer_revoked/);
+  assert.doesNotMatch(await evidence.innerText(), /Private feedback|SKILL.md|stop after three/);
+  await btn(peer, "查詢").click();
+  await peer.getByText("code-review · 1.3.0-rc.1+build.1", { exact: true }).waitFor();
+  assert.doesNotMatch(await peer.getByRole("region", { name: "修訂內容" }).innerText(), /stop after three|1\.2\.0/);
+  await btn(peer, "稽核搜尋").click();
+  await btn(peer, "搜尋事件").click();
+  await peer.getByRole("alert").getByText(/需要這個專案的稽核權限/).waitFor();
+  assert.deepEqual(await author.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  console.log("S02 verified revocation, active diff, historical impact, audit search and isolation");
+}

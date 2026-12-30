@@ -1,4 +1,5 @@
 //! Private Skill staging and review on the authenticated Studio router.
+mod governance;
 mod review;
 use crate::agents::{Caller, expected_revision, key, status};
 use axum::{
@@ -17,6 +18,7 @@ use uuid::Uuid;
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .merge(review::routes())
+        .merge(governance::routes())
         .route("/api/v1/skills", post(create))
         .route("/api/v1/skills/imports/{channel}", post(import_create))
         .route(

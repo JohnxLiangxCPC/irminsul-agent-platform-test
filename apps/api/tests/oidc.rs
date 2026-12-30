@@ -9,6 +9,7 @@ use tokio::process::Command;
 async fn v17_separate_sites(owner: PgPool) {
     sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
             ('north','review','author-17','author'),('north','review','author-17','skill_reviewer'),
+            ('north','review','author-17','skill_maintainer'),('north','review','author-17','auditor'),
             ('north','review','reviewer-17','skill_reviewer');
         INSERT INTO irminsul.portal_subjects (issuer,external_subject)
             VALUES ('https://idp.test','user-portal'),('https://idp.test','user-studio'),('https://idp.test','user-peer');
@@ -80,6 +81,13 @@ async fn v17_separate_sites(owner: PgPool) {
     .await
     .unwrap();
     assert_eq!(revisions, [5, 6]);
+    let revoked: (String, String) = sqlx::query_as(
+        "SELECT x.maintainer,a.skill_version FROM irminsul.skill_revocations x
+         JOIN irminsul.audit_events a USING (tenant_id,project_id,event_id)
+         JOIN irminsul.outbox USING (tenant_id,project_id,event_id)
+         WHERE a.event_type='skill_release_revoked' AND x.reason='Private feedback · withdraw release'",
+    ).fetch_one(&owner).await.unwrap();
+    assert_eq!(revoked, ("author-17".into(), "1.2.0".into()));
     let safe:bool=sqlx::query_scalar("SELECT NOT EXISTS (
         SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback'
         UNION ALL SELECT FROM irminsul.sign_in_failures f WHERE row_to_json(f)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback')")
