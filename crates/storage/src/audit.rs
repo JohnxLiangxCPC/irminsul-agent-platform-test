@@ -1,0 +1,214 @@
+//! Reserve an operation and commit its audit decision before calling a gateway.
+//! The caller supplies trusted identifiers and performs all other policy checks.
+
+use crate::{Error, Identity, Role, ScopedTx};
+use sqlx::{PgPool, types::Uuid};
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    TestSubmission,
+    Registration,
+}
+
+impl Action {
+    fn policy(self) -> (&'static str, &'static str, Role) {
+        match self {
+            Self::TestSubmission => ("api", "test_submission", Role::Author),
+            Self::Registration => ("publisher", "registration", Role::Publisher),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Intent {
+    pub action: Action,
+    pub version_id: Uuid,
+    /// Stable across retries of the same intended effect.
+    pub operation_id: Uuid,
+    /// Fingerprint of the complete request, including the pinned version.
+    pub request_digest: [u8; 32],
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DispatchError {
+    #[error("project access denied")]
+    Forbidden,
+    #[error("operation already admitted")]
+    AlreadyAdmitted { event_id: Uuid },
+    #[error("operation key reused for a different request")]
+    Conflict,
+    #[error("required audit storage unavailable")]
+    Unavailable,
+}
+
+/// Send through a channel independent of the database. Never include the request or SQL error.
+pub struct StorageOutage {
+    pub operation_id: Uuid,
+}
+
+/// Run the callback only after a confirmed commit. A caller must reconcile an
+/// existing admission by its reference, even if the first response was lost.
+pub async fn dispatch<T>(
+    pool: &PgPool,
+    identity: &Identity,
+    intent: Intent,
+    alarm: impl FnOnce(StorageOutage),
+    send: impl AsyncFnOnce() -> T,
+) -> Result<T, DispatchError> {
+    match admit(pool, identity, &intent).await {
+        Ok(Admission::New) => Ok(send().await),
+        Ok(Admission::Existing(event_id)) => Err(DispatchError::AlreadyAdmitted { event_id }),
+        Ok(Admission::Conflict) => Err(DispatchError::Conflict),
+        Err(Error::Forbidden) => Err(DispatchError::Forbidden),
+        Err(_) => {
+            alarm(StorageOutage {
+                operation_id: intent.operation_id,
+            });
+            Err(DispatchError::Unavailable)
+        }
+    }
+}
+
+enum Admission {
+    New,
+    Existing(Uuid),
+    Conflict,
+}
+
+async fn admit(pool: &PgPool, identity: &Identity, intent: &Intent) -> Result<Admission, Error> {
+    let mut tx = ScopedTx::begin(pool, identity).await?;
+    let (_, _, role) = intent.action.policy();
+    let event_id = tx.new_event_id().await?;
+    match tx.require_role(role).await {
+        Ok(()) => {}
+        Err(Error::Forbidden) => {
+            tx.append_decision(event_id, intent, Decision::RoleDenied)
+                .await?;
+            tx.commit().await?;
+            return Err(Error::Forbidden);
+        }
+        Err(error) => return Err(error),
+    }
+    let admission = tx.reserve(intent, event_id).await?;
+    match admission {
+        Admission::New => {
+            tx.append_decision(event_id, intent, Decision::Authorized)
+                .await?
+        }
+        Admission::Conflict => {
+            tx.append_decision(event_id, intent, Decision::KeyConflict)
+                .await?
+        }
+        Admission::Existing(_) => {}
+    }
+    tx.commit().await?;
+    Ok(admission)
+}
+
+enum Decision {
+    Authorized,
+    KeyConflict,
+    RoleDenied,
+}
+
+impl ScopedTx {
+    async fn new_event_id(&mut self) -> Result<Uuid, Error> {
+        Ok(sqlx::query_scalar("SELECT gen_random_uuid()")
+            .fetch_one(&mut *self.tx)
+            .await?)
+    }
+
+    async fn reserve(&mut self, intent: &Intent, event_id: Uuid) -> Result<Admission, Error> {
+        let scope = &self.identity.scope;
+        let (_, action, _) = intent.action.policy();
+        let key = intent.operation_id.to_string();
+        let inserted = sqlx::query(
+            "INSERT INTO irminsul.idempotency_records
+                (tenant_id, project_id, actor_id, action, request_key, request_digest, response_ref)
+             VALUES ($1, $2, $3, $4, $5, encode($6, 'hex'), $7)
+             ON CONFLICT (tenant_id, project_id, actor_id, action, request_key) DO NOTHING",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(&self.identity.actor)
+        .bind(action)
+        .bind(&key)
+        .bind(intent.request_digest.as_slice())
+        .bind(event_id.to_string())
+        .execute(&mut *self.tx)
+        .await?;
+        if inserted.rows_affected() == 1 {
+            return Ok(Admission::New);
+        }
+
+        // A competing insert may have committed while this transaction was waiting.
+        let (matches, original): (bool, Uuid) = sqlx::query_as(
+            "SELECT request_digest = encode($6, 'hex'), response_ref::uuid
+             FROM irminsul.idempotency_records
+             WHERE tenant_id = $1 AND project_id = $2 AND actor_id = $3
+               AND action = $4 AND request_key = $5",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(&self.identity.actor)
+        .bind(action)
+        .bind(key)
+        .bind(intent.request_digest.as_slice())
+        .fetch_one(&mut *self.tx)
+        .await?;
+        Ok(if matches {
+            Admission::Existing(original)
+        } else {
+            Admission::Conflict
+        })
+    }
+
+    async fn append_decision(
+        &mut self,
+        event_id: Uuid,
+        intent: &Intent,
+        decision: Decision,
+    ) -> Result<(), Error> {
+        let (version_id, reason, outcome) = match decision {
+            Decision::Authorized => (Some(intent.version_id), "authorized", "intent"),
+            // Never resolve a resource supplied by an unauthorized actor.
+            Decision::RoleDenied => (None, "missing_role", "denied"),
+            Decision::KeyConflict => (None, "key_conflict", "denied"),
+        };
+        let scope = &self.identity.scope;
+        let (service, action, _) = intent.action.policy();
+        let event = sqlx::query(
+            "INSERT INTO irminsul.audit_events
+                (tenant_id, project_id, event_id, actor_id, service, event_type,
+                 version_id, operation_id, reason_code, outcome)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(event_id)
+        .bind(&self.identity.actor)
+        .bind(service)
+        .bind(action)
+        .bind(version_id)
+        .bind(intent.operation_id.to_string())
+        .bind(reason)
+        .bind(outcome)
+        .execute(&mut *self.tx)
+        .await?;
+        if event.rows_affected() != 1 {
+            return Err(Error::IncompleteWrite);
+        }
+        let pending = sqlx::query(
+            "INSERT INTO irminsul.outbox (tenant_id, project_id, event_id) VALUES ($1, $2, $3)",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(event_id)
+        .execute(&mut *self.tx)
+        .await?;
+        if pending.rows_affected() != 1 {
+            return Err(Error::IncompleteWrite);
+        }
+        Ok(())
+    }
+}

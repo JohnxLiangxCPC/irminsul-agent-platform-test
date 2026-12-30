@@ -1,3 +1,5 @@
+mod evidence;
+
 use super::*;
 use sqlx::postgres::PgPoolOptions;
 

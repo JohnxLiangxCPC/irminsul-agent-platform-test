@@ -1,6 +1,9 @@
 //! Project-scoped PostgreSQL access. Only a trusted server may supply an identity.
 //! The migration owner and the pooled application login must be separate.
 
+pub mod audit;
+pub mod delivery;
+
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
 use thiserror::Error;
@@ -41,6 +44,8 @@ pub enum Error {
     Forbidden,
     #[error("unsafe application database role")]
     UnsafeRole,
+    #[error("required database write was not applied")]
+    IncompleteWrite,
     #[error("database operation failed")]
     Database(#[from] sqlx::Error),
 }
