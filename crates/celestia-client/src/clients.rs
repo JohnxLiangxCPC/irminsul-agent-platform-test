@@ -123,58 +123,7 @@ impl<T: Transport> UserClient<T> {
 }
 
 #[cfg(feature = "publisher")]
-mod admin {
-    use super::*;
-
-    pub struct PublisherClient<T>(Session<T>);
-
-    #[derive(Deserialize, PartialEq, Eq, Debug)]
-    #[serde(rename_all = "lowercase")]
-    pub enum RegistrationState {
-        Registered,
-        Validated,
-        Pending,
-    }
-
-    #[derive(Deserialize)]
-    pub struct Registration {
-        pub id: String,
-        pub name: String,
-        pub digest: String,
-        pub status: RegistrationState,
-    }
-
-    impl<T: Transport> PublisherClient<T> {
-        pub fn fixture(grant: Grant, transport: T) -> Result<Self, Error> {
-            Ok(Self(Session::fixture(
-                grant,
-                Audience::Publisher,
-                transport,
-            )?))
-        }
-
-        pub async fn registration(&self, id: &str) -> Result<Registration, Error> {
-            let scope = &self.0.grant.access.scope;
-            if !identifier(&scope.tenant) || !identifier(&scope.project) || !identifier(id) {
-                return Err(Error::Binding);
-            }
-            let path = format!(
-                "/admin/v1/orgs/{}/projects/{}/agents/{id}",
-                scope.tenant, scope.project
-            );
-            let req = Request::get(path)
-                .body(vec![])
-                .map_err(|_| Error::Binding)?;
-            let bytes = self.0.send(Gateway::Management, req).await?;
-            let result: Registration =
-                serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
-            if result.id != id || result.name.trim().is_empty() || result.digest.trim().is_empty() {
-                return Err(Error::Malformed);
-            }
-            Ok(result)
-        }
-    }
-}
+mod admin;
 
 #[cfg(feature = "publisher")]
 pub use admin::{PublisherClient, Registration, RegistrationState};

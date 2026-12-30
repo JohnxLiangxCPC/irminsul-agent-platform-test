@@ -1,4 +1,5 @@
-//! Operator CLI for a single private fixture project. No gateway writes.
+//! Operator CLI for a single private fixture project.
+mod fixture;
 use contracts::catalog::ProjectScope;
 use serde_json::json;
 use sqlx::PgPool;
@@ -9,6 +10,11 @@ use storage::{
 };
 use uuid::Uuid;
 
+enum Command<'a> {
+    Prepare(Uuid, Request<'a>),
+    Dispatch(Uuid),
+}
+
 fn id(value: &str) -> Result<Uuid, &'static str> {
     value.parse().map_err(|_| "expected UUID")
 }
@@ -16,9 +22,12 @@ fn id(value: &str) -> Result<Uuid, &'static str> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (version, request) = match args.as_slice() {
-        [mode, version] if mode == "review-fixture" => (id(version)?, Request::Review),
-        [mode, version, digest, expiry, key] if mode == "approve-fixture" => (
+    let command = match args.as_slice() {
+        [mode, job] if mode == "dispatch-fixture" => Command::Dispatch(id(job)?),
+        [mode, version] if mode == "review-fixture" => {
+            Command::Prepare(id(version)?, Request::Review)
+        }
+        [mode, version, digest, expiry, key] if mode == "approve-fixture" => Command::Prepare(
             id(version)?,
             Request::Approve {
                 key: id(key)?,
@@ -26,7 +35,7 @@ async fn main() -> Result<(), &'static str> {
                 expires_at: expiry.parse().map_err(|_| "expected Unix expiry")?,
             },
         ),
-        [mode, version, approval, key] if mode == "queue-fixture" => (
+        [mode, version, approval, key] if mode == "queue-fixture" => Command::Prepare(
             id(version)?,
             Request::Queue {
                 key: id(key)?,
@@ -35,7 +44,7 @@ async fn main() -> Result<(), &'static str> {
         ),
         _ => {
             return Err(
-                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY or queue-fixture VERSION APPROVAL KEY",
+                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY, queue-fixture VERSION APPROVAL KEY or dispatch-fixture JOB",
             );
         }
     };
@@ -55,14 +64,55 @@ async fn main() -> Result<(), &'static str> {
         PgPool::connect(&env::var("DATABASE_URL").map_err(|_| "missing publisher database")?)
             .await
             .map_err(|_| "publisher database unavailable")?;
-    let receipt = ReleaseStore {
+    let store = ReleaseStore {
         pool: &pool,
         identity: &identity,
         runtime,
-    }
-    .apply(version, request)
-    .await
-    .map_err(|e| match e {
+    };
+    let (version, request) = match command {
+        Command::Prepare(version, request) => (version, request),
+        Command::Dispatch(job) => {
+            use storage::releases::rollout::Progress;
+            let address = env::var("IRMINSUL_MOCK_MANAGEMENT_BIND")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or("missing mock management address")?;
+            let client = fixture::client(
+                address,
+                celestia_client::Access {
+                    scope: identity.scope.clone(),
+                    actor: identity.actor.clone(),
+                    environment: publication::ENVIRONMENT.into(),
+                    connection_ref: publication::ENVIRONMENT.into(),
+                    revision: "gateway-v1".into(),
+                },
+            )
+            .map_err(|_| "invalid mock management binding")?;
+            let state =
+                publisher::run_fixture(&store, &client, job)
+                    .await
+                    .map_err(|err| match err {
+                        storage::Error::Conflict => "busy job or stale review",
+                        storage::Error::Forbidden | storage::Error::NotFound => {
+                            "missing job, access or valid approval"
+                        }
+                        _ => {
+                            eprintln!("publisher storage alarm for {job}");
+                            "publisher storage or integrity failure"
+                        }
+                    })?;
+            let status = match state {
+                Progress::Preview => "preview",
+                Progress::Pending => "pending",
+                Progress::Blocked => "blocked",
+                Progress::Unknown => "unknown",
+                Progress::Continue => return Err("unfinished private rollout"),
+            };
+            println!("{}", json!({"jobId":job,"status":status}));
+            return Ok(());
+        }
+    };
+    let receipt = store.apply(version, request).await.map_err(|e| match e {
         storage::Error::Conflict => "review or request conflict",
         storage::Error::Forbidden | storage::Error::NotFound => {
             "missing version, access or valid approval"

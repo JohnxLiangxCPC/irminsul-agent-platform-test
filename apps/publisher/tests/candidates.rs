@@ -1,3 +1,5 @@
+#[path = "candidates/rollout.rs"]
+mod rollout;
 use contracts::pr;
 use definition::Policy;
 use serde_json::{Value, json};
@@ -127,6 +129,10 @@ async fn counts(owner: &PgPool) -> (i64, i64, i64) {
 }
 
 async fn cli(pool: &PgPool, bind: &str, args: &[&str]) -> Result<Value, ()> {
+    invoke(pool, bind, args, "").await
+}
+
+async fn invoke(pool: &PgPool, bind: &str, args: &[&str], management: &str) -> Result<Value, ()> {
     let mut url = pool.connect_options().to_url_lossy();
     let password = std::env::var("IRMINSUL_TEST_PASSWORD").unwrap();
     url.set_password(Some(&password)).unwrap();
@@ -134,6 +140,7 @@ async fn cli(pool: &PgPool, bind: &str, args: &[&str]) -> Result<Value, ()> {
         .env_clear()
         .args(args)
         .env("IRMINSUL_RUNTIME_BIND", bind)
+        .env("IRMINSUL_MOCK_MANAGEMENT_BIND", management)
         .env("DATABASE_URL", url.as_str())
         .output()
         .await

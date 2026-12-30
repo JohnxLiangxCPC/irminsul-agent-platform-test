@@ -1,5 +1,6 @@
 //! Build redacted, deterministic review material. This crate has no transport,
 //! database, task executor or authority to approve or publish a deployment.
+pub mod rollout;
 use contracts::{catalog::ProjectScope, pr};
 use definition::{CompileError, Policy, Snapshot, content_digest};
 use serde_json::{Value, json};
@@ -101,6 +102,7 @@ pub fn review_fixture(
         "format":"irminsul-registration/v1","contract":"gateway-v1","action":ACTION,
         "tenant":scope.tenant,"project":scope.project,"environment":ENVIRONMENT,
         "target":pr::DEPLOYMENT,"alias":ALIAS,"visibility":"private",
+        "requiredNodes":contracts::rollout::NODES,
         "versionId":version.id,"definitionDigest":snapshot.digest(),
         "bindingDigest":binding_digest,
         "diff":{"baseline":base,"changedDefinitionFields":changed},

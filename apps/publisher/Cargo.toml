@@ -5,13 +5,22 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+celestia-client = { path = "../../crates/celestia-client", features = ["publisher"] }
+publication = { path = "../../crates/publication" }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 contracts = { path = "../../crates/contracts" }
 serde_json = "1"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
 storage = { path = "../../crates/storage" }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
 uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+mock-gateway = { path = "../../tests/mock-gateway" }
 definition = { path = "../../crates/definition" }
 tokio = { version = "1", features = ["process"] }

@@ -1,5 +1,6 @@
 //! Publisher-only preparation. A queued job is durable intent, never evidence
 //! of registration, readiness or rollout.
+pub mod rollout;
 use crate::{Error, Identity, Role, ScopedTx, audit::Admission};
 use contracts::pr;
 use publication::{ACTION, ALIAS, Baseline, ENVIRONMENT, Frozen, Review};
