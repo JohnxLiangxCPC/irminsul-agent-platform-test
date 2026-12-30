@@ -1,4 +1,5 @@
 //! Composition root for the private, single-deployment fixture.
+mod worker;
 use a2a::{Failure, Ingress};
 use contracts::catalog::ProjectScope;
 use sqlx::PgPool;
@@ -69,17 +70,27 @@ pub async fn execute_one<T>(
         pool,
         service: &identity,
     };
+    let Some((mut lease, version)) = claim_pinned(&queue, worker).await? else {
+        return Ok(None);
+    };
+    let result = work(&mut lease, version).await;
+    queue.renew(&mut lease).await?;
+    Ok(Some((lease, result)))
+}
+
+async fn claim_pinned(
+    queue: &Queue<'_>,
+    worker: Uuid,
+) -> Result<Option<(storage::runtime::Lease, storage::drafts::Version)>, storage::Error> {
     let Some(mut lease) = queue.claim(worker).await? else {
         return Ok(None);
     };
     let version = storage::drafts::DraftStore {
-        pool,
-        identity: &identity,
+        pool: queue.pool,
+        identity: queue.service,
     }
     .version(lease.version_id)
     .await?;
     queue.renew(&mut lease).await?;
-    let result = work(&mut lease, version).await;
-    queue.renew(&mut lease).await?;
-    Ok(Some((lease, result)))
+    Ok(Some((lease, version)))
 }

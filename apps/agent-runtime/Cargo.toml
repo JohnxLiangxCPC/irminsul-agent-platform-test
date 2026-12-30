@@ -5,6 +5,9 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+celestia-client = { path = "../../crates/celestia-client" }
+definition = { path = "../../crates/definition" }
+executor = { path = "../../crates/executor" }
 a2a = { path = "../../crates/a2a" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 contracts = { path = "../../crates/contracts" }
@@ -16,7 +19,6 @@ uuid = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "process", "time"] }
-definition = { path = "../../crates/definition" }
 mock-gateway = { path = "../../tests/mock-gateway" }
 ring = "0.17"
 serde_json = "1"

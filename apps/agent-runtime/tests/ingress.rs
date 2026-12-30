@@ -1,3 +1,6 @@
+#[path = "ingress/execution.rs"]
+mod execution;
+
 use agent_runtime::{Runtime, service};
 use axum::{
     Router,
@@ -32,6 +35,10 @@ struct Setup {
 }
 
 async fn setup(owner: &PgPool) -> Setup {
+    setup_draft(owner, DRAFT).await
+}
+
+async fn setup_draft(owner: &PgPool, draft: &str) -> Setup {
     sqlx::raw_sql(
         "INSERT INTO irminsul.project_roles VALUES
             ('demo','review','author','author'), ('demo','review','agent-runtime','runtime'),
@@ -59,7 +66,7 @@ async fn setup(owner: &PgPool) -> Setup {
         pool: &app,
         identity: &author,
     };
-    let head = store.create("draft", DRAFT).await.unwrap();
+    let head = store.create("draft", draft).await.unwrap();
     let catalog = Catalog {
         scope: service().scope,
         connection_ref: "sandbox".into(),
@@ -73,7 +80,13 @@ async fn setup(owner: &PgPool) -> Setup {
             name: "github__read_pr".into(),
             target_id: "fixture-pr-read".into(),
             effect: Some(Effect::Read),
-            schema_digest: Some([1; 32]),
+            // Pinned by the gateway-v1 discovery test.
+            schema_digest: Some(
+                hex::decode("5c719e13950aeb0277a31677935c7158d6f964a7ed10c79e29ac51938ed26d08")
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            ),
         }],
     };
     let version = store
@@ -139,11 +152,15 @@ fn signed(key: &[u8], rpc: &Value) -> Request<Body> {
 }
 
 fn submit(actor: &str) -> Request<Body> {
+    submit_input(actor, INPUT)
+}
+
+fn submit_input(actor: &str, input: &str) -> Request<Body> {
     Request::post("/api/v1/tasks")
         .header("x-fixture-actor", actor)
         .header("content-type", "application/json")
         .header("idempotency-key", "submit-1")
-        .body(Body::from(json!({"agent":AGENT,"input":INPUT}).to_string()))
+        .body(Body::from(json!({"agent":AGENT,"input":input}).to_string()))
         .unwrap()
 }
 
@@ -256,7 +273,7 @@ async fn private_route_maps_ids_and_fences_competing_workers(owner: PgPool) -> R
     // A potentially dispatched step requires reconciliation before recovery.
     sqlx::raw_sql(
         "INSERT INTO irminsul.steps
-            SELECT tenant_id, project_id, id, 1, gen_random_uuid(), 'intent', lease_epoch
+            SELECT tenant_id, project_id, id, 1, gen_random_uuid(), 'intent', lease_epoch, 'model'
             FROM irminsul.runs;
          UPDATE irminsul.runs SET lease_until=clock_timestamp()-interval '1 second';",
     )

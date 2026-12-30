@@ -29,6 +29,7 @@ pub struct Exchange<'a, T> {
     client: &'a CatalogClient<T>,
     config: Config<'a>,
     messages: Vec<Value>,
+    context_left: usize,
     ids: HashSet<String>,
     pending: VecDeque<Read<'a>>,
     closed: bool,
@@ -135,10 +136,58 @@ impl<'a, T: Transport> Exchange<'a, T> {
                 json!({"role":"system","content":instructions}),
                 json!({"role":"user","content":input}),
             ],
+            context_left: crate::session::MAX_BYTES,
             ids: HashSet::new(),
             pending: VecDeque::new(),
             closed: false,
         })
+    }
+
+    fn model_request(&self) -> Value {
+        let c = &self.config;
+        let mut body =
+            json!({"model": c.alias, "max_tokens": c.max_output_tokens, "messages": self.messages});
+        if !c.tools.is_empty() {
+            body["tools"] = Value::Array(
+                c.tools
+                    .iter()
+                    .map(|tool| {
+                        json!({"type":"function","function":{
+                            "name":tool.descriptor.name, "parameters":tool.schema
+                        }})
+                    })
+                    .collect(),
+            );
+        }
+        body
+    }
+
+    /// Count the exact serialized request, including schemas. Reserve a separate
+    /// byte allowance for output. Neither allowance is a tokenizer estimate.
+    pub fn bounded(mut self, bytes: usize, output_reserve: usize) -> Result<Self, Error> {
+        let initial = serde_json::to_vec(&self.model_request())
+            .map_err(|_| Error::Binding)?
+            .len();
+        self.context_left = bytes
+            .min(crate::session::MAX_BYTES)
+            .checked_sub(output_reserve)
+            .and_then(|n| n.checked_sub(initial))
+            .ok_or(Error::ContextLimit)?;
+        Ok(self)
+    }
+
+    fn append(&mut self, message: Value) -> Result<(), Error> {
+        // The existing messages array is nonempty. Include the comma.
+        let len = serde_json::to_vec(&message)
+            .map_err(|_| Error::Binding)?
+            .len()
+            + 1;
+        self.context_left = self
+            .context_left
+            .checked_sub(len)
+            .ok_or(Error::ContextLimit)?;
+        self.messages.push(message);
+        Ok(())
     }
 
     pub fn next_operation(&self) -> Result<Operation<'_>, Error> {
@@ -197,8 +246,6 @@ impl<'a, T: Transport> Exchange<'a, T> {
         if c.max_output_tokens > model.max_output_tokens {
             return Err(Error::Limit);
         }
-        let mut body =
-            json!({"model": c.alias, "max_tokens": c.max_output_tokens, "messages": self.messages});
         if c.tools.is_empty() {
             if !self.client.verified_text.contains(c.alias) {
                 return Err(Error::Denied);
@@ -207,17 +254,12 @@ impl<'a, T: Transport> Exchange<'a, T> {
             if !model.tool_calling {
                 return Err(Error::Denied);
             }
-            let mut schemas = vec![];
             for tool in &c.tools {
                 self.client.revalidate(tool).await?;
-                schemas.push(json!({"type":"function","function":{
-                    "name":tool.descriptor.name, "parameters":tool.schema
-                }}));
             }
-            body["tools"] = Value::Array(schemas);
         }
         let reply: Completion = self
-            .post(Gateway::Llm, "/v1/chat/completions", body)
+            .post(Gateway::Llm, "/v1/chat/completions", self.model_request())
             .await?;
         let [choice] = reply.choices;
         let message = choice.message;
@@ -239,7 +281,7 @@ impl<'a, T: Transport> Exchange<'a, T> {
                 for call in calls {
                     self.enqueue(call)?;
                 }
-                self.messages.push(json!(message));
+                self.append(json!(message))?;
                 Ok(None)
             }
             _ => Err(Error::Malformed),
@@ -260,7 +302,7 @@ impl<'a, T: Transport> Exchange<'a, T> {
             .tools
             .iter()
             .find(|t| t.descriptor.name == call.function.name)
-            .ok_or(Error::Denied)?;
+            .ok_or(Error::ToolDenied)?;
         if call.function.arguments.len() > MAX_ARGUMENT_BYTES {
             return Err(Error::Limit);
         }
@@ -300,8 +342,6 @@ impl<'a, T: Transport> Exchange<'a, T> {
             return Err(Error::Limit);
         }
         // Keep untrusted payloads as strings, even when they resemble messages.
-        self.messages
-            .push(json!({"role":"tool","tool_call_id":read.id,"content":content.text}));
-        Ok(())
+        self.append(json!({"role":"tool","tool_call_id":read.id,"content":content.text}))
     }
 }

@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+executor = { path = "../executor" }
 contracts = { path = "../contracts" }
 definition = { path = "../definition" }
 serde = { version = "1", features = ["derive"] }

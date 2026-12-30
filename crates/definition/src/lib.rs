@@ -6,7 +6,7 @@ mod agent;
 pub use agent::parse as parse_draft;
 pub use agent::{Agent, Limits, Memory, Metadata, Model, SCHEMA, Spec, Tool};
 use contracts::catalog::{Catalog, Effect, ProjectScope};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -60,7 +60,7 @@ impl Policy {
     }
 }
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolPin {
     pub namespace: String,
@@ -69,12 +69,12 @@ pub struct ToolPin {
 }
 
 /// Stable V1 field order. The serialized content is the entire digest input.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
     pub agent: Agent,
     pub instruction_revision: String,
-    pub runtime_compatibility: &'static str,
+    pub runtime_compatibility: String,
     pub tool_schemas: Vec<ToolPin>,
 }
 
@@ -85,6 +85,32 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Restore only canonical frozen bytes read under the supplied project scope.
+    /// A fresh catalog rebind is still required before use.
+    pub fn restore(
+        scope: &ProjectScope,
+        content: &str,
+        expected: &str,
+    ) -> Result<Self, CompileError> {
+        let definition: Definition =
+            serde_json::from_str(content).map_err(|_| CompileError::InvalidDocument)?;
+        let digest = content_digest(content.as_bytes());
+        if digest != expected
+            || definition.runtime_compatibility != "irminsul-runtime/v1"
+            || definition.instruction_revision
+                != content_digest(definition.agent.spec.instructions.as_bytes())
+            || serde_json::to_string(&definition).map_err(|_| CompileError::InvalidDocument)?
+                != content
+        {
+            return Err(CompileError::InvalidDocument);
+        }
+        Ok(Self {
+            scope: scope.clone(),
+            definition,
+            digest,
+        })
+    }
+
     pub fn definition(&self) -> &Definition {
         &self.definition
     }
@@ -135,7 +161,7 @@ pub fn compile(
     let (tool_schemas, binding) = resolve(&agent.spec, scope, catalog, policy)?;
     let definition = Definition {
         instruction_revision: content_digest(agent.spec.instructions.as_bytes()),
-        runtime_compatibility: "irminsul-runtime/v1",
+        runtime_compatibility: "irminsul-runtime/v1".into(),
         tool_schemas,
         agent,
     };

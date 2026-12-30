@@ -158,7 +158,7 @@ async fn merge_is_denied_before_mcp() {
     let (f, client, tool) = setup(|_, _| {}).await;
     f.request_merge();
     let mut run = start(&client, vec![&tool]);
-    assert_eq!(run.step().await, Err(Error::Denied));
+    assert_eq!(run.step().await, Err(Error::ToolDenied));
     assert_eq!(run.next_operation(), Err(Error::Closed));
     assert_eq!(f.attempts(CallTool), 0);
     assert_eq!(f.upstream_reads(), 0);
@@ -225,7 +225,7 @@ async fn reject_invalid_model_batches_before_any_read() {
                 calls[1]["id"] = json!("call2");
                 calls[1]["function"]["name"] = json!("github__merge_pr");
             },
-            Error::Denied,
+            Error::ToolDenied,
         ),
         (
             |_, v| {
@@ -320,4 +320,25 @@ async fn multi_call_batch_dispatches_sequentially_and_never_replays_a_lost_reply
         (f.attempts(Chat), f.attempts(CallTool), f.upstream_reads()),
         (1, 2, 2)
     );
+}
+
+#[tokio::test]
+async fn bounded_context_reserves_output_and_rejects_oversize_tool_pairs() {
+    let (f, client, tool) = setup(|body, reply| {
+        if body["method"] == "tools/call" {
+            reply["result"]["content"][0]["text"] = json!("\"".repeat(900));
+        }
+    })
+    .await;
+    assert!(matches!(
+        start(&client, vec![&tool]).bounded(1024, 1000),
+        Err(Error::ContextLimit)
+    ));
+    assert_eq!(f.attempts(Chat), 0);
+    let mut exchange = start(&client, vec![&tool]).bounded(2048, 512).unwrap();
+    assert_eq!(exchange.step().await, Ok(None));
+    assert_eq!(exchange.step().await, Err(Error::ContextLimit));
+    assert_eq!(exchange.step().await, Err(Error::Closed));
+    assert_eq!(f.attempts(Chat), 1);
+    assert_eq!(f.upstream_reads(), 1);
 }

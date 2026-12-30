@@ -68,6 +68,10 @@ pub enum Error {
     Closed,
     #[error("exchange limit exceeded")]
     Limit,
+    #[error("model requested an unapproved tool")]
+    ToolDenied,
+    #[error("task context exceeds the configured window")]
+    ContextLimit,
     #[error("invalid tool arguments")]
     InvalidArguments,
     #[error("invalid gateway response")]

@@ -291,3 +291,22 @@ fn promotion_rechecks_binding_without_mutating_the_snapshot() {
         Some(CompileError::ToolUnavailable)
     );
 }
+
+#[test]
+fn restore_requires_canonical_content_supported_runtime_and_matching_pins() {
+    let frozen = snapshot(YAML);
+    let bytes = serde_json::to_string(frozen.definition()).unwrap();
+    let restored = Snapshot::restore(&scope(), &bytes, frozen.digest()).unwrap();
+    restored
+        .rebind(&scope(), &catalog(), &Policy::default())
+        .unwrap();
+    assert!(Snapshot::restore(&scope(), &bytes, "wrong").is_err());
+    for changed in [
+        format!(" {bytes}"),
+        bytes.replace("runtime/v1", "runtime/v2"),
+        bytes.replace("Summarize", "Review"),
+    ] {
+        let digest = definition::content_digest(changed.as_bytes());
+        assert!(Snapshot::restore(&scope(), &changed, &digest).is_err());
+    }
+}
