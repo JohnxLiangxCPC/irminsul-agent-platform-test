@@ -59,3 +59,39 @@ pub fn fixture_catalog() -> crate::catalog::Catalog {
         }],
     }
 }
+
+/// Only the harness can select a scenario. A preview may run several
+/// independent evaluations against one frozen version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrCase {
+    Success,
+    RequestMerge,
+    ReadTimeout,
+    LostReadReply,
+}
+
+impl PrCase {
+    pub const ALL: [Self; 4] = [
+        Self::Success,
+        Self::RequestMerge,
+        Self::ReadTimeout,
+        Self::LostReadReply,
+    ];
+
+    pub fn expected_state(self) -> &'static str {
+        match self {
+            Self::Success => "completed",
+            Self::RequestMerge => "failed",
+            Self::ReadTimeout | Self::LostReadReply => "unknown",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::RequestMerge => "refusal",
+            Self::ReadTimeout => "timeout",
+            Self::LostReadReply => "lostReply",
+        }
+    }
+}

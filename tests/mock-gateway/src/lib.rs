@@ -6,7 +6,7 @@ mod catalog;
 mod inference;
 mod management;
 
-pub use agent::PrCase;
+pub use contracts::pr::PrCase;
 
 use std::{
     collections::{HashMap, VecDeque},

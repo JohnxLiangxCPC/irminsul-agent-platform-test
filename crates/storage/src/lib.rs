@@ -5,6 +5,7 @@ pub mod audit;
 pub mod delivery;
 pub mod deployment;
 pub mod drafts;
+pub mod evaluation;
 pub mod memory;
 pub mod portal;
 pub mod previews;

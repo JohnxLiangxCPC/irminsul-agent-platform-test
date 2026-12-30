@@ -503,6 +503,7 @@ components:
             definitionDigest: { type: string }
             bindingDigest: { type: string }
             sourcePreview: { type: string, format: uuid }
+            evaluationDigest: { type: string, description: Digest of the required synthetic profile and case evidence when enabled. }
             sourceReview: { type: string }
             sourceRevision: { type: integer }
             testEvent: { type: [string, 'null'], format: uuid }

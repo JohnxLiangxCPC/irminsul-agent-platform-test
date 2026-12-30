@@ -30,13 +30,13 @@ pub(super) async fn tested(owner: &PgPool) -> Test {
     runs::execute(&t, true).await;
     t
 }
-fn comparison(t: &Test) -> String {
+pub(super) fn comparison(t: &Test) -> String {
     format!("/api/v1/versions/{}/release-review", t.version)
 }
-fn release(t: &Test) -> String {
+pub(super) fn release(t: &Test) -> String {
     format!("/api/v1/versions/{}/releases", t.version)
 }
-async fn get(app: &Router, path: &str, code: u16) -> Value {
+pub(super) async fn get(app: &Router, path: &str, code: u16) -> Value {
     let r = app
         .clone()
         .oneshot(HttpRequest::get(path).body(Body::empty()).unwrap())
@@ -69,7 +69,7 @@ async fn get(app: &Router, path: &str, code: u16) -> Value {
     }
     serde_json::from_slice(&bytes).unwrap()
 }
-fn request(review: &Value) -> Value {
+pub(super) fn request(review: &Value) -> Value {
     json!({"reviewDigest":review["reviewDigest"],"expiresAt":review["expiresAt"]})
 }
 

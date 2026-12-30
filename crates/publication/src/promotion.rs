@@ -41,6 +41,8 @@ pub(super) fn sandbox_inputs() -> Value {
 }
 
 pub struct Evidence<'a> {
+    /// Server-owned case results. Only projects outside W01 omit the gate.
+    pub evaluation: Option<Value>,
     pub source: Uuid,
     pub test_event: Option<Uuid>,
     pub revision: Option<i64>,
@@ -192,6 +194,23 @@ pub fn compare(
         false,
     );
 
+    if let Some(cases) = &evidence.evaluation {
+        for case in pr::PrCase::ALL {
+            let name = case.name();
+            let entry = &cases[name];
+            let status = match (entry["reason"].as_str(), entry["step"].as_i64()) {
+                (Some("passed"), None) if entry["event"].is_string() => "passed".to_owned(),
+                (Some(reason), Some(n)) => format!("{reason}@{n}"),
+                _ => "missing".to_owned(),
+            };
+            row(
+                &format!("evaluation.{name}"),
+                json!(status),
+                json!("passed"),
+                false,
+            );
+        }
+    }
     let eligible = evidence.test_event.is_some()
         && evidence.revision.is_some()
         && rows.iter().all(|r| r["status"] != "retest")
@@ -206,6 +225,9 @@ pub fn compare(
             "deploymentId":id,"versionId":version,"definitionDigest":definition,"reviewDigest":review})),
         "requiredNodes":contracts::rollout::NODES,"checks":rows,"eligible":eligible
     });
+    if let Some(cases) = evidence.evaluation {
+        manifest["evaluationDigest"] = json!(digest(&json!([evaluation::PROFILE, cases])));
+    }
     if let Some(job) = evidence.rollback_of {
         manifest["action"] = json!(ROLLBACK);
         manifest["rollbackOf"] = json!(job);

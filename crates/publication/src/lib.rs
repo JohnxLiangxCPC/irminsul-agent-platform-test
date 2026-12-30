@@ -1,5 +1,6 @@
 //! Build redacted, deterministic review material. This crate has no transport,
 //! database, task executor or authority to approve or publish a deployment.
+pub mod evaluation;
 pub mod promotion;
 pub mod rollout;
 use contracts::{catalog::ProjectScope, pr};

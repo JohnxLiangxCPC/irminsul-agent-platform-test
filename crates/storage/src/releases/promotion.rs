@@ -343,6 +343,25 @@ impl ScopedTx {
              WHERE tenant_id=$1 AND project_id=$2 AND environment=$3 AND target=$4 AND alias=$5 AND state='active'"
         ).bind(&p.tenant).bind(&p.project).bind(ENV).bind(TARGET).bind(pr::AGENT)
          .fetch_optional(&mut *self.tx).await?;
+        // Query after taking the same route lock used by approval and rollout.
+        // No project row means V1. An enrolled project with no results gets {}.
+        let evaluation: Option<Value> = sqlx::query_scalar(
+            "SELECT coalesce(jsonb_object_agg(r.scenario, jsonb_build_object(
+                 'event',r.event_id,'reason',r.reason,'step',r.failed_step,
+                 'units',r.units,'elapsedUs',r.elapsed_us))
+                 FILTER (WHERE r.scenario IS NOT NULL),'{}'::jsonb)
+             FROM irminsul.evaluation_projects p LEFT JOIN irminsul.preview_evaluations r
+               ON (p.tenant_id,p.project_id)=(r.tenant_id,r.project_id)
+                AND r.preview_id=$3 AND r.version_id=$4 AND r.profile=$5
+             WHERE p.tenant_id=$1 AND p.project_id=$2 GROUP BY p.tenant_id,p.project_id",
+        )
+        .bind(&p.tenant)
+        .bind(&p.project)
+        .bind(c.id)
+        .bind(c.version_id)
+        .bind(publication::evaluation::PROFILE)
+        .fetch_optional(&mut *self.tx)
+        .await?;
         Ok(compare(
             p,
             Frozen {
@@ -351,6 +370,7 @@ impl ScopedTx {
                 digest: &c.definition_digest,
             },
             Evidence {
+                evaluation,
                 rollback_of: c.rollback_of,
                 source: c.id,
                 test_event: c.test_event,

@@ -144,7 +144,7 @@ pub(in super::super) async fn second_version(owner: &PgPool, first: &Test) -> Te
     tested_version(first, v, 2).await
 }
 
-async fn tested_version(first: &Test, v: Uuid, registration: u128) -> Test {
+pub(in super::super) async fn tested_version(first: &Test, v: Uuid, registration: u128) -> Test {
     let who = actor("publisher");
     let s = store(&first.pool, &who);
     let base = 100 * (registration + 1);

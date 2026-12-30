@@ -8,7 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{AGENT, Fixture, Operation, World, actor, key};
+use crate::{AGENT, Fixture, Operation, PrCase, World, actor, key};
 mod private;
 mod smoke;
 mod target;
@@ -30,16 +30,6 @@ struct Request {
     agent: String,
     input: String,
     preview: Option<contracts::rollout::PreviewPin>,
-}
-
-/// Only the harness can select a scenario. A preview may run several
-/// independent evaluations against one frozen version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrCase {
-    Success,
-    RequestMerge,
-    ReadTimeout,
-    LostReadReply,
 }
 
 impl Fixture {
