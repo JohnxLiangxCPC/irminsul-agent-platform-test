@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import http from "node:http";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
@@ -86,13 +87,23 @@ export async function verifyInteractions(browser, { portal, issuer, listen, depl
       assert.fail("keyboard focus did not reach " + target);
     };
     const activate = async target => { await tabTo(target); await press("Enter"); };
+    const cdp = await context.newCDPSession(page);
     const shot = async (name, fullPage = true) => {
       await page.evaluate(() => document.fonts.ready);
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name);
+      const { width, height, ratio, scrollWidth } = await page.evaluate(full => ({
+        width: innerWidth, height: full ? document.documentElement.scrollHeight : innerHeight,
+        ratio: devicePixelRatio, scrollWidth: document.documentElement.scrollWidth,
+      }), fullPage);
+      assert.ok(scrollWidth <= width, name);
+      // Use the same session for emulation and capture. Playwright full-page
+      // capture can restore its own viewport before taking a zoomed image.
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "png",
+        ...(fullPage ? { captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } } : {}) });
+      const png = Buffer.from(data, "base64");
+      assert.equal(png.readUInt32BE(16), width * ratio, name);
+      assert.equal(png.readUInt32BE(20), height * ratio, name);
       const dir = process.env.PORTAL_SCREENSHOTS;
-      const png = await page.screenshot({ fullPage, animations: "disabled",
-        ...(dir ? { path: resolve(dir, "v22-" + name + ".png") } : {}) });
-      assert.ok(png.length > 1000);
+      if (dir) await writeFile(resolve(dir, "v22-" + name + ".png"), png);
     };
     await login(page, "review");
     await page.locator(".feedback [class=empty]").getByText("正在載入").waitFor();
@@ -129,7 +140,6 @@ export async function verifyInteractions(browser, { portal, issuer, listen, depl
 
     // Use Chromium's composition buffer. Some keyboards clear isComposing
     // on their final Enter or deliver a key code of 229.
-    const cdp = await context.newCDPSession(page);
     const composition = [];
     await page.exposeFunction("recordComposition", type => composition.push(type));
     await input.evaluate(node => {
@@ -218,6 +228,8 @@ export async function verifyInteractions(browser, { portal, issuer, listen, depl
     // Match the CSS viewport and pixel ratio of 1280x900 at 200% zoom.
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 450, deviceScaleFactor: 2, mobile: false });
     assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]), [640, 450, 2]);
+    assert.ok(await page.locator(".task-columns").evaluate(node =>
+      node.lastElementChild.getBoundingClientRect().top >= node.firstElementChild.getBoundingClientRect().bottom));
     await shot("reflow-200");
     await cdp.send("Emulation.clearDeviceMetricsOverride");
     await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
