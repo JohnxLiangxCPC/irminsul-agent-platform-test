@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowRight, Box, FlaskConical, LockKeyhole, MessageSquareText, Play, Plus, RefreshCw } from "lucide-preact";
-import { Failure, openPreview, submitTask, validReference, version } from "../api/studio";
-import type { ReadVersionResponse } from "../api/generated";
+import { Failure, openPreview, startSession, submitTask, validReference, version } from "../api/studio";
+import type { ReadVersionResponse, SessionHandle } from "../api/generated";
 import { problem, RunPanel } from "../components/run";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -13,6 +13,20 @@ function Candidate({ id, task }: { id: string; task?: string }) {
   const [input, setInput] = useState("Summarize PR 123.");
   const [busy, setBusy] = useState(false);
   const operation = useRef(keys());
+  const [session, setSession] = useState<SessionHandle>();
+  const create = useRef(crypto.randomUUID());
+
+  async function toggle() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      setSession(session ? undefined : await startSession(id, create.current));
+      operation.current = keys();
+      create.current = crypto.randomUUID();
+    } catch { setError("目前無法驗證工作階段。可繼續使用單次任務。"); }
+    finally { setBusy(false); }
+  }
 
   async function load() {
     setError("");
@@ -34,7 +48,7 @@ function Candidate({ id, task }: { id: string; task?: string }) {
       const handle = await openPreview(id, operation.current.preview);
       if (handle.versionId !== id || handle.definitionDigest !== pin.digest) throw new Failure(502);
       if (original !== location.hash) return;
-      const receipt = await submitTask(handle.previewId, input, operation.current.submit);
+      const receipt = await submitTask(handle.previewId, input, operation.current.submit, session);
       if (receipt.previewId !== handle.previewId || receipt.versionId !== id ||
         receipt.definitionDigest !== pin.digest || !validReference(receipt.platformTaskId)) throw new Failure(502);
       operation.current = keys();
@@ -52,7 +66,12 @@ function Candidate({ id, task }: { id: string; task?: string }) {
       <section class="card pinned">
         <div class="row"><Box/><h2>{agent.metadata.name}</h2><span class="badge push">v{pin.version}</span></div>
         <p>{agent.spec.model.alias} · {agent.spec.tools?.map(t => t.name).join(", ") || "無工具"}</p>
-        <div class="hint"><LockKeyhole/>單次任務記憶</div>
+        <div class="hint"><LockKeyhole/>{session ? "工作階段 " + session.sessionId.slice(0, 8) : "單次任務記憶"}</div>
+        {agent.spec.memory?.mode === "session" && <div class="memory">
+          <p>啟用後，這個版本可在沙盒中取用最多 6 組核准的問答。閒置 24 小時或建立滿 7 天後失效。</p>
+          {!task && <button disabled={busy} onClick={toggle}>{session ? "改用單次任務" : "啟用工作階段記憶"}</button>}
+          <p>切換頁面會停止沿用記憶。可至 <a href="#runs">Runs</a> 重設或刪除。</p>
+        </div>}
         <small>固定版本 ID</small><code>{id}</code>
         <small>版本摘要</small><code>{pin.digest}</code>
       </section>

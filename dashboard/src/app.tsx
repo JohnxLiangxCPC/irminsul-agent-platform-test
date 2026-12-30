@@ -94,7 +94,7 @@ function App() {
       <div class="workspace">
         {status && <Notice status={status} retry={refresh}/>}
         {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
-        {!status && catalog && page === "runs" && <Runs id={id} key={id}/>}
+        {!status && catalog && page === "runs" && <Runs id={id} key={id} sessions={catalog.report.sessions}/>}
         {!status && catalog && page === "connections" && <Connections catalog={catalog} refresh={refresh}/>}
         {!status && builder && unavailable && <Notice status={unavailable} retry={refresh}/>}
         {catalog && !unavailable && <div hidden={!builder || !!status}>

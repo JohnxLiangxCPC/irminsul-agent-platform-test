@@ -34,6 +34,7 @@ impl Queue<'_> {
                ON (r.tenant_id,r.project_id,r.runtime_task_id)=(t.tenant_id,t.project_id,t.id)
              WHERE r.tenant_id=$1 AND r.project_id=$2 AND t.environment=$3 AND t.deployment=$4
                AND t.version_id=$5 AND t.subject_id=$6 AND t.platform_task_id=$7
+               AND irminsul.memory_current(r.tenant_id,r.project_id,r.id)
                AND t.id=$8 AND to_timestamp($9::bigint)>clock_timestamp() FOR UPDATE OF r",
         )
         .bind(&scope.tenant)
@@ -134,7 +135,8 @@ impl Queue<'_> {
         let active = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM irminsul.runs WHERE tenant_id=$1 AND project_id=$2 AND id=$3
               AND state='running' AND lease_owner=$4 AND lease_epoch=$5
-              AND lease_until>clock_timestamp() AND NOT cancel_requested FOR SHARE)"
+              AND lease_until>clock_timestamp() AND NOT cancel_requested
+              AND irminsul.memory_current(tenant_id,project_id,id) FOR SHARE)"
         ).bind(&scope.tenant).bind(&scope.project).bind(run).bind(owner).bind(epoch)
         .fetch_one(&mut *tx.tx).await?;
         tx.commit().await?;

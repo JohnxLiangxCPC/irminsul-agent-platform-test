@@ -157,6 +157,16 @@ impl Queue<'_> {
                   AND (r.state='queued' OR (r.state='running' AND r.lease_until <= clock_timestamp()))
                   AND NOT EXISTS (SELECT 1 FROM irminsul.steps s
                       WHERE (s.tenant_id,s.project_id,s.run_id)=(r.tenant_id,r.project_id,r.id))
+                  AND EXISTS (SELECT FROM irminsul.runtime_tasks task JOIN irminsul.versions v
+                      ON (v.tenant_id,v.project_id,v.id)=(task.tenant_id,task.project_id,task.version_id)
+                      WHERE (task.tenant_id,task.project_id,task.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
+                      AND (v.content #>> '{agent,spec,memory,mode}'='task'
+                        OR EXISTS (SELECT FROM irminsul.memory_bindings b
+                          WHERE (b.tenant_id,b.project_id,b.run_id)=(r.tenant_id,r.project_id,r.id))
+                        OR EXISTS (SELECT FROM irminsul.preview_tasks pt
+                          WHERE (pt.tenant_id,pt.project_id,pt.actor_id,pt.platform_task_id)=
+                                (task.tenant_id,task.project_id,task.subject_id,task.platform_task_id)
+                            AND pt.session_id IS NULL)))
                 ORDER BY r.queued_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
              )
              UPDATE irminsul.runs r SET state='running', state_version=r.state_version+1,

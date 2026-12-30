@@ -63,6 +63,15 @@ async fn chat(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) ->
         let tools = req["tools"].as_array().map(Vec::as_slice).unwrap_or_default();
         let expected = call(task, world.request_merge);
         let (reason, message) = match messages.as_slice() {
+            [prior @ .., user] if user["role"]=="user" && user["content"]=="What was the previous retry limit?" => {
+                let answer=match prior {
+                    [system, question, reply] if system["role"]=="system" && question["role"]=="user"
+                      && question["content"]=="Summarize PR 123." && reply["role"]=="assistant"
+                      && reply["content"]=="PR 123 changes src/retry.rs to reduce the retry limit from five to three." => "five",
+                    _=>"No previous context.",
+                };
+                ("stop",json!({"role":"assistant","content":answer}))
+            }
             [.., user] if user["role"] == "user" && tools.is_empty() => {
                 ("stop", json!({"role":"assistant","content":"No PR evidence available."}))
             }

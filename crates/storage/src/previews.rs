@@ -37,6 +37,7 @@ pub struct Handle {
 }
 
 pub struct Submission {
+    memory: Option<crate::memory::controls::Handle>,
     pub pin: PreviewPin,
     pub operation: Uuid,
     pub reconcile: bool,
@@ -187,6 +188,16 @@ impl PreviewStore<'_> {
     }
 
     pub async fn admit(&self, preview: Uuid, key: Uuid, input: &str) -> Result<Submission, Error> {
+        self.admit_with_memory(preview, key, input, None).await
+    }
+
+    pub async fn admit_with_memory(
+        &self,
+        preview: Uuid,
+        key: Uuid,
+        input: &str,
+        memory: Option<crate::memory::controls::Handle>,
+    ) -> Result<Submission, Error> {
         let mut tx = self.begin().await?;
         let result = async {
             if key.is_nil() {
@@ -194,9 +205,15 @@ impl PreviewStore<'_> {
             }
             let binding = tx.preview_binding(Some(preview), None).await?;
             let pin = binding.pin()?;
-            let fingerprint =
-                Sha256::digest(serde_json::to_vec(&(preview, &pin, input)).expect("typed input"))
-                    .into();
+            let fingerprint = match memory {
+                Some(handle) => Sha256::digest(
+                    serde_json::to_vec(&(preview, &pin, input, handle)).expect("typed input"),
+                ),
+                None => Sha256::digest(
+                    serde_json::to_vec(&(preview, &pin, input)).expect("typed input"),
+                ),
+            }
+            .into();
             let event = tx.new_event_id().await?;
             let (operation, reconcile) = match tx
                 .reserve("preview_task", &key.to_string(), &fingerprint, event)
@@ -206,6 +223,10 @@ impl PreviewStore<'_> {
                 Admission::Existing(id) => (id, true),
                 Admission::Conflict => return Err(Error::Conflict),
             };
+            if let Some(handle) = memory {
+                tx.verify_handle(handle, Some(binding.version_id), !reconcile)
+                    .await?;
+            }
             let kind = if reconcile {
                 "preview_lookup"
             } else {
@@ -214,6 +235,7 @@ impl PreviewStore<'_> {
             tx.preview_event(event, operation, Some(&binding), None, kind, "intent")
                 .await?;
             Ok(Submission {
+                memory,
                 preview,
                 pin,
                 operation,
@@ -235,8 +257,8 @@ impl PreviewStore<'_> {
                 let scope = &self.identity.scope;
                 let inserted = sqlx::query(
                     "INSERT INTO irminsul.preview_tasks
-                     (tenant_id,project_id,preview_id,actor_id,operation_id,platform_task_id)
-                     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+                     (tenant_id,project_id,preview_id,actor_id,operation_id,platform_task_id,session_id,generation)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
                 )
                 .bind(&scope.tenant)
                 .bind(&scope.project)
@@ -244,6 +266,8 @@ impl PreviewStore<'_> {
                 .bind(&self.identity.actor)
                 .bind(submission.operation)
                 .bind(id)
+                .bind(submission.memory.map(|h|h.session_id))
+                .bind(submission.memory.map(|h|h.generation))
                 .execute(&mut *tx.tx)
                 .await?;
                 if inserted.rows_affected() == 0 {
@@ -263,6 +287,8 @@ impl PreviewStore<'_> {
                     if !same {
                         return Err(Error::Conflict);
                     }
+                } else if let Some(handle)=submission.memory {
+                    tx.issue_mapping(handle,binding.version_id,id,binding.expires_at).await?;
                 }
             }
             let event = tx.new_event_id().await?;

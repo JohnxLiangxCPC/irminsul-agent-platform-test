@@ -60,9 +60,9 @@ export async function openPreview(id: string, operation: string) {
   return (await sdk.openPreview({ ...request, path: { id }, headers: key(operation) })).data;
 }
 
-export async function submitTask(id: string, input: string, operation: string) {
+export async function submitTask(id: string, input: string, operation: string, session?: sdk.SessionHandle) {
   return (await sdk.submitPreviewTask({
-    ...request, path: { id }, headers: key(operation), body: { input },
+    ...request, path: { id }, headers: key(operation), body: { input, session },
   })).data;
 }
 
@@ -83,4 +83,20 @@ export async function cancelRun(run: sdk.Run, operation: string) {
     ...request, path: { id: run.runId }, headers: key(operation),
   });
   if (data.runId !== run.runId || data.platformTaskId !== run.platformTaskId) throw new Failure(502);
+}
+
+export async function startSession(versionId: string, operation: string) {
+  return (await sdk.startSession({
+    ...request, headers: key(operation), body: { versionId, optIn: true },
+  })).data;
+}
+
+export async function listSessions() {
+  return (await sdk.listSessions(request)).data;
+}
+
+export async function invalidate(session: sdk.SessionHandle, forget: boolean, operation: string) {
+  const args = { ...request, path: { id: session.sessionId }, headers: key(operation),
+    body: { generation: session.generation } };
+  return (forget ? await sdk.forgetSession(args) : await sdk.resetSession(args)).data;
 }

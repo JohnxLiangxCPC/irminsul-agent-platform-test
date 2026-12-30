@@ -172,7 +172,7 @@ async fn publish_sample(pool: &PgPool, version: Uuid, digest: &str) -> Uuid {
     Uuid::parse_str(job["jobId"].as_str().unwrap()).unwrap()
 }
 
-async fn freeze_in_browser(mut app: Router) -> (Child, Uuid, String) {
+async fn browser_command(mut app: Router) -> Command {
     let dashboard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dashboard");
     for (path, file, mime) in [
         ("/", "index.html", "text/html"),
@@ -199,7 +199,11 @@ async fn freeze_in_browser(mut app: Router) -> (Child, Uuid, String) {
         .stdin(Stdio::piped())
         .kill_on_drop(true);
 
-    let mut browser = node.spawn().unwrap();
+    node
+}
+
+async fn freeze_in_browser(app: Router) -> (Child, Uuid, String) {
+    let mut browser = browser_command(app).await.spawn().unwrap();
     let mut lines = BufReader::new(browser.stdout.take().unwrap()).lines();
     let frozen = tokio::time::timeout(Duration::from_secs(45), lines.next_line())
         .await
@@ -334,4 +338,59 @@ async fn studio_browser(owner: PgPool) {
     println!(
         "V09 passed on the browser-created sample. One private rollout and no public candidate."
     );
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_session(owner: PgPool) {
+    let t = sessions::sandbox(&owner).await;
+    let alice = actor("alice");
+    let studio = editor(&t.pool, &t.f, alice.clone())
+        .merge(t.studio(alice.clone()))
+        .merge(api::sessions::router(t.pool.clone()).layer(Extension(alice)))
+        .layer(Extension(api::sessions::SandboxSessions));
+    let mut browser = browser_command(studio)
+        .await
+        .arg(t.version.to_string())
+        .spawn()
+        .unwrap();
+    let runtime = Runtime {
+        pool: t.pool.clone(),
+        security: |_| panic!("storage alarm"),
+    };
+    let secret = storage::memory::ContentKey::new(&[4; 32]);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = browser.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < until, "browser timed out");
+        let result = runtime
+            .run_session_fixture(
+                key(22),
+                Wire::Worker(t.f.clone()),
+                &sessions::policy(),
+                &secret,
+                sessions::approve_pair,
+            )
+            .await
+            .unwrap();
+        if let Some(outcome) = result {
+            outcome.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+    assert_eq!(t.f.attempts(Chat), 3);
+    assert_eq!(t.f.attempts(CallTool), 1);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM irminsul.memory_turns),
+        (SELECT count(*) FROM irminsul.checkpoints),
+        (SELECT count(*) FROM irminsul.deletion_markers WHERE erased_at IS NOT NULL)",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 2));
+    t.pool.close().await;
 }

@@ -151,6 +151,97 @@ paths:
                   definitionDigest: { type: string }
                   jobId: { type: string, format: uuid }
                   expiresAt: { type: integer, format: int64 }
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      responses:
+        '200':
+          description: Up to 100 recent sandbox sessions for the authenticated author
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SessionSummary' }
+    post:
+      operationId: startSession
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [versionId, optIn]
+              additionalProperties: false
+              properties:
+                versionId: { type: string, format: uuid }
+                optIn: { type: boolean, const: true }
+      responses:
+        '201':
+          description: Session opened for the current sandbox identity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionHandle' }
+        '403': { description: Session opt-in or delegation missing }
+  /api/v1/sessions/{id}/reset:
+    post:
+      operationId: resetSession
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [generation]
+              properties:
+                generation: { type: integer, minimum: 1 }
+      responses:
+        '202':
+          description: Invalidation committed and cleanup scheduled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeletionReceipt' }
+        '404': { description: Foreign, invalid or expired session }
+  /api/v1/sessions/{id}:
+    delete:
+      operationId: forgetSession
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [generation]
+              properties:
+                generation: { type: integer, minimum: 1 }
+      responses:
+        '202':
+          description: Invalidation committed and cleanup scheduled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeletionReceipt' }
+        '404': { description: Foreign, invalid or expired session }
+  /api/v1/sessions/{id}/deletions/{receipt}:
+    get:
+      operationId: readDeletion
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: receipt, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current erasure result for this receipt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeletionReceipt' }
   /api/v1/previews/{id}/tasks:
     post:
       operationId: submitPreviewTask
@@ -167,6 +258,7 @@ paths:
               required: [input]
               properties:
                 input: { type: string, minLength: 1, maxLength: 65536 }
+                session: { $ref: '#/components/schemas/SessionHandle' }
       responses:
         '202':
           description: Platform task accepted through the server-side Agent Gateway adapter
@@ -232,6 +324,31 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Revision' }
   schemas:
+    SessionHandle:
+      type: object
+      required: [sessionId, generation]
+      properties:
+        sessionId: { type: string, format: uuid }
+        generation: { type: integer, minimum: 1 }
+    SessionSummary:
+      allOf:
+        - $ref: '#/components/schemas/SessionHandle'
+        - type: object
+          required: [versionId, active, expiresAt, receipt, erased]
+          properties:
+            versionId: { type: string, format: uuid }
+            active: { type: boolean }
+            expiresAt: { type: integer }
+            receipt: { type: [string, 'null'], format: uuid }
+            erased: { type: boolean }
+    DeletionReceipt:
+      allOf:
+        - $ref: '#/components/schemas/SessionHandle'
+        - type: object
+          required: [receipt, erased]
+          properties:
+            receipt: { type: string, format: uuid }
+            erased: { type: boolean }
     Agent: { $ref: '../schemas/agent-v1.json' }
     Revision:
       type: object
@@ -266,8 +383,9 @@ components:
       enum: [compatible, blocked, unverified]
     Connection:
       type: object
-      required: [connectionId, connectionRef, actor, tenant, project, revision, testedAt, models, readTools, toolCalling, limits]
+      required: [connectionId, connectionRef, actor, tenant, project, revision, testedAt, models, readTools, toolCalling, limits, sessions]
       properties:
+        sessions: { type: boolean }
         connectionId: { type: string, format: uuid }
         connectionRef: { type: string }
         actor: { type: string }

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 mod fake;
 mod fencing;
+mod restore;
 
 const YAML: &str = include_str!("../../../../spec/fixtures/pr-summarizer.yaml");
 
@@ -135,6 +136,12 @@ impl Fixture {
             })
             .await
             .unwrap();
+        // Stand in for the independent binding issuer, never the runtime login.
+        let generation = sqlx::query_scalar(
+            "INSERT INTO irminsul.memory_bindings (tenant_id,project_id,session_id,generation,run_id,valid_until)
+             SELECT tenant_id,project_id,id,generation,$2,now()+interval '5 minutes'
+             FROM irminsul.memory_sessions WHERE id=$1 RETURNING generation"
+        ).bind(self.session).bind(mapping.run_id).fetch_one(&self.owner).await.unwrap();
         let lease = self
             .queue()
             .claim(Uuid::from_u128(n))
@@ -142,12 +149,6 @@ impl Fixture {
             .unwrap()
             .unwrap();
         assert_eq!(lease.run_id, mapping.run_id);
-        // Stand in for the independent binding issuer, never the runtime login.
-        let generation = sqlx::query_scalar(
-            "INSERT INTO irminsul.memory_bindings (tenant_id,project_id,session_id,generation,run_id,valid_until)
-             SELECT tenant_id,project_id,id,generation,$2,now()+interval '5 minutes'
-             FROM irminsul.memory_sessions WHERE id=$1 RETURNING generation"
-        ).bind(self.session).bind(lease.run_id).fetch_one(&self.owner).await.unwrap();
         (
             Scope {
                 project: self.service.scope.clone(),

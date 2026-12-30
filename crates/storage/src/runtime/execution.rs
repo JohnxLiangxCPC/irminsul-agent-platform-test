@@ -112,9 +112,32 @@ impl Journal for Execution<'_> {
 
     async fn finish(&mut self, result: &Outcome) -> Result<(), Error> {
         let mut tx = self.queue.begin().await?;
-        let (version, cancel) = tx.fence(self.lease).await?;
         let scope = &self.queue.service.scope;
         let run = self.lease.run_id;
+        if result.is_ok() {
+            // Serialize final checkpoint writes with invalidation. A late
+            // answer must never recreate a payload after erasure.
+            sqlx::query(
+                "SELECT s.id FROM irminsul.memory_sessions s JOIN irminsul.memory_bindings b
+                ON (s.tenant_id,s.project_id,s.id)=(b.tenant_id,b.project_id,b.session_id)
+                WHERE b.tenant_id=$1 AND b.project_id=$2 AND b.run_id=$3 FOR UPDATE OF s,b",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.project)
+            .bind(run)
+            .execute(&mut *tx.tx)
+            .await?;
+            let valid: bool = sqlx::query_scalar("SELECT irminsul.memory_current($1,$2,$3)")
+                .bind(&scope.tenant)
+                .bind(&scope.project)
+                .bind(run)
+                .fetch_one(&mut *tx.tx)
+                .await?;
+            if !valid {
+                return Err(Error::StaleRevision);
+            }
+        }
+        let (version, cancel) = tx.fence(self.lease).await?;
         let (state, event, reason) = match result {
             Ok(_) => ("completed", "run_completed", "answered"),
             Err(Stop::Unconfirmed) => ("unknown", "run_unknown", Stop::Unconfirmed.code()),

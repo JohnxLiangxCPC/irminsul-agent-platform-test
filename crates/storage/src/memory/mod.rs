@@ -1,7 +1,10 @@
 //! Private runtime adapter. An independent issuer provisions the sandbox
 //! session and confirms the task-to-session mapping. This store can use those
 //! bindings but cannot grant access to itself.
+mod cleanup;
 mod content;
+pub use cleanup::Ledger;
+pub mod controls;
 mod turns;
 pub use content::ContentKey;
 
@@ -133,7 +136,7 @@ impl Sessions<'_> {
         match op {
             Operation::Read(limit) => self.read(tx, s, grant, limit).await.map(Reply::Context),
             Operation::Append(pair) => self.write(tx, s, grant, pair).await.map(Reply::Written),
-            Operation::Reset | Operation::Forget => invalidate(tx, s.session, op.name())
+            Operation::Reset | Operation::Forget => invalidate(tx, s.session, op.name(), None)
                 .await
                 .map(Reply::Generation),
         }
@@ -191,7 +194,7 @@ impl Sessions<'_> {
         .await
         .map_err(outage)?;
         for &(id, reference) in &rows {
-            invalidate(&mut tx, id, "memory_expire").await?;
+            invalidate(&mut tx, id, "memory_expire", None).await?;
             audit(
                 &mut tx,
                 Evidence {
@@ -257,7 +260,12 @@ impl MemoryStore for Sessions<'_> {
     }
 }
 
-async fn invalidate(tx: &mut ScopedTx, id: Uuid, action: &str) -> Result<i64> {
+async fn invalidate(
+    tx: &mut ScopedTx,
+    id: Uuid,
+    action: &str,
+    receipt: Option<Uuid>,
+) -> Result<i64> {
     let project = &tx.identity.scope;
     sqlx::query_scalar(
         "WITH changed AS (
@@ -267,13 +275,13 @@ async fn invalidate(tx: &mut ScopedTx, id: Uuid, action: &str) -> Result<i64> {
             WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND revoked_at IS NULL
             RETURNING tenant_id,project_id,id,generation
         )
-        INSERT INTO irminsul.deletion_markers (tenant_id,project_id,session_id,generation,action)
-        SELECT tenant_id,project_id,id,generation-1,$4 FROM changed RETURNING generation+1",
+        INSERT INTO irminsul.deletion_markers (tenant_id,project_id,session_id,generation,action,receipt)
+        SELECT tenant_id,project_id,id,generation-1,$4,coalesce($5,gen_random_uuid()) FROM changed RETURNING generation+1",
     )
     .bind(&project.tenant)
     .bind(&project.project)
     .bind(id)
-    .bind(action)
+    .bind(action).bind(receipt)
     .fetch_one(&mut *tx.tx)
     .await
     .map_err(outage)
@@ -306,4 +314,45 @@ async fn audit(tx: &mut ScopedTx, e: Evidence<'_>) -> Result<()> {
         return Err(Failure::Unavailable);
     }
     tx.enqueue(id).await.map_err(outage)
+}
+
+impl Sessions<'_> {
+    /// Resolve only the independently confirmed mapping for this exact task.
+    /// A session-capable preview can also carry an explicit task-only receipt.
+    pub async fn resolve(
+        &self,
+        lease: &crate::runtime::Lease,
+        agent: Uuid,
+    ) -> Result<Option<Scope>> {
+        let mut tx = self.begin().await?;
+        let p = &self.service.scope;
+        let row:Option<(Option<Uuid>,Option<i64>)>=sqlx::query_as(
+            "SELECT b.session_id,b.generation FROM irminsul.runs r
+             JOIN irminsul.runtime_tasks t ON (t.tenant_id,t.project_id,t.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
+             LEFT JOIN irminsul.memory_bindings b ON (b.tenant_id,b.project_id,b.run_id)=(r.tenant_id,r.project_id,r.id)
+             WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.id=$3 AND r.lease_epoch=$4 AND r.lease_owner=$5
+               AND r.state='running' AND r.lease_until>clock_timestamp()
+               AND t.version_id=$6 AND t.subject_id=$7 AND t.environment='sandbox'
+               AND (b.run_id IS NOT NULL OR EXISTS (SELECT FROM irminsul.preview_tasks pt
+                  WHERE (pt.tenant_id,pt.project_id,pt.actor_id,pt.platform_task_id)=
+                    (t.tenant_id,t.project_id,t.subject_id,t.platform_task_id) AND pt.session_id IS NULL))"
+        ).bind(&p.tenant).bind(&p.project).bind(lease.run_id).bind(lease.lease_epoch).bind(lease.lease_owner)
+          .bind(lease.version_id).bind(&lease.subject).fetch_optional(&mut *tx.tx).await.map_err(outage)?;
+        tx.commit().await.map_err(outage)?;
+        match row {
+            Some((Some(session), Some(generation))) => Ok(Some(Scope {
+                project: p.clone(),
+                user: lease.subject.clone(),
+                environment: lease.environment.clone(),
+                agent,
+                version: lease.version_id,
+                session,
+                generation,
+                run: lease.run_id,
+                lease_epoch: lease.lease_epoch,
+            })),
+            Some((None, None)) => Ok(None),
+            _ => Err(Failure::Denied),
+        }
+    }
 }

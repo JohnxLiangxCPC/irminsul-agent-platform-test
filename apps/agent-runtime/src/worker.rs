@@ -28,6 +28,7 @@ struct Guard<'a, T> {
     run: Uuid,
     owner: Uuid,
     epoch: i64,
+    history: Option<&'a crate::history::History<'a>>,
     transport: T,
 }
 
@@ -36,8 +37,14 @@ impl<T: Transport + Sync> Transport for Guard<'_, T> {
         &self,
         grant: &Grant,
         gateway: Gateway,
-        request: Request<Vec<u8>>,
+        mut request: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
+        if let Some(history) = self.history
+            && gateway == Gateway::Llm
+            && request.uri().path() == "/v1/chat/completions"
+        {
+            history.enrich(request.body_mut()).await?;
+        }
         match self.queue.active(self.run, self.owner, self.epoch).await {
             Ok(true) if Instant::now() < grant.expires_at => {
                 self.transport.send(grant, gateway, request).await
@@ -154,7 +161,14 @@ fn prepare<'a, T: Transport>(
     project: &Policy,
 ) -> Result<(Turn<'a, T>, Limits), Stop> {
     let binding = snapshot
-        .rebind(&service().scope, &discovery.catalog, &Policy::default())
+        .rebind(
+            &service().scope,
+            &discovery.catalog,
+            &Policy {
+                allow_session: project.allow_session,
+                ..Policy::default()
+            },
+        )
         .map_err(|e| match e {
             definition::CompileError::SchemaChanged => Stop::BindingChanged,
             _ => Stop::AccessDenied,
@@ -167,7 +181,6 @@ fn prepare<'a, T: Transport>(
     if binding.model_alias != ALIAS
         || binding.connection_ref != "sandbox"
         || agent.metadata.name != a2a::AGENT
-        || spec.memory.mode != "task"
         || pin.name != "github__read_pr"
         || pin.namespace != "engineering"
         || pin.target_id != "fixture-pr-read"
@@ -212,7 +225,30 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         transport: impl Transport + Sync,
         project: &Policy,
     ) -> Result<Option<Outcome>, storage::Error> {
-        match self.run(worker, transport, project).await {
+        self.run_configured(worker, transport, project, None).await
+    }
+
+    /// Supply independent key custody and a local classifier for the sandbox.
+    pub async fn run_session_fixture(
+        &self,
+        worker: Uuid,
+        transport: impl Transport + Sync,
+        project: &Policy,
+        key: &storage::memory::ContentKey,
+        review: memory::Reviewer,
+    ) -> Result<Option<Outcome>, storage::Error> {
+        self.run_configured(worker, transport, project, Some((key, review)))
+            .await
+    }
+
+    async fn run_configured(
+        &self,
+        worker: Uuid,
+        transport: impl Transport + Sync,
+        project: &Policy,
+        memory: Option<(&storage::memory::ContentKey, memory::Reviewer)>,
+    ) -> Result<Option<Outcome>, storage::Error> {
+        match self.run(worker, transport, project, memory).await {
             Err(storage::Error::Cancelled) => Ok(Some(Err(Stop::Cancelled))),
             Err(e) => {
                 if !matches!(e, storage::Error::StaleRevision) {
@@ -229,11 +265,34 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         worker: Uuid,
         transport: impl Transport + Sync,
         project: &Policy,
+        memory: Option<(&storage::memory::ContentKey, memory::Reviewer)>,
     ) -> Result<Option<Outcome>, storage::Error> {
         let queue = Queue {
             pool: &self.pool,
             service: &service(),
         };
+        if let Some((key, review)) = memory {
+            use memory::MemoryStore;
+            let store = storage::memory::Sessions {
+                pool: &self.pool,
+                service: queue.service,
+                key,
+                review,
+                alarm: || eprintln!("memory storage unavailable"),
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| storage::Error::IncompleteWrite)?
+                .as_secs() as i64;
+            store
+                .expire_batch(now)
+                .await
+                .map_err(|_| storage::Error::IncompleteWrite)?;
+            store
+                .erase_batch()
+                .await
+                .map_err(|_| storage::Error::IncompleteWrite)?;
+        }
         queue.recover_one().await?;
         // Sample before claiming so time spent acquiring and loading counts too.
         let started = Instant::now();
@@ -249,7 +308,30 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
             version.content.get(),
             &version.reference.digest,
         )?;
+        let history = if snapshot.definition().agent.spec.memory.mode == "session" {
+            let Some((key, review)) = memory.filter(|_| project.allow_session) else {
+                Execution::new(&queue, &mut lease)
+                    .finish(&Err(Stop::AccessDenied))
+                    .await?;
+                return Ok(Some(Err(Stop::AccessDenied)));
+            };
+            let store = storage::memory::Sessions {
+                pool: &self.pool,
+                service: queue.service,
+                key,
+                review,
+                alarm: || eprintln!("memory storage unavailable"),
+            };
+            let scope = store
+                .resolve(&lease, version.reference.agent_id)
+                .await
+                .map_err(|_| storage::Error::IncompleteWrite)?;
+            scope.map(|scope| crate::history::History { store, scope })
+        } else {
+            None
+        };
         let transport = Guard {
+            history: history.as_ref(),
             queue: &queue,
             alarm: &self.security,
             run: lease.run_id,
@@ -272,6 +354,9 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
                 Err(reason)
             }
         };
+        if let (Some(history), Ok(answer)) = (&history, &result) {
+            history.record(&lease.input, answer).await?;
+        }
         Ok(Some(result))
     }
 }

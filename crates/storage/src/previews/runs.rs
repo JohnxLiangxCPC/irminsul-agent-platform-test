@@ -73,7 +73,7 @@ impl ScopedTx {
             "SELECT t.preview_id,t.platform_task_id AS task_id,t.operation_id,a.run_id,v.version,
                    v.content #>> '{agent,metadata,name}' AS agent,
                    v.content #>> '{agent,spec,model,alias}' AS model,
-                   v.content #>> '{agent,spec,memory,mode}' AS memory,
+                   CASE WHEN t.session_id IS NULL THEN 'task' ELSE 'session' END AS memory,
                    CASE WHEN json_array_length(v.content #> '{agent,spec,tools}')=1
                         THEN v.content #>> '{agent,spec,tools,0,name}' END AS read_tool
              FROM irminsul.preview_tasks t JOIN irminsul.preview_activity a

@@ -60,11 +60,14 @@ pub fn review_fixture(
     }
     let catalog = pr::fixture_catalog();
     let snapshot = Snapshot::restore(scope, version.content, version.digest)?;
-    let binding = snapshot.rebind(scope, &catalog, &Policy::default())?;
+    let policy = Policy {
+        allow_session: true,
+        ..Policy::default()
+    };
+    let binding = snapshot.rebind(scope, &catalog, &policy)?;
     let agent = &snapshot.definition().agent;
     if agent.metadata.name != pr::AGENT
         || agent.spec.skills != [pr::SKILL]
-        || agent.spec.memory.mode != "task"
         || binding.tools.len() != 1
     {
         return Err(CompileError::InvalidDocument);
@@ -109,6 +112,9 @@ pub fn review_fixture(
         "agentCard":pr::fixture_card(address,version.id),
         "registration":{"name":format!("{ALIAS}-{}",version.id),"digest":snapshot.digest()}
     });
+    if agent.spec.memory.mode == "session" {
+        manifest["memoryMode"] = json!("session");
+    }
     manifest.sort_all_objects();
     let digest = digest(&manifest);
     Ok(Review { manifest, digest })

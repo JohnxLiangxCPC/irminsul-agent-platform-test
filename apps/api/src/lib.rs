@@ -2,3 +2,4 @@
 pub mod agents;
 pub mod catalog;
 pub mod previews;
+pub mod sessions;

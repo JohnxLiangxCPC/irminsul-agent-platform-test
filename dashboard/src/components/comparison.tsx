@@ -16,7 +16,7 @@ function fields(agent: Agent, tools: Tool[]) {
     "工具呼叫": limits?.maxToolCalls,
     "執行秒數": limits?.maxWallSeconds,
     "工具結果大小": limits?.maxToolResultBytes,
-    "記憶範圍": "單次任務",
+    "記憶範圍": agent.spec.memory?.mode === "session" ? "允許工作階段記憶" : "單次任務",
     "技能": skills?.join("、") || "無",
   };
 }

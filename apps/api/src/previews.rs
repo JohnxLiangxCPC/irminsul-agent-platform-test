@@ -63,6 +63,7 @@ async fn open(
 #[serde(deny_unknown_fields)]
 struct Prompt {
     input: String,
+    session: Option<storage::memory::controls::Handle>,
 }
 
 #[derive(Serialize)]
@@ -93,6 +94,7 @@ async fn submit<T: Transport + Send + Sync + 'static>(
     Caller(identity): Caller,
     State(pool): State<PgPool>,
     Path(preview): Path<Uuid>,
+    enabled: Option<Extension<crate::sessions::SandboxSessions>>,
     client: Option<Extension<Arc<UserClient<T>>>>,
     headers: HeaderMap,
     body: Result<Json<Prompt>, axum::extract::rejection::JsonRejection>,
@@ -100,6 +102,9 @@ async fn submit<T: Transport + Send + Sync + 'static>(
     let Extension(client) = client.ok_or(StatusCode::UNAUTHORIZED)?;
     let Json(body) = body.map_err(|error| error.status())?;
     authorize(&client, &identity)?;
+    if body.session.is_some() && enabled.is_none() {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if body.input.trim().is_empty() || body.input.len() > 65536 || body.input.contains('\0') {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -108,7 +113,7 @@ async fn submit<T: Transport + Send + Sync + 'static>(
         identity: &identity,
     };
     let task = store
-        .admit(preview, request_key(&headers)?, &body.input)
+        .admit_with_memory(preview, request_key(&headers)?, &body.input, body.session)
         .await
         .map_err(status)?;
     let result = client

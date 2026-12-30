@@ -41,6 +41,7 @@ pub fn router<T: Transport + Send + Sync + 'static>(pool: PgPool) -> Router {
 }
 
 struct Bound<T> {
+    sessions: bool,
     client: Arc<CatalogClient<T>>,
     id: Uuid,
 }
@@ -71,7 +72,14 @@ impl<T: Transport + Send + Sync + 'static> FromRequestParts<PgPool> for Bound<T>
             .map_err(status)?
             .ok_or(StatusCode::FORBIDDEN)?;
         tx.commit().await.map_err(status)?;
-        Ok(Self { client, id })
+        Ok(Self {
+            client,
+            id,
+            sessions: parts
+                .extensions
+                .get::<crate::sessions::SandboxSessions>()
+                .is_some(),
+        })
     }
 }
 
@@ -105,7 +113,10 @@ async fn refresh<T: Transport>(
 ) -> Result<Response, StatusCode> {
     request.extensions_mut().insert(Arc::new(FreezeContext {
         catalog: bound.discover().await?,
-        policy: Policy::default(),
+        policy: Policy {
+            allow_session: bound.sessions,
+            ..Policy::default()
+        },
     }));
     Ok(next.run(request).await)
 }
@@ -119,6 +130,7 @@ struct Selection {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
+    sessions: bool,
     connection_id: Uuid,
     connection_ref: String,
     actor: String,
@@ -142,6 +154,7 @@ async fn test<T: Transport>(
     }
     let catalog = bound.discover().await?;
     Ok(Json(Report {
+        sessions: bound.sessions,
         connection_id: bound.id,
         connection_ref: access.connection_ref.clone(),
         actor: access.actor.clone(),

@@ -105,8 +105,7 @@ async function verifyEditing() {
   assert.ok(!requests.slice(start).some(r => r.path.endsWith("/tasks")));
 }
 
-try {
-  console.error("Studio browser", browser.version());
+async function verifyStudio() {
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
   await page.goto(origin);
   await shown("新草稿");
@@ -239,6 +238,53 @@ try {
   await shown("沒有可用資源");
   assert.deepEqual(failures, []);
   console.error("Connections, Builder, Playground, Runs, cancellation, tool refusal and routing passed");
+}
+
+async function verifySessions(version) {
+  await page.goto(origin);
+  const enable = page.getByRole("checkbox", { name: "允許工作階段記憶" });
+  await enable.waitFor();
+  assert.equal(await enable.isChecked(), false);
+  await enable.check();
+  await page.getByText(/每次開啟 Playground/).waitFor();
+  await page.goto(origin + "/#playground/" + version);
+  await shown("單次任務記憶");
+  await button("啟用工作階段記憶").click();
+  await button("改用單次任務").waitFor();
+  await button("執行任務").click();
+  await page.getByText(/src\/retry.rs.*five to three/).waitFor();
+  await page.getByRole("link", { name: "新增任務" }).click();
+  await page.getByLabel("任務內容").fill("What was the previous retry limit?");
+  await button("執行任務").click();
+  await shown("five");
+  const submitted = requests.filter(r => r.path.endsWith("/tasks")).map(r => JSON.parse(r.body));
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[0].session.generation, 1);
+  assert.deepEqual(submitted[0].session, submitted[1].session);
+  assert.deepEqual(Object.keys(submitted[1]).sort(), ["input", "session"]);
+  await page.getByRole("link", { name: "查看 Runs" }).click();
+  await shown("記憶與隱私");
+  page.on("dialog", dialog => dialog.accept());
+  await button("重設記憶").click();
+  await page.getByText(/第 2 代/).waitFor();
+  await button("刪除工作階段").click();
+  await page.getByText(/· 已停用/).waitFor();
+  await page.reload();
+  await page.getByText(/· 已停用/).waitFor();
+  assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
+  for (let attempt = 0; attempt < 12 && !await page.getByText(/· 已清除/).count(); attempt++) {
+    await button("更新清理進度").click();
+    await page.waitForTimeout(150);
+  }
+  await page.getByText(/· 已清除/).waitFor();
+  assert.deepEqual(failures, []);
+  console.error("Session opt-in, follow-up, reset, deletion and cleanup passed");
+}
+
+try {
+  console.error("Studio browser", browser.version());
+  if (process.argv[3]) await verifySessions(process.argv[3]);
+  else await verifyStudio();
 } finally {
   await browser.close();
 }

@@ -1,4 +1,5 @@
 //! Composition root for the private, single-deployment fixture.
+mod history;
 mod worker;
 use a2a::{Failure, Ingress};
 use contracts::catalog::ProjectScope;

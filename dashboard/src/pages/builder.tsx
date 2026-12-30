@@ -182,7 +182,12 @@ export function Builder({ catalog }: { catalog: Catalog }) {
               onInput={e => update({ limits: { ...limits, [k]: e.currentTarget.valueAsNumber } })}/>
             <small>上限 {report.limits[k]}</small>
           </label>)}
-          <div class="memory"><LockKeyhole/><strong>單次任務記憶</strong><p>不保留跨任務的對話內容。</p></div>
+          <div class="memory">
+            {report.sessions ? <label class="tool"><input type="checkbox" checked={spec.memory.mode === "session"}
+              onChange={e => update({ memory: { mode: e.currentTarget.checked ? "session" : "task" } })}/>
+              允許工作階段記憶</label> : <strong><LockKeyhole/>單次任務記憶</strong>}
+            <p>{spec.memory.mode === "session" ? "每次開啟 Playground 時，仍需主動啟用記憶。" : "不保留跨任務的對話內容。"}</p>
+          </div>
         </section>
         <section class="card version">
           <div class="row"><Box/><h2>最新版本</h2></div>

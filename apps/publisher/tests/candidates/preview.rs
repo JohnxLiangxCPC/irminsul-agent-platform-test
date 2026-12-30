@@ -2,6 +2,8 @@
 //! neither the publisher grant nor the signing key used by the Agent Gateway.
 #[path = "runs.rs"]
 mod runs;
+#[path = "sessions.rs"]
+mod sessions;
 #[path = "studio.rs"]
 mod studio;
 
