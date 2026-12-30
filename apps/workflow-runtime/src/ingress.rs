@@ -1,0 +1,130 @@
+use super::*;
+use a2a::{Failure, Ingress, Lookup, Submission};
+use contracts::TaskStatus;
+use storage::workflows::{Admission, Transition};
+
+pub(super) struct Private<G>(pub Arc<Runtime<G>>);
+
+fn failure(e: Error) -> Failure {
+    match e {
+        Error::NotFound => Failure::NotFound,
+        Error::Conflict => Failure::Conflict,
+        Error::Forbidden | Error::CorruptVersion => Failure::Forbidden,
+        _ => Failure::StorageUnavailable,
+    }
+}
+
+async fn deny(mut db: Store, id: Uuid, f: Failure) -> Failure {
+    let reason = match f {
+        Failure::InvalidRequest => "invalid_input",
+        Failure::Conflict => "conflict",
+        Failure::NotFound => "missing_task",
+        _ => "authorization",
+    };
+    if db.unbound(id, reason).await.is_err() || db.commit().await.is_err() {
+        return Failure::StorageUnavailable;
+    }
+    f
+}
+
+impl<G: Gateways> Ingress for Private<G> {
+    async fn accept(&self, m: Submission) -> Result<Uuid, Failure> {
+        let mut db = self.0.begin().await.map_err(failure)?;
+        let (s, b) = match self.0.restore(&mut db, m.version_id, &m.subject).await {
+            Ok(pair) => pair,
+            Err(e) => return Err(deny(db, m.version_id, failure(e)).await),
+        };
+        let entry = &s.graph().entry;
+        let Ok(input) = s.result(entry, m.input.as_bytes()) else {
+            return Err(deny(db, m.version_id, Failure::InvalidRequest).await);
+        };
+        let input = json!(input);
+        if unsupported_text(&input) {
+            return Err(deny(db, m.version_id, Failure::InvalidRequest).await);
+        }
+        let id = match db
+            .admit(Admission {
+                version: m.version_id,
+                subject: &m.subject,
+                task: &m.platform_task_id,
+                message: &m.operation_id,
+                input,
+                entry,
+                seconds: b.deployment.limits.max_seconds,
+                expires_at: m.expires_at,
+            })
+            .await
+        {
+            Ok(id) => id,
+            Err(Error::Conflict) => return Err(deny(db, m.version_id, Failure::Conflict).await),
+            Err(e) => return Err(failure(e)),
+        };
+        db.commit().await.map_err(failure)?;
+        Ok(id)
+    }
+
+    async fn task(&self, m: Lookup) -> Result<TaskStatus, Failure> {
+        let mut db = self.0.begin().await.map_err(failure)?;
+        let Some(r) = db
+            .lock(Some(m.runtime_task_id))
+            .await
+            .map_err(failure)?
+            .filter(|r| {
+                r.subject == m.subject
+                    && r.task_id == m.platform_task_id
+                    && r.version_id == m.version_id
+            })
+        else {
+            return Err(deny(db, m.version_id, Failure::NotFound).await);
+        };
+        if let Err(e) = self.0.restore(&mut db, m.version_id, &m.subject).await {
+            return Err(deny(db, m.version_id, failure(e)).await);
+        }
+        if r.active() {
+            let t = worker::expired(&r).or_else(|| {
+                m.cancel
+                    .then(|| Transition::stop(&r, "cancelled", "cancel"))
+            });
+            if let Some(t) = t {
+                let state = t.state;
+                self.0.stop(db, &r, t).await.map_err(failure)?;
+                return Ok(match state {
+                    "cancelled" => TaskStatus::Cancelled,
+                    "review_required" => TaskStatus::ReviewRequired,
+                    _ => TaskStatus::Failed,
+                });
+            }
+        }
+        let status = match r.state.as_str() {
+            "ready" if r.revision == 0 => TaskStatus::Submitted,
+            "ready" | "running" | "retry_wait" => TaskStatus::Working,
+            "succeeded" => {
+                let rows = db.outputs(&r, &[r.visit_id]).await.map_err(failure)?;
+                TaskStatus::Completed(rows[0].2.to_string())
+            }
+            "cancelled" => TaskStatus::Cancelled,
+            "review_required" => TaskStatus::ReviewRequired,
+            _ => TaskStatus::Failed,
+        };
+        db.control(
+            &r,
+            if m.cancel {
+                "cancel_terminal"
+            } else {
+                "lookup"
+            },
+        )
+        .await
+        .map_err(failure)?;
+        db.commit().await.map_err(failure)?;
+        Ok(status)
+    }
+
+    fn report(&self, reason: Failure) {
+        if matches!(reason, Failure::StorageUnavailable) {
+            self.0.gateway.alarm()
+        } else {
+            eprintln!("private workflow request rejected {reason:?}")
+        }
+    }
+}

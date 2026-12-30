@@ -70,7 +70,21 @@ struct Endpoint<I> {
     key: hmac::Key,
     version: Uuid,
     ingress: I,
-    card: Value,
+    card: Option<Value>,
+}
+
+/// One pre-registered private workflow version. No public discovery route.
+pub fn workflow_fixture<I: Ingress>(version: Uuid, key: [u8; 32], ingress: I) -> Router {
+    Router::new()
+        .route("/a2a/workflow", post(send::<I>))
+        .layer(DefaultBodyLimit::max(96 * 1024))
+        .with_state(Arc::new(Endpoint {
+            release: None,
+            key: hmac::Key::new(hmac::HMAC_SHA256, &key),
+            version,
+            ingress,
+            card: None,
+        }))
 }
 
 pub fn fixture<I: Ingress>(addr: SocketAddr, version: Uuid, key: [u8; 32], ingress: I) -> Router {
@@ -121,7 +135,7 @@ fn endpoint<I: Ingress>(
         key: hmac::Key::new(hmac::HMAC_SHA256, &key),
         version,
         ingress,
-        card,
+        card: Some(card),
     });
     Router::new()
         .route("/.well-known/agent-card.json", get(card_handler::<I>))
@@ -212,7 +226,16 @@ impl<I: Ingress> Endpoint<I> {
             .filter(|s| s.len() == 64)
             .and_then(|s| hex::decode(s).ok())
             .ok_or(Unauthenticated)?;
-        hmac::verify(&self.key, &[PREFIX, body].concat(), &signature)
+        let (prefix, audience, deployment) = if self.card.is_none() {
+            (
+                &b"POST /a2a/workflow\nA2A-Version: 1.0\n"[..],
+                "workflow-runtime",
+                "workflow-private",
+            )
+        } else {
+            (PREFIX, "agent-runtime", DEPLOYMENT)
+        };
+        hmac::verify(&self.key, &[prefix, body].concat(), &signature)
             .map_err(|_| Unauthenticated)?;
         if one(h, "a2a-version") != Some("1.0")
             || one(h, "content-type") != Some("application/json")
@@ -231,14 +254,14 @@ impl<I: Ingress> Endpoint<I> {
             .map_err(|_| Forbidden)?
             .as_secs() as i64;
         let bound = match &self.release {
-            None => grant.environment == "sandbox" && grant.deployment == DEPLOYMENT,
+            None => grant.environment == "sandbox" && grant.deployment == deployment,
             Some(pin) => {
                 grant.environment == contracts::pr::TARGET_ENV
                     && grant.deployment == pin.job_id.to_string()
             }
         };
         if grant.caller != "agent-gateway"
-            || grant.audience != "agent-runtime"
+            || grant.audience != audience
             || grant.tenant != "demo"
             || grant.project != "review"
             || !bound
@@ -304,7 +327,7 @@ fn project(id: Uuid, status: TaskStatus) -> Value {
         TaskStatus::Submitted => "TASK_STATE_SUBMITTED",
         TaskStatus::Working | TaskStatus::CancelRequested => "TASK_STATE_WORKING",
         TaskStatus::Completed(_) => "TASK_STATE_COMPLETED",
-        TaskStatus::Failed => "TASK_STATE_FAILED",
+        TaskStatus::Failed | TaskStatus::ReviewRequired => "TASK_STATE_FAILED",
         TaskStatus::Cancelled => "TASK_STATE_CANCELED",
         TaskStatus::Unknown => "TASK_STATE_UNSPECIFIED",
     };
@@ -315,6 +338,7 @@ fn project(id: Uuid, status: TaskStatus) -> Value {
         }
         TaskStatus::CancelRequested => task["metadata"] = json!({"cancelRequested":true}),
         TaskStatus::Unknown => task["metadata"] = json!({"outcome":"unknown"}),
+        TaskStatus::ReviewRequired => task["metadata"] = json!({"outcome":"review_required"}),
         _ => (),
     }
     task

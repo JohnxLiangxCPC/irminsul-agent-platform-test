@@ -12,6 +12,7 @@ pub mod previews;
 pub mod releases;
 pub mod runtime;
 pub mod skill_drafts;
+pub mod workflows;
 
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};

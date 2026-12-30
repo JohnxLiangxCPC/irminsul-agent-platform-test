@@ -1,0 +1,219 @@
+use super::{
+    gateway::{Call, Reply, Request},
+    plan::{Cursor, Plan},
+    *,
+};
+use std::time::Duration;
+use storage::workflows::{Intent, Run, Transition, Usage};
+use workflow::{Node, Visit};
+
+fn hold(r: &Run, reason: &'static str) -> Transition {
+    Transition::stop(r, "review_required", reason)
+}
+fn failed(r: &Run, reason: &'static str) -> Transition {
+    Transition::stop(r, "failed", reason)
+}
+
+pub(super) fn expired(r: &Run) -> Option<Transition> {
+    if r.remaining_ms <= 0 {
+        Some(Transition::stop(r, "timed_out", "deadline"))
+    } else if r.fence.is_some() && r.lease_ms <= 0 {
+        Some(hold(r, "unresolved"))
+    } else {
+        None
+    }
+}
+
+impl<G: Gateways> Runtime<G> {
+    pub(super) async fn stop(&self, db: Store, r: &Run, t: Transition) -> Result<(), Error> {
+        db.advance(r, t).await?;
+        if r.fence.is_some() {
+            self.gateway.cancel(r.operation_id)
+        }
+        Ok(())
+    }
+
+    /// Returns false when there is no due work in this project.
+    pub async fn tick(&self) -> Result<bool, Error> {
+        let result = self.step().await;
+        if result.is_err() {
+            self.gateway.alarm()
+        }
+        result
+    }
+
+    async fn step(&self) -> Result<bool, Error> {
+        let mut db = self.begin().await?;
+        let Some(r) = db.lock(None).await? else {
+            db.commit().await?;
+            return Ok(false);
+        };
+        if let Some(t) = expired(&r) {
+            self.stop(db, &r, t).await?;
+            return Ok(true);
+        }
+        let mut p = match self.plan(&mut db, &r).await {
+            Ok(p) => p,
+            Err(e) => {
+                let t = match e {
+                    Error::Forbidden | Error::CorruptVersion => failed(&r, "authorization"),
+                    Error::NotFound => failed(&r, "binding_unavailable"),
+                    other => return Err(other),
+                };
+                db.advance(&r, t).await?;
+                return Ok(true);
+            }
+        };
+        if let Some(reason) = p.blocked_reason {
+            db.advance(&r, hold(&r, reason)).await?;
+            return Ok(true);
+        }
+        let gateway = match p.call {
+            Some(Call::Read { .. }) => Some("mcp"),
+            Some(_) => Some("llm"),
+            None => None,
+        };
+        let attempt = db
+            .reserve(
+                &r,
+                Intent {
+                    worker: self.worker,
+                    gateway,
+                    reserve: p.reserve,
+                },
+            )
+            .await?;
+        let Some(call) = p.call.clone() else {
+            // No external I/O. Local intent and decision commit together.
+            let locked = db.lock(Some(r.run_id)).await?.ok_or(Error::NotFound)?;
+            p.next.usage = Some(Usage::default());
+            db.advance(&locked, p.next).await?;
+            return Ok(true);
+        };
+        db.commit().await?;
+        let Some((db, current, _)) = self.fenced(&r, attempt).await? else {
+            return Ok(true);
+        };
+        db.commit().await?;
+        let request = Request {
+            subject: r.subject.clone(),
+            task: r.task_id.clone(),
+            run: r.run_id,
+            version: r.version_id,
+            visit: r.visit_id,
+            operation: r.operation_id,
+            attempt,
+            node: r.node.clone(),
+            iteration: r.iteration,
+            input: p.input.take(),
+            context: p.context.take(),
+            call,
+            token_limit: p.reserve.tokens,
+            cost_limit: p.reserve.cost,
+        };
+        let window = current.remaining_ms.min(current.lease_ms).min(25_000);
+        let reply = tokio::time::timeout(
+            Duration::from_millis(window as u64),
+            self.gateway.dispatch(request),
+        )
+        .await
+        .unwrap_or(Reply::Unknown);
+        let Some((db, current, s)) = self.fenced(&r, attempt).await? else {
+            return Ok(true);
+        };
+        let t = Self::resolve(&s, &current, p, reply);
+        if matches!(t.reason, "unresolved" | "usage_invalid") {
+            self.stop(db, &current, t).await?;
+        } else {
+            db.advance(&current, t).await?
+        }
+        Ok(true)
+    }
+
+    async fn plan(&self, db: &mut Store, r: &Run) -> Result<Plan, Error> {
+        let (s, b) = self.restore(db, r.version_id, &r.subject).await?;
+        let cursor: Cursor =
+            serde_json::from_value(r.cursor.clone()).map_err(|_| Error::NotFound)?;
+        let input = if matches!(s.graph().nodes.get(&r.node), Some(Node::Input { .. })) {
+            Some(db.input(r).await?)
+        } else {
+            None
+        };
+        let mut path = Vec::new();
+        for (id, node, value) in db.outputs(r, &cursor.path).await? {
+            let output = serde_json::from_value(value).map_err(|_| Error::NotFound)?;
+            path.push(Visit { id, node, output });
+        }
+        let mut plan = Plan::build(&s, &b, r, cursor, &path, input).map_err(|_| Error::NotFound)?;
+        plan.blocked_reason = plan.blocked(r, &b);
+        Ok(plan)
+    }
+
+    async fn fenced(
+        &self,
+        r: &Run,
+        attempt: Uuid,
+    ) -> Result<Option<(Store, Run, Snapshot)>, Error> {
+        let mut db = self.begin().await?;
+        let current = db.lock(Some(r.run_id)).await?.ok_or(Error::NotFound)?;
+        if current.revision != r.revision
+            || current.fence != Some(attempt)
+            || current.visit_id != r.visit_id
+        {
+            db.commit().await?;
+            return Ok(None);
+        }
+        if let Some(t) = expired(&current) {
+            self.stop(db, &current, t).await?;
+            return Ok(None);
+        }
+        match self.restore(&mut db, r.version_id, &r.subject).await {
+            Ok((s, _)) => Ok(Some((db, current, s))),
+            Err(Error::Forbidden | Error::CorruptVersion) => {
+                self.stop(db, &current, failed(&current, "authorization"))
+                    .await?;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn resolve(s: &Snapshot, r: &Run, mut p: Plan, reply: Reply) -> Transition {
+        let mut t = match reply {
+            Reply::Unknown => return hold(r, "unresolved"),
+            Reply::Denied => failed(r, "gateway_denied"),
+            Reply::Unavailable => failed(r, "gateway_unavailable"),
+            Reply::NotStarted if r.ordinal < p.retry.max_attempts as i32 => {
+                let mut retry = Transition::stop(r, "retry_wait", "not_started");
+                retry.backoff_ms = p.retry.backoff_ms;
+                retry
+            }
+            Reply::NotStarted => failed(r, "retry_limit"),
+            Reply::Result {
+                bytes,
+                receipt,
+                tokens,
+                cost,
+            } => {
+                if receipt.is_nil()
+                    || !(0..=p.reserve.tokens).contains(&tokens)
+                    || !(0..=p.reserve.cost).contains(&cost)
+                {
+                    return hold(r, "usage_invalid");
+                }
+                let mut next = if p.result(s, r, &bytes).is_err()
+                    || p.next.output.as_ref().is_some_and(super::unsupported_text)
+                {
+                    hold(r, "invalid_result")
+                } else {
+                    p.next
+                };
+                next.receipt = Some(receipt);
+                next.usage = Some(Usage { tokens, cost });
+                return next;
+            }
+        };
+        t.usage = Some(Usage::default());
+        t
+    }
+}

@@ -1,0 +1,252 @@
+//! A single locked run is the unit of serialization. Never hold the
+//! transaction across gateway I/O. Only the workflow login can see these rows.
+mod journal;
+use super::{Error, Identity, ScopedTx};
+pub use journal::*;
+use serde_json::{Value, json};
+use sqlx::{PgPool, types::Uuid};
+
+pub struct Store(ScopedTx);
+
+#[derive(sqlx::FromRow)]
+pub struct Version {
+    pub graph: Vec<u8>,
+    pub digest: String,
+    pub binding: Value,
+    pub connection_id: Uuid,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Run {
+    pub run_id: Uuid,
+    pub version_id: Uuid,
+    pub subject: String,
+    pub task_id: String,
+    pub revision: i32,
+    pub state: String,
+    pub visit_id: Uuid,
+    pub fence: Option<Uuid>,
+    pub remaining_ms: i64,
+    pub lease_ms: i64,
+    pub attempts: i32,
+    pub tokens: i32,
+    pub cost: i64,
+    pub node: String,
+    pub operation_id: Uuid,
+    pub ordinal: i32,
+    pub iteration: i32,
+    pub cursor: Value,
+    pub reserved_tokens: Option<i32>,
+    pub reserved_cost: Option<i64>,
+}
+impl Run {
+    pub fn active(&self) -> bool {
+        matches!(self.state.as_str(), "ready" | "retry_wait" | "running")
+    }
+}
+pub struct Admission<'a> {
+    pub version: Uuid,
+    pub subject: &'a str,
+    pub task: &'a str,
+    pub message: &'a str,
+    pub input: Value,
+    pub seconds: u32,
+    pub expires_at: i64,
+    pub entry: &'a str,
+}
+
+fn one(count: u64) -> Result<(), Error> {
+    if count != 1 {
+        return Err(Error::IncompleteWrite);
+    }
+    Ok(())
+}
+
+impl Store {
+    pub async fn begin(pool: &PgPool, id: &Identity) -> Result<Self, Error> {
+        let mut tx = ScopedTx::begin(pool, id).await?;
+        let ok: bool = sqlx::query_scalar(
+            "SELECT current_user='irminsul_workflow' AND irminsul.has_role('workflow')",
+        )
+        .fetch_one(&mut *tx.tx)
+        .await?;
+        if !ok {
+            return Err(Error::Forbidden);
+        }
+        Ok(Self(tx))
+    }
+
+    pub async fn commit(self) -> Result<(), Error> {
+        self.0.commit().await
+    }
+
+    pub async fn uuid(&mut self) -> Result<Uuid, Error> {
+        Ok(sqlx::query_scalar("SELECT gen_random_uuid()")
+            .fetch_one(&mut *self.0.tx)
+            .await?)
+    }
+
+    /// Resolve the acting author's current grant under the author's own
+    /// RLS policies. Restore the service principal before any journal write.
+    pub async fn grant(&mut self, subject: &str, slug: &str) -> Result<Option<Uuid>, Error> {
+        sqlx::query("SELECT set_config('irminsul.actor',$1,true)")
+            .bind(subject)
+            .execute(&mut *self.0.tx)
+            .await?;
+        let grant=sqlx::query_scalar("SELECT c.id FROM irminsul.connections c
+            JOIN irminsul.connection_grants g ON (g.tenant_id,g.project_id,g.connection_id)=(c.tenant_id,c.project_id,c.id)
+            WHERE c.slug=$1 AND g.actor_id=irminsul.actor() AND irminsul.has_role('author')")
+            .bind(slug).fetch_optional(&mut *self.0.tx).await?;
+        sqlx::query("SELECT set_config('irminsul.actor',$1,true)")
+            .bind(&self.0.identity.actor)
+            .execute(&mut *self.0.tx)
+            .await?;
+        Ok(grant)
+    }
+
+    pub async fn version(&mut self, id: Uuid) -> Result<Version, Error> {
+        sqlx::query_as("SELECT graph,digest,binding,connection_id FROM irminsul.workflow_versions WHERE version_id=$1")
+            .bind(id).fetch_optional(&mut *self.0.tx).await?.ok_or(Error::NotFound)
+    }
+
+    pub async fn register(&mut self, id: Uuid, version: Version) -> Result<(), Error> {
+        let changed = sqlx::query(
+            "INSERT INTO irminsul.workflow_versions(version_id,graph,digest,binding,connection_id)
+            VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(&version.graph)
+        .bind(&version.digest)
+        .bind(&version.binding)
+        .bind(version.connection_id)
+        .execute(&mut *self.0.tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            let prior = self.version(id).await?;
+            if prior.digest != version.digest
+                || prior.graph != version.graph
+                || prior.binding != version.binding
+                || prior.connection_id != version.connection_id
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        self.event(
+            None,
+            None,
+            "workflow_registered",
+            "private",
+            "verified",
+            json!({"version":id}),
+        )
+        .await
+    }
+
+    pub async fn unbound(&mut self, version: Uuid, reason: &'static str) -> Result<(), Error> {
+        self.event(
+            None,
+            None,
+            "workflow_denied",
+            reason,
+            "denied",
+            json!({"version":version}),
+        )
+        .await
+    }
+
+    pub async fn admit(&mut self, a: Admission<'_>) -> Result<Uuid, Error> {
+        // Serialize replays, including a simultaneous first delivery.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(a.task)
+            .execute(&mut *self.0.tx)
+            .await?;
+        let prior: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT run_id,
+            version_id=$1 AND subject=$2 AND task_id=$3 AND message_id=$4 AND input=$5
+            FROM irminsul.workflow_runs WHERE task_id=$3 OR (subject=$2 AND message_id=$4)",
+        )
+        .bind(a.version)
+        .bind(a.subject)
+        .bind(a.task)
+        .bind(a.message)
+        .bind(&a.input)
+        .fetch_optional(&mut *self.0.tx)
+        .await?;
+        if let Some((id, same)) = prior {
+            return if same { Ok(id) } else { Err(Error::Conflict) };
+        }
+        let (run,visit):(Uuid,Uuid)=sqlx::query_as("INSERT INTO irminsul.workflow_runs
+            (version_id,subject,task_id,message_id,input,deadline)
+            VALUES($1,$2,$3,$4,$5,least(clock_timestamp()+$6::bigint*interval '1 second',to_timestamp($7::bigint)))
+            ON CONFLICT DO NOTHING RETURNING run_id,visit_id")
+            .bind(a.version).bind(a.subject).bind(a.task).bind(a.message).bind(a.input)
+            .bind(i64::from(a.seconds)).bind(a.expires_at).fetch_optional(&mut *self.0.tx).await?.ok_or(Error::Conflict)?;
+        one(sqlx::query("INSERT INTO irminsul.workflow_steps(run_id,visit_id,node,iteration) VALUES($1,$2,$3,1)")
+            .bind(run).bind(visit).bind(a.entry).execute(&mut *self.0.tx).await?.rows_affected())?;
+        self.checkpoint(run, json!({})).await?;
+        self.event(
+            Some(run),
+            Some(visit),
+            "workflow_admitted",
+            "private",
+            "ready",
+            json!({}),
+        )
+        .await?;
+        Ok(run)
+    }
+
+    /// A worker takes the first due row. An authenticated control request or
+    /// returning worker waits for the exact run, then compares its fence.
+    pub async fn lock(&mut self, id: Option<Uuid>) -> Result<Option<Run>, Error> {
+        let id = if let Some(id) = id {
+            // Lock before joining the checkpoint. A lookup that waits for a
+            // transition must use a new READ COMMITTED snapshot for the new
+            // revision, or it can miss both the old and the new cursor.
+            sqlx::query("SELECT run_id FROM irminsul.workflow_runs WHERE run_id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *self.0.tx)
+                .await?;
+            id
+        } else {
+            let due=sqlx::query_scalar("SELECT run_id FROM irminsul.workflow_runs
+                WHERE state IN ('ready','running','retry_wait') AND least(due,deadline)<=clock_timestamp()
+                ORDER BY least(due,deadline),run_id LIMIT 1 FOR UPDATE SKIP LOCKED")
+                .fetch_optional(&mut *self.0.tx).await?;
+            let Some(id) = due else { return Ok(None) };
+            id
+        };
+        Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,
+            floor(extract(epoch FROM (r.deadline-clock_timestamp()))*1000)::bigint AS remaining_ms,
+            floor(extract(epoch FROM (r.due-clock_timestamp()))*1000)::bigint AS lease_ms,
+            (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=r.visit_id) AS ordinal,
+            a.reserved_tokens,a.reserved_cost
+            FROM irminsul.workflow_runs r JOIN irminsul.workflow_steps s USING(tenant_id,project_id,run_id,visit_id)
+            JOIN irminsul.workflow_checkpoints c USING(tenant_id,project_id,run_id,revision,visit_id)
+            LEFT JOIN irminsul.workflow_attempts a ON a.run_id=r.run_id AND a.attempt_id=r.fence
+            WHERE r.run_id=$1").bind(id).fetch_optional(&mut *self.0.tx).await?)
+    }
+
+    pub async fn input(&mut self, run: &Run) -> Result<Value, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT input FROM irminsul.workflow_runs WHERE run_id=$1")
+                .bind(run.run_id)
+                .fetch_one(&mut *self.0.tx)
+                .await?,
+        )
+    }
+
+    pub async fn outputs(
+        &mut self,
+        run: &Run,
+        path: &[Uuid],
+    ) -> Result<Vec<(Uuid, String, Value)>, Error> {
+        let rows=sqlx::query_as("SELECT s.visit_id,s.node,s.output FROM unnest($2::uuid[]) WITH ORDINALITY AS p(id,n)
+            JOIN irminsul.workflow_steps s ON s.visit_id=p.id AND s.run_id=$1 WHERE s.output IS NOT NULL ORDER BY p.n")
+            .bind(run.run_id).bind(path).fetch_all(&mut *self.0.tx).await?;
+        if rows.len() != path.len() {
+            return Err(Error::NotFound);
+        }
+        Ok(rows)
+    }
+}

@@ -40,6 +40,8 @@ pub struct Event {
     pub skill_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_validation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<serde_json::Value>,
 }
 
 pub enum Receipt {

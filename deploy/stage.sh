@@ -9,6 +9,7 @@ case "$mode" in
   portal) bins=api; sites=portal ;;
   studio) bins="api publisher"; sites=studio ;;
   runtime) bins=agent-runtime; sites="" ;;
+  workflow) bins=workflow-runtime; sites="" ;;
   *) exit 2 ;;
 esac
 for bin in $bins; do

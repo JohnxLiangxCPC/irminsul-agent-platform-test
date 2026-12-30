@@ -11,6 +11,8 @@ pub enum TaskStatus {
     Working,
     CancelRequested,
     Completed(String),
+    /// Terminal private workflow hold. No result or automatic resume.
+    ReviewRequired,
     Failed,
     Cancelled,
     Unknown,

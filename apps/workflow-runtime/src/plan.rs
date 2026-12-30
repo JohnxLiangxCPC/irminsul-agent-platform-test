@@ -1,0 +1,263 @@
+//! Plan exactly one visit against the authorized active prefix. Old step
+//! outputs never move. A return only changes the next checkpoint's cursor.
+use super::{gateway::Call, *};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use storage::workflows::{Next, Run, Transition, Usage};
+use workflow::{Action, Context, Counter, Node, Overflow, Reason, Retry, Visit};
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Cursor {
+    pub path: Vec<Uuid>,
+    counters: BTreeMap<String, Counter>,
+    history: BTreeMap<String, Vec<Value>>,
+    working: Value,
+    sources: BTreeMap<String, Uuid>,
+}
+
+pub(super) struct Plan {
+    pub next: Transition,
+    pub call: Option<Call>,
+    pub input: Value,
+    pub context: Value,
+    pub reserve: Usage,
+    pub retry: Retry,
+    pub blocked_reason: Option<&'static str>,
+}
+
+fn region(s: &Snapshot, id: &str) -> Option<String> {
+    s.graph()
+        .loops
+        .iter()
+        .find(|(_, r)| r.members.contains(id))
+        .map(|(name, _)| name.clone())
+}
+
+impl Plan {
+    pub fn build(
+        s: &Snapshot,
+        b: &Binding,
+        r: &Run,
+        mut cursor: Cursor,
+        path: &[Visit],
+        input: Option<Value>,
+    ) -> Result<Self, workflow::Error> {
+        use workflow::Error;
+        let node = s.graph().nodes.get(&r.node).ok_or(Error::Path)?;
+        let mut p = Self {
+            next: Transition::stop(r, "ready", "next"),
+            call: None,
+            input: Value::Null,
+            context: Value::Null,
+            reserve: Usage::default(),
+            retry: Retry::default(),
+            blocked_reason: None,
+        };
+        let working = std::mem::take(&mut cursor.working);
+        cursor.sources.clear();
+        cursor.path.push(r.visit_id);
+        let mut target = node.next();
+        match node {
+            Node::Input { .. } => {
+                if !path.is_empty() {
+                    return Err(Error::Path);
+                }
+                let bytes = input.ok_or(Error::Mapping)?.to_string();
+                p.next.output = Some(json!(s.result(&r.node, bytes.as_bytes())?));
+            }
+            Node::Map { .. } | Node::Output { .. } => {
+                p.next.output = Some(json!(s.map(&r.node, path)?));
+                if target.is_none() {
+                    p.next.state = "succeeded";
+                    p.next.reason = "completed";
+                }
+            }
+            Node::Model {
+                alias,
+                instructions,
+                fields,
+                max_output_tokens,
+                retry,
+                ..
+            } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.context = working;
+                p.retry = *retry;
+                p.call = Some(Call::Model {
+                    alias: alias.clone(),
+                    instructions: instructions.clone(),
+                    fields: json!(fields),
+                    max_output_tokens: *max_output_tokens,
+                });
+            }
+            Node::McpRead {
+                max_bytes, retry, ..
+            } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.retry = *retry;
+                p.call = Some(Call::Read {
+                    target: b.deployment.targets[&r.node].clone(),
+                    schema: s.schema_pin(&r.node).ok_or(Error::Schema)?.into(),
+                    max_bytes: *max_bytes,
+                });
+            }
+            Node::Condition { .. } | Node::Switch { .. } => {
+                let counter = region(s, &r.node)
+                    .and_then(|name| cursor.counters.get(&name).copied())
+                    .unwrap_or_default();
+                let d = s.decide(&r.node, path, counter)?;
+                p.next.rule = Some(d.rule.into());
+                p.next.output = Some(json!({}));
+                match d.action {
+                    Action::Next(id) => target = Some(id),
+                    Action::Review(reason) => {
+                        p.next.state = "review_required";
+                        p.next.reason = match reason {
+                            Reason::DefaultHold => "default_hold",
+                            Reason::Iterations => "iteration_limit",
+                            Reason::NoImprovement => "no_improvement",
+                        };
+                    }
+                    Action::Reenter(ret) => {
+                        let mut fields = BTreeMap::new();
+                        for (key, item) in ret.fields {
+                            cursor.sources.insert(key.clone(), item.source_visit);
+                            fields.insert(key, item.value);
+                        }
+                        let fields = json!(fields);
+                        p.next.reason = "return";
+                        p.next.strategy = Some(match ret.context {
+                            Context::Reset => "reset",
+                            Context::Feedback => {
+                                cursor.working = fields;
+                                "feedback"
+                            }
+                            Context::Replace => {
+                                cursor.working = fields;
+                                "replace"
+                            }
+                            Context::Append {
+                                max_entries,
+                                max_bytes,
+                                overflow,
+                            } => {
+                                let history = cursor.history.entry(ret.edge.into()).or_default();
+                                history.push(fields);
+                                while history.len() > *max_entries
+                                    || json!(history).to_string().len() > *max_bytes
+                                {
+                                    if history.len() == 1
+                                        || matches!(overflow, Overflow::ReviewRequired)
+                                    {
+                                        p.next.state = "review_required";
+                                        p.next.reason = "context_limit";
+                                        p.next.strategy = Some("append");
+                                        return Ok(p);
+                                    }
+                                    history.remove(0);
+                                }
+                                cursor.working = json!(history);
+                                "append"
+                            }
+                            Context::Summarize {
+                                alias,
+                                max_output_tokens,
+                                max_bytes,
+                            } => {
+                                p.input = fields;
+                                p.call = Some(Call::Summary {
+                                    alias: alias.clone(),
+                                    max_output_tokens: *max_output_tokens,
+                                    max_bytes: *max_bytes,
+                                });
+                                "summarize"
+                            }
+                        });
+                        cursor.path.truncate(ret.keep);
+                        cursor.counters.insert(ret.region.into(), ret.counter);
+                        target = Some(ret.to);
+                    }
+                }
+            }
+        }
+        if let Some(node) = target {
+            let region = region(s, node);
+            let iteration = region
+                .as_ref()
+                .and_then(|name| cursor.counters.get(name))
+                .map_or(1, |c| c.iteration as i32);
+            p.next.next = Some(Next {
+                node: node.into(),
+                region,
+                iteration,
+            });
+        }
+        p.next.cursor = json!(cursor);
+        // Fixture tariff: one cost unit per aggregate model token, one per
+        // read. Reserve a byte per possible input token plus the output cap.
+        if let Some(call) = &p.call {
+            let extra = match call {
+                Call::Read { .. } => {
+                    p.reserve.cost = 1;
+                    return Ok(p);
+                }
+                Call::Model {
+                    instructions,
+                    fields,
+                    max_output_tokens,
+                    ..
+                } => instructions.len() + fields.to_string().len() + *max_output_tokens as usize,
+                Call::Summary {
+                    max_output_tokens, ..
+                } => *max_output_tokens as usize,
+            };
+            let tokens =
+                i32::try_from(extra + p.input.to_string().len() + p.context.to_string().len() + 64)
+                    .map_err(|_| Error::Budget)?;
+            p.reserve = Usage {
+                tokens,
+                cost: i64::from(tokens),
+            };
+        }
+        Ok(p)
+    }
+
+    pub fn blocked(&self, r: &Run, b: &Binding) -> Option<&'static str> {
+        let limits = &b.deployment.limits;
+        if r.attempts >= limits.max_attempts as i32 || r.ordinal >= self.retry.max_attempts as i32 {
+            Some("attempt_limit")
+        } else if i64::from(r.tokens) + i64::from(self.reserve.tokens)
+            > i64::from(limits.max_tokens)
+        {
+            Some("token_limit")
+        } else if r.cost + self.reserve.cost > i64::from(limits.max_cost_units.unwrap_or_default())
+        {
+            Some("cost_limit")
+        } else {
+            None
+        }
+    }
+
+    pub fn result(&mut self, s: &Snapshot, r: &Run, bytes: &[u8]) -> Result<(), workflow::Error> {
+        use workflow::Error;
+        match &self.call {
+            Some(Call::Summary { max_bytes, .. }) => {
+                if bytes.len() > workflow::MAX_BYTES {
+                    return Err(Error::Result);
+                }
+                let summary: String = serde_json::from_slice(bytes).map_err(|_| Error::Result)?;
+                if summary.trim().is_empty() || summary.len() > *max_bytes || summary.contains('\0')
+                {
+                    return Err(Error::Result);
+                }
+                self.next.cursor["working"] = json!({"summary":summary});
+            }
+            Some(_) => {
+                self.next.output = Some(json!(s.result(&r.node, bytes)?));
+            }
+            None => return Err(Error::Result),
+        }
+        Ok(())
+    }
+}

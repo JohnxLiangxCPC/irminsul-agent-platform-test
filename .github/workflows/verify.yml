@@ -66,3 +66,7 @@ jobs:
           python3 -u tests/e2e/compose.py
       - name: Verify V15 runtime takeover and V26 migration and restart isolation
         run: python3 -B -u tests/e2e/recovery.py
+      - name: Verify W02 private workflow registration and execution in an isolated project
+        run: |
+          bash deploy/stage.sh workflow
+          python3 -B -u tests/e2e/workflow.py
