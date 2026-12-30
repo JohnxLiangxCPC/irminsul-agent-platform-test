@@ -32,7 +32,37 @@ struct Request {
     preview: Option<contracts::rollout::PreviewPin>,
 }
 
+/// Only the harness can select a scenario. A preview may run several
+/// independent evaluations against one frozen version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrCase {
+    Success,
+    RequestMerge,
+    ReadTimeout,
+    LostReadReply,
+}
+
+impl Fixture {
+    /// Bind a case once to a signed, admitted private preview task.
+    pub fn bind_pr_case(&self, id: &str, case: PrCase) -> bool {
+        let mut world = self.0.lock().unwrap();
+        let Some(task) = world.tasks.iter_mut().find(|t| {
+            t.id == id
+                && t.request.preview.is_some()
+                && t.runtime_id.is_some()
+                && !t.cancelled
+                && !t.dispatch_closed
+                && t.case.is_none()
+        }) else {
+            return false;
+        };
+        task.case = Some(case);
+        true
+    }
+}
+
 pub(super) struct Task {
+    case: Option<PrCase>,
     id: String,
     owner: String,
     key: String,
@@ -87,7 +117,10 @@ impl World {
         Ok(&mut self.tasks[position])
     }
 
-    pub(super) fn delegated_task(&self, headers: &HeaderMap) -> Result<&str, StatusCode> {
+    pub(super) fn delegated_task(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(&str, Option<PrCase>), StatusCode> {
         let owner = actor(headers)?;
         let id = headers.get("x-fixture-task").and_then(|v| v.to_str().ok());
         if self.no_delegation {
@@ -106,7 +139,7 @@ impl World {
                             .is_some_and(|e| e == contracts::pr::TARGET_ENV)
                     && t.request.preview.as_ref().is_none_or(|p| self.permits(p))
             })
-            .map(|t| t.id.as_str())
+            .map(|t| (t.id.as_str(), t.case))
             .ok_or(StatusCode::FORBIDDEN)
     }
 }
@@ -160,6 +193,7 @@ async fn submit(
             }
             let i = world.tasks.len();
             world.tasks.push(Task {
+                case: None,
                 id: format!(
                     "{}{}task-{}",
                     world.task_prefix,

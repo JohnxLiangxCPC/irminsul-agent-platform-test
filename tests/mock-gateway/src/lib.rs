@@ -6,6 +6,8 @@ mod catalog;
 mod inference;
 mod management;
 
+pub use agent::PrCase;
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},

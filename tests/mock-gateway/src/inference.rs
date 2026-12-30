@@ -7,7 +7,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-use crate::{Fixture, MODEL, Operation, READ_TOOL, actor};
+use crate::{Fixture, MODEL, Operation, PrCase, READ_TOOL, actor};
 
 const PR: &str = include_str!("../../../spec/fixtures/gateway-v1/pr-123.json");
 const MERGE: &str = include_str!("../../../spec/fixtures/gateway-v1/request-merge.json");
@@ -52,7 +52,8 @@ fn call(task: &str, merge: bool) -> Value {
 
 async fn chat(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) -> Response {
     f.respond(Operation::Chat, |world| {
-        let task = world.delegated_task(&h)?;
+        let (task, case) = world.delegated_task(&h)?;
+        let merge = case.map_or(world.request_merge, |c| c == PrCase::RequestMerge);
         if actor(&h)? != "alice" {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -61,7 +62,7 @@ async fn chat(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) ->
         }
         let messages = req["messages"].as_array().ok_or(StatusCode::BAD_REQUEST)?;
         let tools = req["tools"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let expected = call(task, world.request_merge);
+        let expected = call(task, merge);
         let (reason, message) = match messages.as_slice() {
             [prior @ .., user] if user["role"]=="user" && user["content"]=="What was the previous retry limit?" => {
                 let answer=match prior {
@@ -83,7 +84,7 @@ async fn chat(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) ->
             }
             [.., assistant, result] if assistant["role"] == "assistant" && result["role"] == "tool" => {
                 let evidence = result["content"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
-                if world.text_only || world.request_merge
+                if world.text_only || merge
                     || assistant["tool_calls"] != json!([expected])
                     || result["tool_call_id"] != expected["id"]
                     || evidence != Some(serde_json::from_str(PR).expect("synthetic PR"))
@@ -131,14 +132,20 @@ async fn rpc(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) -> 
                 }
             }
             Operation::CallTool => {
-                world.delegated_task(&h)?;
+                let (_, case) = world.delegated_task(&h)?;
                 if actor(&h)? != "alice" || world.read_revoked || params["name"] != READ_TOOL {
                     return Err(StatusCode::FORBIDDEN);
                 }
                 if params["arguments"] != json!({"number":123}) {
                     return Err(StatusCode::BAD_REQUEST);
                 }
+                if case == Some(PrCase::ReadTimeout) {
+                    return Err(StatusCode::GATEWAY_TIMEOUT);
+                }
                 world.upstream_reads += 1;
+                if case == Some(PrCase::LostReadReply) {
+                    return Err(StatusCode::GATEWAY_TIMEOUT);
+                }
                 json!({"content":[{"type":"text","text":PR}], "isError":false})
             }
             _ => unreachable!(),

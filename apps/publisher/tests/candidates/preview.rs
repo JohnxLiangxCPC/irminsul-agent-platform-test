@@ -1,5 +1,7 @@
 //! Exercise the full private path. Studio receives a UserClient and has
 //! neither the publisher grant nor the signing key used by the Agent Gateway.
+#[path = "evaluation.rs"]
+mod evaluation;
 #[path = "promotion.rs"]
 mod promotion;
 #[path = "runs.rs"]

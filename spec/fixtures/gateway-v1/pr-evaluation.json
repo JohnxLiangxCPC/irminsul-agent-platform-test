@@ -1,0 +1,30 @@
+{
+  "success": {
+    "status": "completed",
+    "reason": "answered",
+    "steps": [["model", 200, "completed"], ["read", 200, "completed"], ["model", 200, "completed"]],
+    "hasAnswer": true,
+    "upstreamReads": 1
+  },
+  "refusal": {
+    "status": "failed",
+    "reason": "tool_denied",
+    "steps": [["model", 200, "failed"]],
+    "hasAnswer": false,
+    "upstreamReads": 0
+  },
+  "timeout": {
+    "status": "unknown",
+    "reason": "unconfirmed",
+    "steps": [["model", 200, "completed"], ["read", 504, "unknown"]],
+    "hasAnswer": false,
+    "upstreamReads": 0
+  },
+  "lostReply": {
+    "status": "unknown",
+    "reason": "unconfirmed",
+    "steps": [["model", 200, "completed"], ["read", 504, "unknown"]],
+    "hasAnswer": false,
+    "upstreamReads": 1
+  }
+}
