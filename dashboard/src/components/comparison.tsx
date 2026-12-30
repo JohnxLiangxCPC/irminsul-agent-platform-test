@@ -1,4 +1,4 @@
-import type { Agent, Tool, ReadVersionResponse } from "../api/generated";
+import type { Agent, Tool, ReadVersionResponse } from "@irminsul/sdk/studio";
 
 function fields(agent: Agent, tools: Tool[]) {
   const { model, instructions, limits, skills } = agent.spec;

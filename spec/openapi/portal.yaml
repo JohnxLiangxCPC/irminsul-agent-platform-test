@@ -1,0 +1,280 @@
+openapi: 3.1.0
+info:
+  title: Irminsul Portal
+  version: 1.0.0
+  description: Same-origin browser API. Derive identity, grants and project from the server session.
+servers: [{ url: / }]
+security: [{ portalSession: [] }]
+paths:
+  /auth/login:
+    get:
+      operationId: beginLogin
+      security: []
+      description: Top-level navigation. The server selects a trusted provider and starts PKCE.
+      parameters:
+        - { name: provider, in: query, required: true, schema: { $ref: '#/components/schemas/ProviderId' } }
+        - { name: returnTo, in: query, schema: { type: string, enum: [/, /favorites, /tasks] } }
+      responses:
+        '303': { description: Navigate to the configured provider }
+        '400': { $ref: '#/components/responses/Denied' }
+  /auth/callback:
+    get:
+      operationId: finishLogin
+      security: []
+      description: Server callback. Require a valid state and one code or provider error.
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        '303': { description: Continue to an approved local path after verification }
+        '400': { $ref: '#/components/responses/Denied' }
+  /auth/logout:
+    post:
+      operationId: logout
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '204': { description: Server session invalidated and cookie cleared }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/me:
+    get:
+      operationId: readSession
+      responses:
+        '200':
+          description: Safe identity and workspace projection. Never cache this response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401':
+          description: Offer only configured providers for sign-in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignInRequired' }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/agents:
+    get:
+      operationId: listAgents
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: favorites, in: query, schema: { type: boolean } }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Published agents visible to this user, including authorized external agents
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [agents]
+                properties:
+                  agents: { type: array, items: { $ref: '#/components/schemas/Agent' } }
+                  nextCursor: { type: string }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/favorites/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/AgentId' } }
+      - { $ref: '#/components/parameters/Csrf' }
+    put:
+      operationId: addFavorite
+      responses:
+        '204': { description: Visible agent is a favorite }
+        default: { $ref: '#/components/responses/Denied' }
+    delete:
+      operationId: removeFavorite
+      responses:
+        '204': { description: Agent is absent from favorites }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/tasks:
+    post:
+      operationId: submitTask
+      parameters:
+        - { $ref: '#/components/parameters/Csrf' }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, input]
+              properties:
+                agentId: { $ref: '#/components/schemas/AgentId' }
+                input: { type: string, minLength: 1 }
+      responses:
+        '202':
+          description: Stable owner-scoped receipt, including on matching replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '409': { description: Same key with a different payload }
+        default: { $ref: '#/components/responses/Denied' }
+    get:
+      operationId: listTasks
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/Status' } }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Paged history of the current user's Portal submissions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tasks]
+                properties:
+                  tasks: { type: array, items: { $ref: '#/components/schemas/Summary' } }
+                  nextCursor: { type: string }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/tasks/{ref}:
+    get:
+      operationId: readTask
+      parameters: [{ $ref: '#/components/parameters/Reference' }]
+      responses:
+        '200':
+          description: Latest verified state. Include the answer only after checking result access.
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '404': { description: Unknown or owned by someone else }
+        default: { $ref: '#/components/responses/Denied' }
+  /portal/v1/tasks/{ref}/cancel:
+    post:
+      operationId: cancelTask
+      parameters:
+        - { $ref: '#/components/parameters/Reference' }
+        - { $ref: '#/components/parameters/Csrf' }
+        - { $ref: '#/components/parameters/Key' }
+      responses:
+        '202':
+          description: Cancellation requested. Recheck authoritative state before displaying cancellation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '404': { description: Unknown or owned by someone else }
+        default: { $ref: '#/components/responses/Denied' }
+components:
+  securitySchemes:
+    portalSession:
+      type: apiKey
+      in: cookie
+      name: __Host-irminsul-portal
+      description: Secure, HttpOnly, host-only session cookie issued by the Portal.
+  parameters:
+    Csrf:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: { type: string, minLength: 1 }
+    Key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Reference:
+      name: ref
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/TaskRef' }
+  responses:
+    Denied:
+      description: Safe error code without upstream details
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string }
+              requestId: { type: string }
+  schemas:
+    ProviderId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+    SignInRequired:
+      type: object
+      additionalProperties: false
+      required: [providers]
+      properties:
+        providers:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id: { $ref: '#/components/schemas/ProviderId' }
+              name: { type: string, minLength: 1 }
+    Session:
+      type: object
+      additionalProperties: false
+      required: [subject, displayName, workspace, capabilities, csrfToken]
+      properties:
+        subject: { type: string, description: Opaque local subject reference }
+        displayName: { type: string, minLength: 1 }
+        workspace: { type: string, minLength: 1 }
+        capabilities:
+          type: array
+          items: { type: string, enum: [discover, submit, cancel] }
+        csrfToken: { type: string, minLength: 1 }
+    AgentId:
+      type: string
+      pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
+    Agent:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, favorite, acceptsText]
+      properties:
+        id: { $ref: '#/components/schemas/AgentId' }
+        name: { type: string }
+        description: { type: string }
+        favorite: { type: boolean }
+        acceptsText: { type: boolean }
+        suggestions: { type: array, items: { type: string } }
+    TaskRef:
+      type: string
+      description: Opaque Portal reference
+      pattern: '^[A-Za-z0-9_-]{1,128}$'
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties:
+        ref: { $ref: '#/components/schemas/TaskRef' }
+    Status:
+      type: string
+      enum: [pending, working, cancel_requested, completed, failed, canceled, unknown]
+    Summary:
+      type: object
+      required: [ref, agentId, status, submittedAt]
+      properties:
+        ref: { $ref: '#/components/schemas/TaskRef' }
+        agentId: { $ref: '#/components/schemas/AgentId' }
+        status: { $ref: '#/components/schemas/Status' }
+        submittedAt: { type: string, format: date-time }
+    Task:
+      allOf:
+        - { $ref: '#/components/schemas/Summary' }
+        - type: object
+          properties:
+            answer: { type: string }
+            costPending: { type: boolean }
+            activity:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [status, at]
+                properties:
+                  status: { $ref: '#/components/schemas/Status' }
+                  at: { type: string, format: date-time }
+      unevaluatedProperties: false

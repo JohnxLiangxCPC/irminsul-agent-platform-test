@@ -1,0 +1,15 @@
+{
+  "name": "@irminsul/ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.tsx",
+    "./tokens.css": "./tokens.css"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "lucide-preact": "1.97.0",
+    "preact": "11.3.0"
+  }
+}

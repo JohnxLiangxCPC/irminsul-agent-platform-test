@@ -1,0 +1,73 @@
+@import "@irminsul/ui/tokens.css";
+
+:root {
+  --focus-color: #3817ae;
+  font: 16px/1.65 var(--font-ui);
+  color: #182340;
+  background: #f3f5fb;
+}
+body { margin: 0 }
+#portal {
+  display: grid;
+  place-items: center;
+  padding: clamp(16px, 4vw, 52px);
+  min-height: 100svh;
+}
+main {
+  display: grid;
+  grid-template-columns: 44% 1fr;
+  width: min(100%, 880px);
+  background: white;
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: 0 18px 60px #22215214, 0 3px 8px #22215208;
+}
+.identity {
+  display: flex;
+  flex-direction: column;
+  padding: 40px;
+  background: radial-gradient(100% 80% at 50% 110%, #5144a2, transparent), #151d40;
+  color: white;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 670 }
+.brand svg { margin-right: 3px; color: #bbacff; transform: rotate(180deg) }
+.brand span { font-weight: 430; color: #cacfee }
+.tree { stroke: #a796f8; stroke-width: 1.8; margin: auto 0 }
+.tree > circle { opacity: .35 }
+.tree .point { opacity: 1; fill: #e9e4ff; stroke: #8271dc; stroke-width: 4 }
+section {
+  align-self: center;
+  padding: 72px clamp(36px, 5vw, 68px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.avatar { display: block; background: #f0edff; color: #6244cf; padding: 13px; width: 52px; height: 52px; border-radius: 16px; margin-bottom: 24px }
+h1 { font-size: 28px; letter-spacing: .01em; line-height: 1.35; margin: 0 }
+p { margin: 10px 0; color: #59637c }
+button, a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 13px 16px;
+  border: none;
+  border-radius: var(--control-radius);
+  background: #6041ce;
+  color: white;
+  cursor: pointer;
+  text-decoration: none;
+  margin-top: 30px;
+  font: inherit;
+  font-weight: 580;
+}
+a + a { margin-top: 12px }
+button:hover, a:hover { background: #4c31b4 }
+button svg, a svg { width: 18px; height: 18px; flex: none }
+@media (max-width: 680px) {
+  main { grid-template-columns: 1fr; max-width: 420px }
+  .identity { padding: 24px }
+  .tree { display: none }
+  section { padding: 32px 24px }
+  h1 { font-size: 24px }
+}

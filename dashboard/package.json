@@ -2,29 +2,16 @@
   "name": "irminsul-studio",
   "private": true,
   "type": "module",
-  "engines": {
-    "node": ">=22.18.0"
-  },
   "scripts": {
-    "generate": "openapi-ts -i ../spec/openapi/irminsul.yaml -o src/api/generated",
+    "generate": "openapi-ts -i ../spec/openapi/irminsul.yaml -o ../packages/sdk/generated/studio",
     "check": "npm run generate && tsc --noEmit",
-    "build": "npm run check && esbuild src/app.tsx --bundle --minify --target=es2022 --outdir=dist --loader:.woff2=dataurl && cp index.html dist/ && npm run licenses",
-    "licenses": "cat node_modules/preact/LICENSE node_modules/lucide-preact/LICENSE node_modules/@fontsource-variable/inter/LICENSE node_modules/@hey-api/openapi-ts/LICENSE.md > dist/licenses.txt"
+    "build": "npm run check && node ../ci/build-web.mjs dashboard"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "6.0.1",
+    "@irminsul/auth": "1.0.0",
+    "@irminsul/sdk": "1.0.0",
+    "@irminsul/ui": "1.0.0",
     "lucide-preact": "1.97.0",
     "preact": "11.3.0"
-  },
-  "devDependencies": {
-    "@hey-api/openapi-ts": "0.99.0",
-    "esbuild": "0.28.2",
-    "playwright-core": "1.66.1",
-    "typescript": "5.9.3"
-  },
-  "overrides": {
-    "cross-spawn": "7.1.2",
-    "js-yaml": "4.3.3",
-    "semver": "7.8.6"
   }
 }

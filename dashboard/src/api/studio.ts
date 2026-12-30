@@ -1,13 +1,8 @@
-import * as sdk from "./generated";
-import { client } from "./generated/client.gen";
+import * as sdk from "@irminsul/sdk/studio";
+import { client } from "@irminsul/sdk/studio/client";
+import { sessionConfig } from "@irminsul/auth";
 
-client.setConfig({
-  baseUrl: location.origin,
-  mode: "same-origin",
-  credentials: "same-origin",
-  redirect: "error",
-  cache: "no-store",
-});
+client.setConfig(sessionConfig());
 
 export class Failure extends Error {
   constructor(readonly status: number) { super("Studio request failed"); }
@@ -101,7 +96,7 @@ export async function invalidate(session: sdk.SessionHandle, forget: boolean, op
   return (forget ? await sdk.forgetSession(args) : await sdk.resetSession(args)).data;
 }
 
-export type { ReleaseCandidate, ReleaseReview, Release, ComparisonValue } from "./generated";
+export type { ReleaseCandidate, ReleaseReview, Release, ComparisonValue } from "@irminsul/sdk/studio";
 
 export async function candidates() {
   return (await sdk.listReleaseCandidates(request)).data;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowUpRight, Check, Clock3, Cpu, Fingerprint, ListTree, MessageSquareText, RefreshCw, ShieldX, Square, Wrench } from "lucide-preact";
-import type { Activity, Run, Version } from "../api/generated";
+import type { Activity, Run, Version } from "@irminsul/sdk/studio";
 import { cancelRun, Failure, readRun } from "../api/studio";
 
 const labels = {

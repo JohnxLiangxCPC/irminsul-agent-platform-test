@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowRight, Box, FlaskConical, LockKeyhole, MessageSquareText, Play, Plus, RefreshCw } from "lucide-preact";
 import { Failure, openPreview, startSession, submitTask, validReference, version } from "../api/studio";
-import type { ReadVersionResponse, SessionHandle } from "../api/generated";
+import type { ReadVersionResponse, SessionHandle } from "@irminsul/sdk/studio";
 import { problem, RunPanel } from "../components/run";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

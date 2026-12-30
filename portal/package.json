@@ -1,0 +1,17 @@
+{
+  "name": "irminsul-portal",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node ../ci/portal-boundary.mjs && openapi-ts -i ../spec/openapi/portal.yaml -o ../packages/sdk/generated/portal",
+    "check": "npm run generate && tsc --noEmit",
+    "build": "npm run check && node ../ci/build-web.mjs portal"
+  },
+  "dependencies": {
+    "@irminsul/auth": "1.0.0",
+    "@irminsul/sdk": "1.0.0",
+    "@irminsul/ui": "1.0.0",
+    "lucide-preact": "1.97.0",
+    "preact": "11.3.0"
+  }
+}

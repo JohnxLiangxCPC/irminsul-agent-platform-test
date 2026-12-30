@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
+import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, ShieldAlert } from "lucide-preact";
+import { RetryButton } from "@irminsul/ui";
 import { discover, Failure, type Catalog } from "./api/studio";
 import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
@@ -24,7 +25,7 @@ function Notice({ status, retry }: { status: Status; retry: () => void }) {
   return <section class="card notice" role="status">
     {status === "loading" ? <LoaderCircle class="spin"/> : <ShieldAlert/>}
     <h2>{title}</h2><p>{body}</p>
-    {status !== "loading" && <button onClick={retry}><RefreshCw/>重新檢查</button>}
+    {status !== "loading" && <RetryButton retry={retry} label="重新檢查"/>}
   </section>;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { LockKeyhole, RefreshCw, RotateCcw, Trash2 } from "lucide-preact";
-import type { SessionSummary } from "../api/generated";
+import type { SessionSummary } from "@irminsul/sdk/studio";
 import { invalidate, listSessions } from "../api/studio";
 import { problem } from "./run";
 

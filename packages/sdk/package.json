@@ -1,0 +1,12 @@
+{
+  "name": "@irminsul/sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./portal": "./generated/portal/index.ts",
+    "./portal/client": "./generated/portal/client.gen.ts",
+    "./studio": "./generated/studio/index.ts",
+    "./studio/client": "./generated/studio/client.gen.ts"
+  }
+}

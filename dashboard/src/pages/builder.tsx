@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Bot, Box, Check, CircleHelp, Cpu, FileDiff, GitPullRequest, LockKeyhole, Save, SlidersHorizontal, Wrench, X } from "lucide-preact";
 import { Failure, freeze, loadDraft, save, type Catalog } from "../api/studio";
-import type { Agent, ReadVersionResponse, Revision, Tool } from "../api/generated";
+import type { Agent, ReadVersionResponse, Revision, Tool } from "@irminsul/sdk/studio";
 import { compare } from "../components/comparison";
 
 type Spec = Agent["spec"];

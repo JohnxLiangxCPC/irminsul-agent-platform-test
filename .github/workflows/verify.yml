@@ -37,10 +37,11 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Generate the Studio client, type-check and build
-        working-directory: dashboard
+      - name: Generate separate Portal and Studio clients, type-check and build
         run: |
           npm ci --ignore-scripts
           npm run build
+      - name: Verify Portal isolation and session UI in Chrome
+        run: npm test
       - name: Test Studio in Chrome against the isolated API and gateway
         run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture
