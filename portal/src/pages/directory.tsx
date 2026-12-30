@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, LayoutGrid, LogOut, Menu, Network
   RefreshCw, Search, SearchX, ShieldAlert, Star, X, Folder } from "lucide-preact";
 import { RetryButton } from "@irminsul/ui";
 import { changeFavorite, directory } from "../api/directory";
+import { Composer, useSubmissions } from "../components/composer";
 import { AgentCard } from "../components/agent";
 import { messages as t } from "../locales/zh-Hant";
 import "./directory.css";
@@ -14,6 +15,7 @@ const initial = () => ({ path: location.pathname, search: "", pages: [] as strin
 
 export function Directory({ session, leave, expired }: Props) {
   const [view, setView] = useState(initial);
+  const submissions = useSubmissions(session, expired);
   const [menu, setMenu] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Result>("loading");
@@ -157,10 +159,15 @@ export function Directory({ session, leave, expired }: Props) {
               <button onClick={() => go("/")}>{t.back}</button>}
           </div> : notice && <span>{notice}</span>}
         </div>
-        {data && <>
-          <div class={id ? "selected" : "agent-grid"}>
+        {id && <div class="selected">
+          {data?.agents[0] && <AgentCard agent={data.agents[0]} busy={pending} change={change}/>}
+          <Composer key={id} agent={data?.agents[0]} allowed={session.capabilities.includes("submit")}
+            submissions={submissions}/>
+        </div>}
+        {data && !id && <>
+          <div class="agent-grid">
             {data.agents.map(agent => <AgentCard key={agent.id} agent={agent} busy={pending}
-              change={change} open={id ? undefined : () => go("/agents/" + agent.id)}/>)}
+              change={change} open={() => go("/agents/" + agent.id)}/>)}
           </div>
           {(view.pages.length > 0 || data.nextCursor) && <div class="paging">
             <button disabled={!view.pages.length} onClick={() => update(view.search, view.pages.slice(0, -1))}>

@@ -9,6 +9,7 @@ pub mod catalog;
 mod clients;
 pub mod directory;
 mod session;
+pub mod tasks;
 
 #[cfg(feature = "publisher")]
 pub use clients::{PublisherClient, Registration, RegistrationState};
@@ -61,6 +62,8 @@ pub enum Error {
     NotFound,
     #[error("gateway request conflict")]
     Conflict,
+    #[error("gateway rate limit reached")]
+    RateLimited,
     #[error("gateway unavailable")]
     Unavailable,
     #[error("gateway timed out")]

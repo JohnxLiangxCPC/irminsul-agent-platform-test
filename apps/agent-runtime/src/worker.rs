@@ -73,7 +73,7 @@ fn classify(error: Error) -> Stop {
         Error::ContextLimit => Stop::ContextLimit,
         Error::Limit => Stop::PayloadLimit,
         Error::InvalidArguments => Stop::InvalidArguments,
-        Error::Timeout | Error::Unavailable => Stop::Unconfirmed,
+        Error::Timeout | Error::Unavailable | Error::RateLimited => Stop::Unconfirmed,
         Error::Binding | Error::NotFound | Error::Conflict | Error::Changed => Stop::BindingChanged,
         Error::Malformed | Error::Pagination | Error::Closed => Stop::MalformedReply,
     }

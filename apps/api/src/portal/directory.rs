@@ -12,9 +12,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use celestia_client::{
     Access, Audience, Error, Gateway, Grant, Reply, Transport,
     directory::{AgentDirectory, PublishedAgent},
+    tasks::TaskClient,
 };
 use contracts::catalog::ProjectScope;
-use http_body_util::{BodyExt, Empty, Limited};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
@@ -30,6 +31,7 @@ use tokio::{net::TcpStream, time::Instant};
 use uuid::Uuid;
 
 const REVISION: &str = "agent-directory-v1";
+const SUBMISSION_REVISION: &str = "agent-tasks-v1";
 const PAGE: usize = 6;
 
 #[derive(Deserialize)]
@@ -47,6 +49,8 @@ struct Credential {
     subject: Uuid,
     token: String,
     expires_at: u64,
+    #[serde(default)]
+    submit: bool,
 }
 
 impl FixtureGateway {
@@ -68,7 +72,7 @@ impl FixtureGateway {
     }
 }
 
-struct Wire<'a> {
+pub(super) struct Wire<'a> {
     address: SocketAddr,
     credential: &'a Credential,
 }
@@ -86,17 +90,39 @@ impl Transport for Wire<'_> {
             || grant.access.actor != c.subject.to_string()
             || grant.access.scope.project != c.project
             || grant.access.scope.tenant != c.tenant
-            || request.method() != Method::GET
-            || request.uri() != "/api/v1/agents"
-            || !request.body().is_empty()
         {
             return Err(Error::Denied);
         }
-        let req = Request::get(request.uri())
+        let mut req = Request::builder()
+            .method(request.method())
+            .uri(request.uri());
+        match (
+            request.method(),
+            request
+                .uri()
+                .path_and_query()
+                .ok_or(Error::Binding)?
+                .as_str(),
+        ) {
+            (&Method::GET, "/api/v1/agents") if request.body().is_empty() => (),
+            (&Method::POST, "/api/v1/tasks")
+                if c.submit && grant.access.revision == SUBMISSION_REVISION =>
+            {
+                let key = request
+                    .headers()
+                    .get("idempotency-key")
+                    .ok_or(Error::Binding)?;
+                req = req
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("Idempotency-Key", key);
+            }
+            _ => return Err(Error::Denied),
+        }
+        let req = req
             .header(header::HOST, self.address.to_string())
             .header(header::AUTHORIZATION, format!("Bearer {}", c.token))
             .header(header::CONNECTION, "close")
-            .body(Empty::<Bytes>::new())
+            .body(Full::new(Bytes::from(request.into_body())))
             .map_err(|_| Error::Binding)?;
         let io = TcpStream::connect(self.address)
             .await
@@ -131,11 +157,15 @@ impl Transport for Wire<'_> {
 }
 
 impl Web {
-    pub(super) fn can_discover(&self, account: &Account) -> bool {
-        self.directory(account).is_some()
+    pub(super) fn capabilities(&self, account: &Account) -> Vec<&'static str> {
+        match self.gateway_access(account) {
+            Some((_, wire)) if wire.credential.submit => vec!["discover", "submit"],
+            Some(_) => vec!["discover"],
+            None => vec![],
+        }
     }
 
-    fn directory(&self, account: &Account) -> Option<AgentDirectory<Wire<'_>>> {
+    fn gateway_access(&self, account: &Account) -> Option<(Grant, Wire<'_>)> {
         let cfg = self.gateway.as_ref()?;
         let scope = &account.identity.scope;
         let c = cfg.grants.iter().find(|g| {
@@ -149,23 +179,57 @@ impl Web {
                 actor: account.subject.to_string(),
                 environment: "portal-fixture".into(),
                 connection_ref: "portal-fixture".into(),
-                revision: REVISION.into(),
+                revision: if c.submit {
+                    SUBMISSION_REVISION
+                } else {
+                    REVISION
+                }
+                .into(),
             },
             audience: Audience::User,
             task_id: None,
             expires_at: Instant::now().checked_add(lifetime)?,
         };
-        AgentDirectory::new(
+        Some((
             grant,
             Wire {
                 address: cfg.address,
                 credential: c,
             },
-        )
-        .ok()
+        ))
     }
 
-    async fn visible(&self, account: &Account) -> Result<Vec<PublishedAgent>, StatusCode> {
+    pub(super) fn task_client(
+        &self,
+        account: &Account,
+    ) -> Option<(TaskClient<Wire<'_>>, [u8; 32])> {
+        let (grant, wire) = self.gateway_access(account)?;
+        if !wire.credential.submit {
+            return None;
+        }
+        // Replaying against a replacement gateway or principal could create
+        // another task. Persist only a digest of this fixture binding.
+        let binding = ring::digest::digest(
+            &ring::digest::SHA256,
+            json!([grant.access.revision, wire.address, wire.credential.token])
+                .to_string()
+                .as_bytes(),
+        );
+        Some((
+            TaskClient::new(grant, wire).ok()?,
+            binding.as_ref().try_into().ok()?,
+        ))
+    }
+
+    fn directory(&self, account: &Account) -> Option<AgentDirectory<Wire<'_>>> {
+        let (grant, wire) = self.gateway_access(account)?;
+        AgentDirectory::new(grant, wire).ok()
+    }
+
+    pub(super) async fn visible(
+        &self,
+        account: &Account,
+    ) -> Result<Vec<PublishedAgent>, StatusCode> {
         let result = match self.directory(account) {
             Some(client) => client.list().await,
             None => Err(Error::Denied),
@@ -199,7 +263,7 @@ struct Filter {
     cursor: Option<String>,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && !id.starts_with(['.', '-'])
         && id

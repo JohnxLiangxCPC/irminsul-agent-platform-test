@@ -12,7 +12,7 @@ async fn v17_separate_sites(owner: PgPool) {
             SELECT 'north','review','portal',id,'入口使用者',NULL FROM irminsul.portal_subjects WHERE external_subject='user-portal'
             UNION ALL SELECT 'north','review','studio',id,'測試作者','author-17' FROM irminsul.portal_subjects WHERE external_subject='user-studio';")
         .execute(&owner).await.unwrap();
-    browser(&owner, false).await;
+    browser(&owner, "v17").await;
     let counts:(i64,i64,i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM irminsul.portal_sessions),
                 (SELECT count(*) FROM irminsul.drafts WHERE updated_by='author-17'),
@@ -29,7 +29,7 @@ async fn v17_separate_sites(owner: PgPool) {
     assert!(safe);
 }
 
-async fn browser(owner: &PgPool, catalog: bool) {
+async fn browser(owner: &PgPool, scenario: &str) {
     let opts = owner.connect_options();
     let url = |role: &str, password: &str| {
         format!(
@@ -55,8 +55,8 @@ async fn browser(owner: &PgPool, catalog: bool) {
             "IRMINSUL_PORTAL_DATABASE_URL",
             url("irminsul_portal", "IRMINSUL_PORTAL_PASSWORD"),
         );
-    if catalog {
-        command.arg("v18");
+    if scenario != "v17" {
+        command.arg(scenario);
     } else {
         command.env(
             "IRMINSUL_STUDIO_DATABASE_URL",
@@ -80,7 +80,7 @@ async fn v18_published_agents(owner: PgPool) {
     .execute(&owner)
     .await
     .unwrap();
-    browser(&owner, true).await;
+    browser(&owner, "v18").await;
     let saved: Vec<(String, String)> = sqlx::query_as(
         "SELECT project_id,agent_id FROM irminsul.portal_favorites ORDER BY project_id",
     )
@@ -103,4 +103,47 @@ async fn v18_published_agents(owner: PgPool) {
     .await
     .unwrap();
     assert_eq!(events, (3, 1));
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires built Portal, OpenSSL and local Chrome"]
+async fn v19_task_submission(owner: PgPool) {
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.portal_subjects (id,issuer,external_subject)
+        VALUES ('00000000-0000-4000-8000-000000000019','https://idp.test','user-portal');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,site,subject_id,display_name)
+        SELECT 'north','review','portal',id,'林小安' FROM irminsul.portal_subjects;",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    browser(&owner, "v19").await;
+    let tasks:Vec<(String,i32,Option<String>)>=sqlx::query_as(
+        "SELECT submission,attempt,platform_task_id FROM irminsul.portal_tasks ORDER BY submitted_at"
+    ).fetch_all(&owner).await.unwrap();
+    assert_eq!(
+        tasks,
+        [
+            ("accepted".into(), 2, Some("platform-1".into())),
+            ("accepted".into(), 1, Some("platform-2".into())),
+            ("denied".into(), 1, None),
+        ]
+    );
+    let evidence:(i64,i64,i64,i64,i64)=sqlx::query_as(
+        "SELECT count(*) FILTER(WHERE event_type='task_intent'),
+         count(*) FILTER(WHERE outcome='unknown'),
+         count(*) FILTER(WHERE event_type='task_submission' AND outcome='accepted' AND task_id=t.platform_task_id),
+         count(*) FILTER(WHERE reason_code='key_conflict'),
+         count(*) FILTER(WHERE reason_code='gateway_denied')
+         FROM irminsul.audit_events e JOIN irminsul.outbox USING(tenant_id,project_id,event_id)
+         JOIN irminsul.portal_tasks t ON e.tenant_id=t.tenant_id AND e.project_id=t.project_id
+         AND e.actor_id=t.subject_id::text AND e.operation_id=t.ref::text"
+    ).fetch_one(&owner).await.unwrap();
+    assert_eq!(evidence, (4, 1, 2, 1, 1));
+    let clean:bool=sqlx::query_scalar("SELECT NOT EXISTS(
+        SELECT FROM irminsul.portal_tasks t WHERE row_to_json(t)::text ~ 'private-marker|onerror|ROLE_USER'
+        UNION ALL SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'private-marker|onerror|ROLE_USER'
+        UNION ALL SELECT FROM irminsul.outbox o WHERE row_to_json(o)::text ~ 'private-marker|onerror|ROLE_USER'
+    )").fetch_one(&owner).await.unwrap();
+    assert!(clean);
 }

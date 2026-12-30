@@ -1,0 +1,67 @@
+.selected {
+  display: grid;
+  grid-template-columns: minmax(250px, .82fr) minmax(0, 1.58fr);
+  align-items: start;
+  gap: 20px;
+}
+.composer, .browse-only {
+  min-width: 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: clamp(20px, 2vw, 32px);
+}
+.composer h2 { font-size: 22px; margin: 0 }
+.compose-title, .submit-row, .compose-label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.compose-title span { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #087060 }
+.composer svg { width: 18px; height: 18px; flex: none }
+.compose-label { margin: 18px 0 8px; min-height: 32px }
+.compose-label label { font-weight: 600 }
+.compose-label button { font-size: 13px; color: var(--accent); padding: 4px 0 }
+.composer textarea {
+  resize: vertical;
+  display: block;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid #cfd5e6;
+  border-radius: 10px;
+  min-height: 9em;
+  font: inherit;
+  font-size: 16px;
+  color: inherit;
+  background: #fcfcff;
+}
+.composer textarea::placeholder { color: #67728b }
+.composer textarea:focus { border-color: var(--accent); outline: 2px solid #c6baff; outline-offset: 1px }
+.count { text-align: right; margin-top: 6px; font-variant-numeric: tabular-nums }
+.count, .submit-row small { font-size: 13px; color: var(--muted) }
+.composer .announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.composer .warning { display: flex; align-items: start; gap: 8px; background: #fff5e5; color: #814300; padding: 12px; border-radius: 8px }
+.warning svg { margin-top: 3px }
+.submit-row { margin-top: 18px }
+.composer .submit, .receipt button { color: white; background: var(--accent); padding: 12px 20px }
+.workspace .composer button.submit:hover:not(:disabled), .workspace .receipt button:hover:not(:disabled) { color: white; background: #4c31b4 }
+.receipt > svg { width: 38px; height: 38px; color: #087060; margin-bottom: 12px }
+.receipt details { margin: 22px 0; color: var(--muted); font-size: 14px }
+.receipt summary { cursor: pointer }
+@media (max-width: 1050px) {
+  .selected { grid-template-columns: minmax(0,1fr) }
+  .selected .detail .symbol { float: left; margin-right: 14px; width: 38px; height: 38px }
+  .selected .detail h1 { font-size: 22px; padding-right: 38px; margin: 6px 0 16px }
+  .selected .detail dl { grid-template-columns: auto 1fr auto 1fr; margin-top: 14px; gap: 6px 12px; font-size: 14px; padding-top: 12px }
+}
+@media (max-width: 600px) {
+  .selected { gap: 14px }
+  .selected .detail dl { grid-template-columns: auto auto; justify-content: start }
+  .selected .detail h1 { font-size: 18px }
+  .composer { padding: 18px }
+  .composer h2 { font-size: 19px }
+  .submit-row .submit { width: 100% }
+  .submit-row small { font-size: 12px }
+}

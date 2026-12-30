@@ -91,6 +91,7 @@ paths:
   /portal/v1/tasks:
     post:
       operationId: submitTask
+      description: Submit plain text up to 4096 UTF-8 bytes. Repeat the original key and exact input only for an explicit retry.
       parameters:
         - { $ref: '#/components/parameters/Csrf' }
         - { $ref: '#/components/parameters/Key' }
@@ -111,7 +112,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Receipt' }
-        '409': { description: Same key with a different payload }
+        '400': { $ref: '#/components/responses/Denied' }
+        '403': { $ref: '#/components/responses/Denied' }
+        '404': { $ref: '#/components/responses/Denied' }
+        '409': { $ref: '#/components/responses/Denied' }
+        '422': { $ref: '#/components/responses/Denied' }
+        '429': { $ref: '#/components/responses/Denied' }
+        '503': { $ref: '#/components/responses/Denied' }
         default: { $ref: '#/components/responses/Denied' }
     get:
       operationId: listTasks
@@ -177,7 +184,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      schema: { type: string, minLength: 1, maxLength: 128 }
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
     Cursor:
       name: cursor
       in: query

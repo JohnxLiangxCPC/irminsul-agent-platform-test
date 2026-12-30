@@ -78,6 +78,15 @@ impl<T: Transport> Session<T> {
         gateway: Gateway,
         request: Request<Vec<u8>>,
     ) -> Result<Vec<u8>, Error> {
+        self.send_expected(gateway, request, StatusCode::OK).await
+    }
+
+    pub(crate) async fn send_expected(
+        &self,
+        gateway: Gateway,
+        request: Request<Vec<u8>>,
+        expected: StatusCode,
+    ) -> Result<Vec<u8>, Error> {
         match (self.grant.audience, gateway) {
             (Audience::User, Gateway::Agent | Gateway::Llm | Gateway::Mcp)
             | (Audience::Runtime, Gateway::Llm | Gateway::Mcp) => (),
@@ -111,7 +120,8 @@ impl<T: Transport> Session<T> {
         }
         let response = reply.response;
         match response.status() {
-            StatusCode::OK => {}
+            status if status == expected => {}
+            StatusCode::TOO_MANY_REQUESTS => return Err(Error::RateLimited),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Error::Denied),
             StatusCode::NOT_FOUND => return Err(Error::NotFound),
             StatusCode::CONFLICT => return Err(Error::Conflict),

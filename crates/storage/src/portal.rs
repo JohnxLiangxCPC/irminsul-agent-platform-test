@@ -3,6 +3,17 @@ use crate::{Error, Identity};
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
 
+pub mod submissions;
+
+struct Evidence<'a> {
+    action: &'static str,
+    reason: &'static str,
+    outcome: &'static str,
+    reference: Option<Uuid>,
+    platform: Option<&'a str>,
+    attempt: Option<i32>,
+}
+
 type Tx = Transaction<'static, Postgres>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +135,33 @@ impl Sessions {
         Ok(current)
     }
 
-    async fn event(&self, tx: &mut Tx, account: &Account, action: &str) -> Result<(), Error> {
+    async fn event(
+        &self,
+        tx: &mut Tx,
+        account: &Account,
+        action: &'static str,
+    ) -> Result<(), Error> {
+        self.record(
+            tx,
+            account,
+            Evidence {
+                action,
+                reason: "session",
+                outcome: "accepted",
+                reference: None,
+                platform: None,
+                attempt: None,
+            },
+        )
+        .await
+    }
+
+    async fn record(
+        &self,
+        tx: &mut Tx,
+        account: &Account,
+        event: Evidence<'_>,
+    ) -> Result<(), Error> {
         let actor = &account.identity.actor;
         sqlx::query("SELECT set_config('irminsul.actor',$1,true)")
             .bind(actor)
@@ -135,11 +172,12 @@ impl Sessions {
             .await?;
         let inserted = sqlx::query(
             "INSERT INTO irminsul.audit_events
-             (tenant_id,project_id,event_id,actor_id,service,event_type,reason_code,outcome,operation_id)
-             VALUES ($1,$2,$3,$4,$5,$6,'session','accepted',$3::uuid::text)",
+             (tenant_id,project_id,event_id,actor_id,service,event_type,reason_code,outcome,operation_id,task_id,attempt)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid::text,$10,$11)",
         )
         .bind(&self.scope.tenant).bind(&self.scope.project).bind(id).bind(actor)
-        .bind(self.site.name()).bind(action).execute(&mut **tx).await?;
+        .bind(self.site.name()).bind(event.action).bind(event.reason).bind(event.outcome)
+        .bind(event.reference.unwrap_or(id)).bind(event.platform).bind(event.attempt).execute(&mut **tx).await?;
         let queued = sqlx::query(
             "INSERT INTO irminsul.outbox (tenant_id,project_id,event_id) VALUES ($1,$2,$3)",
         )

@@ -247,3 +247,126 @@ async fn web_login_requires_evidence_and_a_current_studio_role(owner: PgPool) {
             .is_none()
     );
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn submission_requires_durable_evidence_and_a_current_lease(owner: PgPool) {
+    use crate::portal::submissions::{Admission, Outcome};
+    let options = owner
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username("irminsul_portal")
+        .password(&std::env::var("IRMINSUL_PORTAL_PASSWORD").unwrap());
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let sessions = Sessions::new(
+        pool,
+        Site::Portal,
+        principal("north", "one", "unused").scope,
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.portal_subjects (issuer,external_subject) VALUES ('idp','member');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,subject_id,site,display_name)
+        SELECT 'north','one',id,'portal','Member' FROM irminsul.portal_subjects;",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    let login = &[1u8; 32];
+    sessions.login("idp", "member", login).await.unwrap();
+    let account = sessions
+        .resolve(login, SessionUse::Activity)
+        .await
+        .unwrap()
+        .unwrap();
+    let reserve = || sessions.reserve_submission(&account, "key", "test", "text", &[7; 32]);
+    let revoke =
+        "REVOKE INSERT (tenant_id,project_id,event_id) ON irminsul.outbox FROM irminsul_portal";
+    let restore =
+        "GRANT INSERT (tenant_id,project_id,event_id) ON irminsul.outbox TO irminsul_portal";
+    sqlx::query(revoke).execute(&owner).await.unwrap();
+    assert!(reserve().await.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM irminsul.portal_tasks")
+            .fetch_one(&owner)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query(restore).execute(&owner).await.unwrap();
+    let Admission::Dispatch(stale) = reserve().await.unwrap() else {
+        panic!()
+    };
+    let reference = stale.reference();
+    assert!(matches!(reserve().await.unwrap(),Admission::Pending(id) if id==reference));
+    sqlx::query("UPDATE irminsul.portal_tasks SET lease_until=now()-interval '1 minute'")
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        sessions
+            .reserve_submission(&account, "key", "test", "text", &[8; 32])
+            .await
+            .unwrap(),
+        Admission::Unknown
+    ));
+    let Admission::Dispatch(retry) = reserve().await.unwrap() else {
+        panic!()
+    };
+    assert!(
+        sessions
+            .finish_submission(&account, stale, Outcome::Accepted("late"))
+            .await
+            .is_err()
+    );
+    sqlx::query(revoke).execute(&owner).await.unwrap();
+    assert!(
+        sessions
+            .finish_submission(&account, retry, Outcome::Accepted("original"))
+            .await
+            .is_err()
+    );
+    assert!(!sessions.confirmed(&account, reference).await.unwrap());
+    sqlx::query(restore).execute(&owner).await.unwrap();
+    sqlx::query("UPDATE irminsul.portal_tasks SET lease_until=now()-interval '1 minute'")
+        .execute(&owner)
+        .await
+        .unwrap();
+    let Admission::Dispatch(recovered) = reserve().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(recovered.reference(), reference);
+    sessions
+        .finish_submission(&account, recovered, Outcome::Accepted("original"))
+        .await
+        .unwrap();
+    for n in 1..10 {
+        assert!(matches!(
+            sessions
+                .reserve_submission(&account, &n.to_string(), "test", "text", &[7; 32])
+                .await
+                .unwrap(),
+            Admission::Dispatch(_)
+        ));
+    }
+    assert!(matches!(
+        sessions
+            .reserve_submission(&account, "extra", "test", "text", &[7; 32])
+            .await
+            .unwrap(),
+        Admission::RateLimited
+    ));
+    assert!(matches!(reserve().await.unwrap(),Admission::Accepted(id) if id==reference));
+    assert!(matches!(
+        sessions
+            .reserve_submission(&account, "key", "other", "text", &[7; 32])
+            .await
+            .unwrap(),
+        Admission::Conflict
+    ));
+}

@@ -19,7 +19,8 @@ const listen = async server => {
   return server.address().port;
 };
 
-const catalog = process.argv[3] === "v18";
+const tasks = process.argv[3] === "v19";
+const catalog = tasks || process.argv[3] === "v18";
 const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
 const studioDb = process.env.IRMINSUL_STUDIO_DATABASE_URL;
 delete process.env.IRMINSUL_PORTAL_DATABASE_URL;
@@ -121,9 +122,16 @@ async function login(page, site, origin, project = "review") {
   assert.equal(me.headers["cache-control"], "no-store");
   assert.doesNotMatch(me.body, /fixture-secret|id_token|access_token|@example|user-portal|user-studio/);
   const account = JSON.parse(me.body);
-  assert.deepEqual(account.capabilities, catalog ? ["discover"] : []);
+  assert.deepEqual(account.capabilities, tasks ? ["discover", "submit"] : catalog ? ["discover"] : []);
   assert.equal(account.workspace, project);
-  return { cookie: value, origin, "x-csrf-token": account.csrfToken };
+  const headers = { cookie: value, origin, "x-csrf-token": account.csrfToken };
+  if (site === "portal" && !tasks) {
+    const denied = await direct(origin, "/portal/v1/tasks", {
+      ...headers, "idempotency-key": "discovery-only", "content-type": "application/json",
+    }, JSON.stringify({ agentId: "report", input: "summary" }));
+    assert.equal(denied.status, 403);
+  }
+  return headers;
 }
 
 async function checkBrowser(browser) {
@@ -154,7 +162,8 @@ async function checkBrowser(browser) {
   const draft = readFileSync("spec/fixtures/pr-summarizer.yaml", "utf8");
   const key = { "idempotency-key": "00000000-0000-4000-8000-000000000017" };
   assert.equal((await direct(portal, drafts, user, draft)).status, 404);
-  for (const path of ["/api/v1/releases", "/api/v1/connections/test", "/portal/v1/tasks"]) {
+  assert.equal((await direct(portal, "/portal/v1/tasks", user, "")).status, 400);
+  for (const path of ["/api/v1/releases", "/api/v1/connections/test"]) {
     assert.equal((await direct(portal, path, user, "")).status, 404);
   }
   const forged = user.cookie.replace("irminsul-portal", "irminsul-studio");
@@ -197,8 +206,8 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const { verifyCatalog } = await import("./v18.mjs");
-    await verifyCatalog(browser, {
+    const verify = tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
+    await verify(browser, {
       portal, issuer, listen, direct,
       deploy: (project, gateway) => api("portal", portal, port, project, gateway),
       login: (page, project) => login(page, "portal", portal, project),

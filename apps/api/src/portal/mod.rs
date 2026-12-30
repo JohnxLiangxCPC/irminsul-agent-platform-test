@@ -2,6 +2,7 @@
 //! Login and the optional test Agent Gateway grant are independent.
 mod directory;
 mod oidc;
+mod tasks;
 pub use directory::FixtureGateway;
 
 use axum::{
@@ -113,7 +114,11 @@ pub async fn fixture_router(
     if site == Site::Studio {
         protected = protected.merge(crate::agents::router(pool));
     } else {
-        protected = protected.merge(directory::routes().with_state(state.clone()));
+        protected = protected.merge(
+            directory::routes()
+                .merge(tasks::routes())
+                .with_state(state.clone()),
+        );
     }
     let app = protected
         .route_layer(from_fn_with_state(state.clone(), authenticate))
@@ -335,7 +340,7 @@ async fn me(
     let token = cookie(&headers, &web.cookie).ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Json(
         json!({"subject":account.subject,"displayName":account.display_name,
-        "workspace":account.identity.scope.project,"capabilities":if web.can_discover(&account){vec!["discover"]}else{vec![]},
+        "workspace":account.identity.scope.project,"capabilities":web.capabilities(&account),
         "csrfToken":B64.encode(web.tag("csrf",token))}),
     ))
 }
