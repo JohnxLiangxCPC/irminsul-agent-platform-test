@@ -195,3 +195,101 @@ async fn v11_restore_older_database_with_newer_deletion_ledger(owner: PgPool) {
     restricted.close().await;
     offline.close().await;
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn f12_erasure_receipt_and_scoped_evidence_survive_grant_changes(owner: PgPool) {
+    let t = Fixture::new(owner).await;
+    let saved = t.stored().await;
+    let (next, _) = t.task(2).await;
+    let store = t.store();
+    assert_eq!(store.load(&next, budget()).await.unwrap().len(), 1);
+    let limits: (i32, i64, i32, i32) = sqlx::query_as(
+        "SELECT idle_seconds,extract(epoch FROM expires_at-created_at)::bigint,max_turns,max_tokens
+         FROM irminsul.memory_sessions WHERE id=$1",
+    )
+    .bind(t.session)
+    .fetch_one(&t.owner)
+    .await
+    .unwrap();
+    assert_eq!(limits, (86400, 604800, 6, 2048));
+
+    sqlx::query(
+        "INSERT INTO irminsul.project_roles VALUES
+        ('north','review','reader','auditor'), ('south','review','reader','auditor')",
+    )
+    .execute(&t.owner)
+    .await
+    .unwrap();
+    let visible =
+        async |who: Identity| {
+            let mut tx = ScopedTx::begin(&t.pool, &who).await.unwrap();
+            let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE event_type='memory_forget' AND outcome='invalidated'),
+                    count(*) FILTER (WHERE event_type='memory_erased' AND outcome='erased'),
+                    (SELECT count(*) FROM irminsul.memory_turns),
+                    (SELECT count(*) FROM irminsul.checkpoints)
+             FROM irminsul.audit_events"
+        ).fetch_one(&mut *tx.tx).await.unwrap();
+            tx.commit().await.unwrap();
+            counts
+        };
+    let reader = principal("north", "review", "reader");
+    assert_eq!(visible(reader.clone()).await, (0, 0, 0, 0));
+    let author = principal("north", "review", "alice");
+    let controls = Controls {
+        pool: &t.pool,
+        identity: &author,
+    };
+    let handle = Handle {
+        session_id: t.session,
+        generation: 1,
+    };
+    let begin = std::time::Instant::now();
+    let receipt = controls
+        .invalidate(Uuid::from_u128(500), handle, true)
+        .await
+        .unwrap();
+    assert!(!receipt.erased);
+    assert!(matches!(
+        store.load(&next, budget()).await,
+        Err(Failure::Denied)
+    ));
+    assert_eq!(store.append(&saved, &pair()).await, Err(Failure::Denied));
+    assert_eq!(visible(reader.clone()).await, (1, 0, 0, 0));
+
+    assert_eq!(store.erase_batch().await, Ok(1));
+    let status = controls.status(t.session, receipt.receipt).await.unwrap();
+    let elapsed = begin.elapsed();
+    assert!(status.erased && status.receipt == receipt.receipt);
+    assert_eq!(store.erase_batch().await, Ok(0));
+    assert_clean(&t.owner).await;
+    let cleared: bool = sqlx::query_scalar(
+        "SELECT count(*)=2 AND bool_and(cardinality(dependencies)=0)
+         FROM irminsul.memory_bindings WHERE session_id=$1",
+    )
+    .bind(t.session)
+    .fetch_one(&t.owner)
+    .await
+    .unwrap();
+    assert!(cleared);
+    assert_eq!(visible(reader.clone()).await, (1, 1, 0, 0));
+    assert_eq!(
+        visible(principal("south", "review", "reader")).await,
+        (0, 0, 0, 0)
+    );
+    assert_eq!(visible(author).await, (0, 0, 0, 0));
+
+    // Downgrade in place. A new scoped transaction must lose raw evidence access.
+    sqlx::query(
+        "UPDATE irminsul.project_roles SET role='viewer'
+                 WHERE tenant_id='north' AND project_id='review' AND actor_id='reader'",
+    )
+    .execute(&t.owner)
+    .await
+    .unwrap();
+    assert_eq!(visible(reader).await, (0, 0, 0, 0));
+    println!(
+        "F12 denied stale access, confirmed erasure in {} ms and scoped both events",
+        elapsed.as_millis()
+    );
+}

@@ -221,6 +221,59 @@ def restart(dev, directory, headers):
     portal_task(directory, fresh)
     assert sql(dev, "SELECT count(*) FROM irminsul.runs") == "3"
     assert sql(dev, "SELECT count(*) FROM irminsul.audit_events WHERE event_type='run_completed'") == "2"
+    return fresh
+
+
+def rotate_ingress(dev, directory, headers):
+    # Rotate the signing key only in this new development project. Both
+    # consumers load the file once at boot. Keep the gateway on the old
+    # key for one negative test after replacing both runtime replicas.
+    assert directory == ROOT / ".deploy" / dev.name and dev.mode == "development"
+    assert dev.name.startswith("irminsul-v26-") and not directory.is_symlink()
+    assert sql(dev, "SELECT count(*) FROM irminsul.runs WHERE state IN ('queued','running')") == "0"
+
+    def runs():
+        rows = json.loads(sql(dev, """
+            SELECT json_agg(ARRAY[id::text,state,lease_epoch::text]) FROM irminsul.runs
+        """))
+        return {tuple(row) for row in rows}
+
+    before = runs()
+    assert len(before) == 3
+    prior = set(replicas(dev).values())
+    gateway = dev.compose("ps", "-q", "mock-gateway")
+    begin = time.monotonic()
+    replacement = directory / "ingress.next"
+    with replacement.open("x") as f:
+        f.write(secrets.token_hex(32))
+    replacement.chmod(0o444)
+    replacement.replace(directory / "ingress")
+    dev.preflight()
+
+    def replace(service, *args):
+        dev.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", *args, service)
+        ready(dev.compose, "development", replicas=2)
+
+    replace("agent-runtime", "--scale", "agent-runtime=2")
+    current = set(replicas(dev).values())
+    assert current.isdisjoint(prior) and dev.compose("ps", "-q", "mock-gateway") == gateway
+    assert json.loads(submit(directory, headers, expected=403)) == {"code": "denied"}
+    assert "ingress rejection Unauthenticated" in dev.compose("logs", "--no-color", "agent-runtime")
+    assert runs() == before
+    assert sql(dev, """
+        SELECT count(*) FROM irminsul.audit_events e
+        JOIN irminsul.outbox USING (tenant_id,project_id,event_id)
+        WHERE e.reason_code='gateway_denied' AND e.outcome='denied'
+    """) == "1"
+    replace("mock-gateway")
+    assert dev.compose("ps", "-q", "mock-gateway") != gateway
+    assert set(replicas(dev).values()) == current
+    portal_task(directory, headers)
+    after = runs()
+    assert before < after and len(after) == 4
+    assert [state for _, state, _ in after - before] == ["completed"]
+    print("F12 ingress rotation rejected the old signer without admission and completed one fresh PR in",
+          elapsed(begin), "s", flush=True)
 
 
 def exercise():
@@ -241,7 +294,8 @@ def exercise():
         headers = website("portal", directory)
         interrupt(dev, directory, headers, dispatched=False)
         interrupt(dev, directory, headers, dispatched=True)
-        restart(dev, directory, headers)
+        fresh = restart(dev, directory, headers)
+        rotate_ingress(dev, directory, fresh)
         print("V15 replica checks and V26 passed", flush=True)
 
 

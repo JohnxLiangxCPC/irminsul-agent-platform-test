@@ -141,28 +141,33 @@ pub(in super::super) async fn second_version(owner: &PgPool, first: &Test) -> Te
         .fetch_one(owner)
         .await
         .unwrap();
+    tested_version(first, v, 2).await
+}
+
+async fn tested_version(first: &Test, v: Uuid, registration: u128) -> Test {
     let who = actor("publisher");
     let s = store(&first.pool, &who);
-    let approval = approve(&s, v, 301).await;
-    let Receipt::Queued(job) = s.apply(v, queue(approval, 302)).await.unwrap() else {
+    let base = 100 * (registration + 1);
+    let approval = approve(&s, v, base + 1).await;
+    let Receipt::Queued(job) = s.apply(v, queue(approval, base + 2)).await.unwrap() else {
         panic!()
     };
     let t = Test::bind(first.pool.clone(), v, job, first.f.clone()).await;
     assert_eq!(dispatch(&t.pool, job, &t.admin).await.unwrap(), "pending");
     for node in contracts::rollout::NODES {
-        t.f.report_node("registration-2", node, true);
+        t.f.report_node(&format!("registration-{registration}"), node, true);
     }
     assert_eq!(dispatch(&t.pool, job, &t.admin).await.unwrap(), "preview");
     let (code, handle) = post(
         t.studio(actor("alice")),
         &format!("/api/v1/versions/{v}/previews"),
-        303,
+        base + 3,
         None,
     )
     .await;
     assert_eq!(code, 202);
     let id = handle["previewId"].as_str().unwrap().parse().unwrap();
-    assert_eq!(t.submit(id, 304).await.0, 202);
+    assert_eq!(t.submit(id, base + 4).await.0, 202);
     runs::execute(&t, true).await;
     t
 }

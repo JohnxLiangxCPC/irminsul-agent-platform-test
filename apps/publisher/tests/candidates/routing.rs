@@ -384,3 +384,95 @@ async fn v13_stale_route_cannot_admit_or_retarget_a_task(owner: PgPool) {
     );
     assert_eq!(c.f.attempts(Chat) + c.f.attempts(CallTool), 0);
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn f12_failed_replacement_keeps_verified_route_until_fresh_approval(owner: PgPool) {
+    let a = tested(&owner).await;
+    let api = routes(&a, actor("publisher"), target());
+    let control = Control::new(&a).await;
+    let first = queue_target(&a, &api, 701).await;
+    control.activate(&a, first, 1).await;
+    let original = current(&a.pool).await.unwrap();
+
+    let b = second_version(&owner, &a).await;
+    let failed = queue_target(&b, &api, 702).await;
+    control
+        .f
+        .observe_runtime_card(pr::fixture_card(target().address, b.version));
+    assert_eq!(control.run(&b, failed).await.unwrap(), "pending");
+    for node in contracts::rollout::NODES {
+        control.f.report_node("target-2", node, true);
+    }
+    control.f.inject(Smoke, Fault::Denied);
+    for _ in 0..2 {
+        assert_eq!(control.run(&b, failed).await.unwrap(), "blocked");
+        assert_eq!(current(&a.pool).await.unwrap(), original);
+    }
+    assert_eq!(control.f.attempts(Smoke), 2);
+
+    // A must serve a new request while the failed B job remains fenced.
+    let client = user(&gateway(&a.pool, &control.f), "alice");
+    let submit = |id| client.submit(pr::AGENT, PR, id);
+    let run = || async {
+        Runtime {
+            pool: a.pool.clone(),
+            security: |_| panic!("runtime alarm"),
+        }
+        .run_target_fixture(
+            key(705),
+            Wire::Worker(control.f.clone()),
+            &Policy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    };
+    let old = submit("during-failure").await.unwrap().id;
+    let result = run().await;
+    assert!(result.contains("src/retry.rs") && result.contains("five to three"));
+    assert_eq!(client.task(&old).await.unwrap().answer, Some(result));
+
+    let review = get(&api, &comparison(&b), 200).await;
+    assert_eq!(
+        post(api.clone(), &release(&b), 703, Some(request(&review)))
+            .await
+            .0,
+        409
+    );
+    let drafts = DraftStore {
+        pool: &a.pool,
+        identity: &actor("author"),
+    };
+    let version = drafts.version(b.version).await.unwrap();
+    let head = drafts.read(version.reference.agent_id).await.unwrap().head;
+    let head = drafts
+        .update(head, &YAML.replace("Summarize", "Describe"))
+        .await
+        .unwrap();
+    let fixed = drafts
+        .freeze("third", head, &pr::fixture_catalog(), &Policy::default())
+        .await
+        .unwrap();
+    let c = tested_version(&a, fixed.version_id, 3).await;
+    let replacement = queue_target(&c, &api, 704).await;
+    assert_eq!(current(&a.pool).await.unwrap(), original);
+    control.activate(&c, replacement, 3).await;
+    assert_eq!(current(&c.pool).await.unwrap().job_id, replacement);
+    assert_eq!(state(&api, failed).await["deployment"], "blocked");
+    let new = submit("after-recovery").await.unwrap().id;
+    let recovered = run().await;
+    assert!(recovered.contains("src/retry.rs") && recovered.contains("five to three"));
+    assert_eq!(client.task(&new).await.unwrap().answer, Some(recovered));
+    let proof = archive(&owner).await;
+    let tasks = proof["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    for (task, id, release) in [(&tasks[0], old, first), (&tasks[1], new, replacement)] {
+        assert_eq!(task["platform"], id);
+        assert_eq!(task["release"], release.to_string());
+        assert_eq!(task["state"], "completed");
+    }
+    assert_eq!(control.f.upstream_reads(), 2);
+    assert_eq!(control.f.attempts(Smoke), 3);
+    assert_eq!(control.f.attempts(Register), 3);
+}
