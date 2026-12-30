@@ -1,4 +1,5 @@
 use axum::body::{Body, to_bytes};
+use celestia_client::catalog::exchange::Task;
 use celestia_client::{Access, Error, Gateway, Reply, Transport};
 use contracts::catalog::ProjectScope;
 use http::{Request, Response};
@@ -32,6 +33,10 @@ impl Transport for Offline {
             Gateway::Llm => self.0.llm(),
             Gateway::Mcp => self.0.mcp(),
         };
+        if let Some(task) = req.extensions().get::<Task>() {
+            let id = task.id().parse().unwrap();
+            req.headers_mut().insert("x-fixture-task", id);
+        }
         for (name, value) in [
             ("x-fixture-actor", &access.actor),
             ("x-fixture-tenant", &access.scope.tenant),

@@ -49,6 +49,12 @@ pub enum Error {
     Unavailable,
     #[error("gateway timed out")]
     Timeout,
+    #[error("exchange ended or an earlier attempt has no usable result")]
+    Closed,
+    #[error("exchange limit exceeded")]
+    Limit,
+    #[error("invalid tool arguments")]
+    InvalidArguments,
     #[error("invalid gateway response")]
     Malformed,
     #[error("invalid or excessive catalog pagination")]

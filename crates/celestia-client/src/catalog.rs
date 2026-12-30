@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+pub mod exchange;
 mod stateless;
 pub use stateless::{Inspection, ObservedTool, StatelessCatalog};
 
@@ -24,6 +25,7 @@ pub struct CatalogClient<T> {
     access: Access,
     transport: T,
     verified_tools: HashSet<String>,
+    verified_text: HashSet<String>,
 }
 
 /// A pin is issued only after validating a gateway listing. Private routing
@@ -168,19 +170,22 @@ impl<T: Transport> CatalogClient<T> {
             access,
             transport,
             verified_tools: HashSet::new(),
+            verified_text: HashSet::new(),
         })
     }
 
     /// Pass only current probe evidence for this client binding and alias.
     /// An advertised capability alone never enables tool calling.
     pub fn set_evidence(&mut self, alias: &str, evidence: &InferenceEvidence) {
-        if evidence
-            .check(Environment::Fixture, Workload::ToolAgent)
-            .is_ok()
-        {
-            self.verified_tools.insert(alias.to_owned());
-        } else {
-            self.verified_tools.remove(alias);
+        for (workload, verified) in [
+            (Workload::ToolAgent, &mut self.verified_tools),
+            (Workload::TextOnly, &mut self.verified_text),
+        ] {
+            if evidence.check(Environment::Fixture, workload).is_ok() {
+                verified.insert(alias.to_owned());
+            } else {
+                verified.remove(alias);
+            }
         }
     }
 
