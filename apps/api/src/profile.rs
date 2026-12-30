@@ -87,3 +87,35 @@ pub async fn router() -> Option<Router> {
             .route("/readyz", get(move || ready(pool))),
     )
 }
+
+async fn release_ready(pool: PgPool) -> StatusCode {
+    if storage::deployment::ready(&pool).await {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+pub async fn container(site: Site) -> Result<Router, &'static str> {
+    let role = if site == Site::Portal {
+        "portal"
+    } else {
+        "app"
+    };
+    let pool = storage::deployment::connect(role).await?;
+    let app = api::portal::container_router(site, pool.clone())
+        .await
+        .ok_or("invalid site binding")?;
+    Ok(app
+        .layer(from_fn_with_state(
+            pool.clone(),
+            |State(pool): State<PgPool>, req: Request, next: Next| async move {
+                if !storage::deployment::ready(&pool).await {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(next.run(req).await)
+            },
+        ))
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(move || release_ready(pool))))
+}

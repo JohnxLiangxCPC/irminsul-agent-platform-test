@@ -83,15 +83,46 @@ pub async fn fixture_router(
     cfg: Fixture,
     gateway: Option<FixtureGateway>,
 ) -> Option<Router> {
+    if !cfg.token_address.ip().is_loopback() || gateway.as_ref().is_some_and(|g| !g.loopback()) {
+        return None;
+    }
+    site_router(site, pool, cfg, gateway).await
+}
+
+/// Only the dedicated Compose entrypoint may resolve the two private peers.
+/// The original CLI and stand-alone rollback test remain loopback-only.
+pub async fn container_router(site: Site, pool: PgPool) -> Option<Router> {
+    use storage::deployment::{fixture_address, secret};
+    let cfg = Fixture {
+        portal_origin: "https://portal.localhost:8321".into(),
+        studio_origin: "https://studio.localhost:8310".into(),
+        issuer: "https://idp.localhost:8310".into(),
+        token_address: fixture_address("test-idp", 8400).await.ok()?,
+        public_key: secret("oidc.pub").ok()?,
+        tenant: "demo".into(),
+        project: "review".into(),
+    };
+    let gateway = if site == Site::Portal {
+        Some(FixtureGateway::container(
+            fixture_address("mock-gateway", 8401).await.ok()?,
+            secret("agent").ok()?,
+        ))
+    } else {
+        None
+    };
+    site_router(site, pool, cfg, gateway).await
+}
+
+async fn site_router(
+    site: Site,
+    pool: PgPool,
+    cfg: Fixture,
+    gateway: Option<FixtureGateway>,
+) -> Option<Router> {
     let portal = https_host(&cfg.portal_origin)?;
     let studio = https_host(&cfg.studio_origin)?;
     let issuer = https_host(&cfg.issuer)?;
-    if portal == studio
-        || portal == issuer
-        || studio == issuer
-        || !cfg.token_address.ip().is_loopback()
-        || cfg.token_address.port() == 0
-    {
+    if portal == studio || portal == issuer || studio == issuer || cfg.token_address.port() == 0 {
         return None;
     }
     let (origin, client, me_path) = match site {

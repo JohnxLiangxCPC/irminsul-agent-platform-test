@@ -74,7 +74,23 @@ struct Endpoint<I> {
 }
 
 pub fn fixture<I: Ingress>(addr: SocketAddr, version: Uuid, key: [u8; 32], ingress: I) -> Router {
-    endpoint(addr, version, None, key, ingress)
+    endpoint(
+        contracts::pr::fixture_card(addr, version),
+        version,
+        None,
+        key,
+        ingress,
+    )
+}
+
+pub fn container_fixture<I: Ingress>(version: Uuid, key: [u8; 32], ingress: I) -> Router {
+    endpoint(
+        contracts::pr::container_card(version),
+        version,
+        None,
+        key,
+        ingress,
+    )
 }
 
 /// Only the trusted gateway harness provisions a verified target binding.
@@ -84,17 +100,22 @@ pub fn target_fixture<I: Ingress>(
     key: [u8; 32],
     ingress: I,
 ) -> Router {
-    endpoint(addr, pin.version_id, Some(pin), key, ingress)
+    endpoint(
+        contracts::pr::fixture_card(addr, pin.version_id),
+        pin.version_id,
+        Some(pin),
+        key,
+        ingress,
+    )
 }
 
 fn endpoint<I: Ingress>(
-    addr: SocketAddr,
+    card: Value,
     version: Uuid,
     release: Option<ReleasePin>,
     key: [u8; 32],
     ingress: I,
 ) -> Router {
-    let card = contracts::pr::fixture_card(addr, version);
     let endpoint = Arc::new(Endpoint {
         release,
         key: hmac::Key::new(hmac::HMAC_SHA256, &key),

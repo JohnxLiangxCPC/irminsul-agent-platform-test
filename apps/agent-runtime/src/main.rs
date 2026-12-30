@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
+    if env::args().skip(1).eq(["container"]) {
+        return container().await;
+    }
     if env::args().skip(1).ne(["serve-fixture"]) {
         return Err("usage: agent-runtime serve-fixture");
     }
@@ -61,4 +64,64 @@ async fn main() -> Result<(), &'static str> {
         })
         .await
         .map_err(|_| "runtime stopped unexpectedly")
+}
+
+async fn container() -> Result<(), &'static str> {
+    use axum::{
+        extract::Request,
+        http::StatusCode,
+        middleware::{Next, from_fn},
+        routing::get,
+    };
+    use storage::deployment::{connect, ready, secret};
+    let pool = connect("runtime").await?;
+    let mut tx = storage::ScopedTx::begin(&pool, &agent_runtime::service())
+        .await
+        .map_err(|_| "unsafe runtime login")?;
+    tx.require_role(storage::Role::Runtime)
+        .await
+        .map_err(|_| "runtime role required")?;
+    tx.commit().await.map_err(|_| "database unavailable")?;
+    let mut key = [0u8; 32];
+    hex::decode_to_slice(secret("ingress")?, &mut key).map_err(|_| "invalid ingress key")?;
+    let listener = TcpListener::bind("0.0.0.0:8320")
+        .await
+        .map_err(|_| "cannot bind runtime")?;
+    let runtime = Runtime {
+        pool: pool.clone(),
+        security: |reason| eprintln!("ingress rejection {reason:?}"),
+    };
+    let version = secret("version")?
+        .parse()
+        .map_err(|_| "invalid frozen version")?;
+    let guard = pool.clone();
+    let app = a2a::container_fixture(version, key, runtime)
+        .layer(from_fn(move |request: Request, next: Next| {
+            let pool = guard.clone();
+            async move {
+                if !ready(&pool).await {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(next.run(request).await)
+            }
+        }))
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route(
+            "/readyz",
+            get(move || async move {
+                if ready(&pool).await {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|_| "shutdown signal")?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            term.recv().await;
+        })
+        .await
+        .map_err(|_| "listener stopped")
 }

@@ -56,11 +56,33 @@ struct Credential {
 }
 
 impl FixtureGateway {
+    pub(super) fn loopback(&self) -> bool {
+        self.address.ip().is_loopback()
+    }
+
+    pub(super) fn container(address: SocketAddr, token: String) -> Self {
+        Self {
+            address,
+            grants: vec![Credential {
+                tenant: "demo".into(),
+                project: "review".into(),
+                subject: Uuid::from_u128(0x00000000_0000_4000_8000_000000000037),
+                token,
+                submit: false,
+                manage: false,
+                expires_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    + 28800,
+            }],
+        }
+    }
+
     pub(super) fn valid(&self, scope: &ProjectScope) -> bool {
         let mut subjects = HashSet::new();
         let mut tokens = HashSet::new();
-        self.address.ip().is_loopback()
-            && self.address.port() != 0
+        self.address.port() != 0
             && self.grants.iter().all(|g| {
                 (!g.manage || g.submit)
                     && g.tenant == scope.tenant

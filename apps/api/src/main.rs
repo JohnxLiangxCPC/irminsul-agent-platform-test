@@ -17,6 +17,13 @@ use tokio::net::TcpListener;
 #[derive(Parser)]
 #[command(name = "api")]
 enum Command {
+    /// Apply this image's migrations as the one-shot database owner.
+    Migrate,
+    /// Run one Compose site on its private listener.
+    Container {
+        #[arg(value_enum)]
+        mode: Mode,
+    },
     /// Serve the isolated Portal Compose fixture from its mounted secret.
     PortalFixture,
     /// Serve the Irminsul HTTP API.
@@ -63,6 +70,26 @@ fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     let (bind, app) = match Command::parse() {
+        Command::Migrate => {
+            return tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                storage::deployment::migrate(),
+            )
+            .await
+            .map_err(|_| io::Error::other("migration timed out"))?
+            .map_err(io::Error::other);
+        }
+        Command::Container { mode } => {
+            let (site, port) = match mode {
+                Mode::Portal => (Site::Portal, 8322),
+                Mode::Studio => (Site::Studio, 8311),
+                _ => return Err(io::Error::other("expected portal or studio")),
+            };
+            (
+                SocketAddr::from(([0, 0, 0, 0], port)),
+                profile::container(site).await.map_err(io::Error::other)?,
+            )
+        }
         Command::PortalFixture => (
             SocketAddr::from(([0, 0, 0, 0], 8322)),
             profile::router()

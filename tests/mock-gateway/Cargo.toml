@@ -14,5 +14,4 @@ tower = { version = "0.5", features = ["util"] }
 
 contracts = { path = "../../crates/contracts" }
 
-[dev-dependencies]
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time", "signal"] }

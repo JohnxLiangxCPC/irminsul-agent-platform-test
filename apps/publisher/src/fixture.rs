@@ -10,7 +10,23 @@ use hyper_util::rt::TokioIo;
 use std::{net::SocketAddr, time::Duration};
 use tokio::{net::TcpStream, time::Instant};
 
-pub struct Local(SocketAddr);
+pub struct Local(SocketAddr, Option<String>);
+
+pub async fn container(access: Access) -> Result<PublisherClient<Local>, Error> {
+    let address = storage::deployment::fixture_address("mock-gateway", 8404)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let token = storage::deployment::secret("management").map_err(|_| Error::Denied)?;
+    PublisherClient::fixture(
+        Grant {
+            access,
+            audience: Audience::Publisher,
+            task_id: None,
+            expires_at: Instant::now() + Duration::from_secs(30),
+        },
+        Local(address, Some(token)),
+    )
+}
 
 pub fn client(address: SocketAddr, access: Access) -> Result<PublisherClient<Local>, Error> {
     if !address.ip().is_loopback() || address.port() == 0 {
@@ -23,7 +39,7 @@ pub fn client(address: SocketAddr, access: Access) -> Result<PublisherClient<Loc
             task_id: None,
             expires_at: Instant::now() + Duration::from_secs(60),
         },
-        Local(address),
+        Local(address, None),
     )
 }
 
@@ -38,7 +54,7 @@ pub fn smoke(address: SocketAddr, access: Access) -> Result<UserClient<Local>, E
             task_id: None,
             expires_at: Instant::now() + Duration::from_secs(60),
         },
-        Local(address),
+        Local(address, None),
     )
 }
 
@@ -78,6 +94,14 @@ impl Transport for Local {
                 .parse()
                 .map_err(|_| Error::Binding)?,
         );
+        if let Some(token) = &self.1 {
+            request.headers_mut().insert(
+                http::header::AUTHORIZATION,
+                format!("Bearer {token}")
+                    .parse()
+                    .map_err(|_| Error::Binding)?,
+            );
+        }
         let socket = TcpStream::connect(self.0)
             .await
             .map_err(|_| Error::Unavailable)?;

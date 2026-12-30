@@ -22,6 +22,9 @@ fn id(value: &str) -> Result<Uuid, &'static str> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["container"] {
+        return container().await;
+    }
     let command = match args.as_slice() {
         [mode, job] if mode == "dispatch-fixture" => Command::Dispatch(id(job)?, false),
         [mode, job] if mode == "dispatch-target-fixture" => Command::Dispatch(id(job)?, true),
@@ -148,4 +151,51 @@ async fn main() -> Result<(), &'static str> {
     };
     println!("{output}");
     Ok(())
+}
+
+async fn container() -> Result<(), &'static str> {
+    use std::time::Duration;
+    use tokio::signal::unix::{SignalKind, signal};
+    let pool = storage::deployment::connect("publisher").await?;
+    let identity = Identity {
+        scope: ProjectScope {
+            tenant: "demo".into(),
+            project: "review".into(),
+        },
+        actor: "publisher".into(),
+    };
+    let mut term = signal(SignalKind::terminate()).map_err(|_| "shutdown signal")?;
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    // The signed fixture manifest advertises the approved virtual runtime
+    // binding. Only the mock management transport receives publisher calls.
+    let store = ReleaseStore {
+        pool: &pool,
+        identity: &identity,
+        runtime: SocketAddr::from(([127, 0, 0, 1], 8320)),
+    };
+    storage::deployment::secret("management")?;
+    loop {
+        tokio::select! { _=term.recv()=>return Ok(()), _=tick.tick()=>() }
+        if !storage::deployment::ready(&pool).await {
+            continue;
+        }
+        let Ok(next) = store.next_private().await else {
+            continue;
+        };
+        std::fs::write("/tmp/heartbeat", b"ready").map_err(|_| "heartbeat unavailable")?;
+        if let Some(job) = next {
+            let access = celestia_client::Access {
+                scope: identity.scope.clone(),
+                actor: identity.actor.clone(),
+                environment: publication::ENVIRONMENT.into(),
+                connection_ref: publication::ENVIRONMENT.into(),
+                revision: "gateway-v1".into(),
+            };
+            if let Ok(client) = fixture::container(access).await
+                && publisher::run_fixture(&store, &client, job).await.is_err()
+            {
+                eprintln!("publisher dispatch unavailable");
+            }
+        }
+    }
 }

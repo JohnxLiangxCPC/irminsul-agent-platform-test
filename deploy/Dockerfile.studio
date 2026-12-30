@@ -1,0 +1,8 @@
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+ARG VERSION
+LABEL org.opencontainers.image.version=$VERSION
+COPY --chmod=0444 studio.conf /etc/nginx/nginx.conf
+COPY index.html app.css app.js licenses.txt /srv/studio/
+USER 101:101
+EXPOSE 8443
+ENTRYPOINT ["nginx", "-g", "daemon off;"]

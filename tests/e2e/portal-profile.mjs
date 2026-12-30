@@ -23,7 +23,7 @@ const password = randomBytes(32).toString("hex"), token = randomBytes(32).toStri
 const subject = "00000000-0000-4000-8000-000000000035";
 const env = { ...process.env, COMPOSE_PROFILES: "", PORTAL_DB_NETWORK: storage, PORTAL_SECRET_DIR: dir,
   PORTAL_VERSION: a, PORTAL_API_VERSION: a, PORTAL_PORT: "0" };
-const args = ["compose", "--env-file", "/dev/null", "-p", project, "-f", "deploy/compose.yaml", "--profile", "portal"];
+const args = ["compose", "--env-file", "/dev/null", "-p", project, "-f", "deploy/portal-fixture.yaml", "--profile", "portal"];
 const docker = (...cmd) => execFileSync("docker", cmd, { env, encoding: "utf8", timeout: 120000 }).trim();
 const compose = (...cmd) => docker(...args, ...cmd);
 const inspect = id => JSON.parse(docker("inspect", id))[0];

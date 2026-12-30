@@ -442,3 +442,21 @@ impl ReleaseStore<'_> {
         Ok(progress)
     }
 }
+
+impl ReleaseStore<'_> {
+    /// A read hint only. The existing claim transaction performs the
+    /// authorization, lease, reconciliation and intent checks on dispatch.
+    pub async fn next_private(&self) -> Result<Option<Uuid>, Error> {
+        let mut scoped = ScopedTx::begin(self.pool, self.identity).await?;
+        scoped.require_role(Role::Publisher).await?;
+        let job = sqlx::query_scalar("SELECT j.id FROM irminsul.release_jobs j
+            JOIN irminsul.deployments d ON (j.tenant_id,j.project_id,j.deployment_id)=(d.tenant_id,d.project_id,d.id)
+            WHERE j.tenant_id=$1 AND j.project_id=$2 AND d.environment=$3
+            AND (j.state IN ('queued','pending','unknown') OR (j.state='running' AND j.lease_until<=now()))
+            ORDER BY j.queued_at,j.id LIMIT 1")
+            .bind(&self.identity.scope.tenant).bind(&self.identity.scope.project).bind(ENVIRONMENT)
+            .fetch_optional(&mut *scoped.tx).await?;
+        scoped.commit().await?;
+        Ok(job)
+    }
+}

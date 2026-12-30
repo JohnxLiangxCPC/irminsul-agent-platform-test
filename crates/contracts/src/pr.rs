@@ -11,9 +11,18 @@ pub const SKILL: &str = "summarize-pull-request";
 
 pub fn fixture_card(addr: SocketAddr, version: Uuid) -> Value {
     assert!(addr.ip().is_loopback() && addr.port() != 0);
+    card(&addr.to_string(), version)
+}
+
+/// Only the private Agent Gateway can resolve this fixed Compose binding.
+pub fn container_card(version: Uuid) -> Value {
+    card("agent-runtime:8320", version)
+}
+
+fn card(authority: &str, version: Uuid) -> Value {
     json!({
         "name":AGENT,"description":"Summarize a pull request.","version":version,
-        "supportedInterfaces":[{"url":format!("http://{addr}{PATH}"),
+        "supportedInterfaces":[{"url":format!("http://{authority}{PATH}"),
             "protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
         "capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
         "skills":[{"id":SKILL,"name":"Summarize a pull request",

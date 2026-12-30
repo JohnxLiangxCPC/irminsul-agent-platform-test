@@ -1,76 +1,259 @@
-# P03-B isolated test registration only. No live identity or gateway credentials.
-x-restricted: &restricted
-  profiles: [portal]
+# Select a single mode. Use preflight with exactly the same Compose options.
+x-env: &env
+  IRMINSUL_MODE: ${IRMINSUL_MODE:-unset}
+  BOUNDARY: ${BOUNDARY:-unset}
+  OTEL_TRACES_EXPORTER: "none"
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+  NO_PROXY: "*"
+  no_proxy: "*"
+
+x-app: &app
+  pull_policy: never
   read_only: true
-  # Docker clients can inject host proxies even on private networks.
-  environment:
-    OTEL_TRACES_EXPORTER: "none"
-    HTTP_PROXY: ""
-    HTTPS_PROXY: ""
-    ALL_PROXY: ""
-    http_proxy: ""
-    https_proxy: ""
-    all_proxy: ""
-    NO_PROXY: "*"
-    no_proxy: "*"
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777"]
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   pids_limit: 64
-  mem_limit: 192m
   cpus: 1
-  pull_policy: never
+  mem_limit: 192m
+  stop_grace_period: 30s
+  environment: *env
+
+x-database: &database
+  <<: *env
+  DB_HOST: ${DB_HOST:-}
+
+x-backend: &backend
+  <<: *app
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+      required: false  # Absent in split modes. Every backend independently checks the migration fence.
+  networks: [storage, upstream]
+
+x-health: &health
+  interval: 2s
+  timeout: 4s
+  retries: 12
+  start_period: 40s
+
+x-web: &web
+  <<: *app
+  entrypoint: ["/bin/sh", "-ec", 'test "$$BOUNDARY" = fixture && exec nginx -g "daemon off;"']
+  healthcheck:
+    <<: *health
+    test: ["CMD", "wget", "-Y", "off", "-qO", "/dev/null", "http://127.0.0.1:8080/readyz"]
+
+x-api: &api
+  image: irminsul/api:${API_VERSION:-unset}
+  build:
+    context: ../target/deploy/api
+    target: api
+    args: {VERSION: "${API_VERSION:-unset}"}
 
 services:
-  portal:
-    <<: *restricted
-    image: irminsul/portal:${PORTAL_VERSION:?set PORTAL_VERSION}
+  studio:
+    <<: *web
+    profiles: [full, studio, development]
+    image: irminsul/studio:${STUDIO_VERSION:-unset}
+    build:
+      context: ../target/deploy/studio
+      args: {VERSION: "${STUDIO_VERSION:-unset}"}
     depends_on:
-      portal-api:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${PORTAL_PORT:-8321}:8443"
-    networks: [ingress, portal]
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777
-    secrets: [portal.crt, portal.key]
+      api: {condition: service_healthy}
+    ports: ["127.0.0.1:8310:8443"]
+    networks: [ingress, studio, login]
+    secrets: [studio.crt, studio.key]
+
+  api:
+    <<: [*backend, *api]
+    profiles: [full, studio, development]
+    command: [container, studio]
+    environment:
+      <<: *database
+      SITE_ORIGIN: ${STUDIO_ORIGIN:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      AGENT_URL: ${AGENT_URL:-}
+    networks: [storage, upstream, studio]
+    secrets:
+      - {source: app.db, target: database}
+      - oidc.pub
     healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-qO", "/dev/null", "http://127.0.0.1:8080/readyz"]
-      interval: 2s
-      timeout: 3s
-      retries: 8
+      <<: *health
+      test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8311; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r proto status rest <&3; test \"$$status\" = 200"]
+
+  publisher:
+    <<: *backend
+    profiles: [full, studio, development]
+    image: irminsul/publisher:${PUBLISHER_VERSION:-unset}
+    build:
+      context: ../target/deploy/publisher
+      target: publisher
+      args: {VERSION: "${PUBLISHER_VERSION:-unset}"}
+    command: [container]
+    environment:
+      <<: *database
+      MANAGEMENT_URL: ${MANAGEMENT_URL:-}
+    secrets:
+      - {source: publisher.db, target: database}
+      - management
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/bin/bash", "-ec", 'test -s /tmp/heartbeat && (( $$(date +%s) - $$(stat -c %Y /tmp/heartbeat) < 15 ))']
+
+  portal:
+    <<: *web
+    profiles: [full, portal, development]
+    image: irminsul/portal:${PORTAL_VERSION:-unset}
+    build:
+      context: ../target/deploy/portal
+      args: {VERSION: "${PORTAL_VERSION:-unset}"}
+    depends_on:
+      portal-api: {condition: service_healthy}
+    ports: ["127.0.0.1:8321:8443"]
+    networks: [ingress, portal]
+    secrets: [portal.crt, portal.key]
 
   portal-api:
-    <<: *restricted
-    image: irminsul/api:${PORTAL_API_VERSION:?set PORTAL_API_VERSION}
-    command: [portal-fixture]
-    networks: [portal, storage]
-    secrets: [portal.json]
+    <<: [*backend, *api]
+    profiles: [full, portal, development]
+    command: [container, portal]
+    environment:
+      <<: *database
+      SITE_ORIGIN: ${PORTAL_ORIGIN:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      AGENT_URL: ${AGENT_URL:-}
+    networks: [storage, upstream, portal]
+    secrets:
+      - {source: portal.db, target: database}
+      - oidc.pub
+      - agent
     healthcheck:
+      <<: *health
+      test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8322; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r proto status rest <&3; test \"$$status\" = 200"]
+
+  agent-runtime:
+    <<: *backend
+    profiles: [full, runtime, development]
+    image: irminsul/agent-runtime:${RUNTIME_VERSION:-unset}
+    build:
+      context: ../target/deploy/agent-runtime
+      target: agent-runtime
+      args: {VERSION: "${RUNTIME_VERSION:-unset}"}
+    command: [container]
+    environment:
+      <<: *database
+      LLM_URL: ${LLM_URL:-}
+      MCP_URL: ${MCP_URL:-}
+    secrets:
+      - {source: runtime.db, target: database}
+      - ingress
+      - version
+      - workload
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8320; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r proto status rest <&3; test \"$$status\" = 200"]
+
+  postgres:
+    profiles: [full, development]
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: "70:70"
+    environment:
+      <<: *env
+      POSTGRES_DB: irminsul
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres.db
+    secrets: [postgres.db, app.db, portal.db, publisher.db, runtime.db, migrator.db]
+    networks: [storage]
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-irminsul.sh:ro
+    mem_limit: 384m
+    pids_limit: 128
+    cpus: 2
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres", "-d", "irminsul"]
+
+  migrate:
+    <<: *app
+    profiles: [full, development]
+    image: irminsul/api:${API_VERSION:-unset}
+    command: [migrate]
+    environment: *database
+    networks: [storage]
+    secrets:
+      - {source: migrator.db, target: database}
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  mock-gateway:
+    <<: *app
+    profiles: [development]
+    image: irminsul/mock-gateway:${FIXTURE_VERSION:-unset}
+    build:
+      context: ../target/deploy/mock-gateway
+      target: mock-gateway
+      args: {VERSION: "${FIXTURE_VERSION:-unset}"}
+    networks: [upstream]
+    secrets: [agent, management, workload, ingress]
+    healthcheck:
+      <<: *health
       test:
         - CMD
         - /bin/bash
         - -ec
         - |
-          exec 3<>/dev/tcp/127.0.0.1/8322
-          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
-          read -r protocol code rest <&3
-          test "$$code" = 200
-      interval: 2s
-      timeout: 4s
-      retries: 8
+          for port in 8401 8402 8403 8404; do
+            exec 3<>/dev/tcp/127.0.0.1/$$port
+            printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3
+            read -r proto status rest <&3
+            test "$$status" = 200
+          done
+
+  test-idp:
+    <<: *app
+    profiles: [development]
+    image: irminsul/test-idp:${FIXTURE_VERSION:-unset}
+    build: ../target/deploy/test-idp
+    networks: [upstream, login]
+    secrets: [oidc.key]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-Y", "off", "-qO", "/dev/null", "http://127.0.0.1:8400/readyz"]
 
 networks:
   ingress: {}
-  portal:
-    internal: true
-  storage:
-    external: true
-    name: ${PORTAL_DB_NETWORK:?set the private database network}
+  login: {internal: true}
+  studio: {internal: true}
+  portal: {internal: true}
+  storage: {internal: true}
+  upstream: {internal: true}
+
+volumes:
+  data:
+    name: ${COMPOSE_PROJECT_NAME}_${IRMINSUL_MODE:-unset}_data
 
 secrets:
-  portal.crt:
-    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.crt
-  portal.key:
-    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.key
-  portal.json:
-    file: ${PORTAL_SECRET_DIR:?set the absolute secret directory}/portal.json
+  postgres.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/postgres.db"}
+  app.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/app.db"}
+  publisher.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/publisher.db"}
+  runtime.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/runtime.db"}
+  migrator.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/migrator.db"}
+  portal.db: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/portal.db"}
+  studio.crt: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/studio.crt"}
+  studio.key: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/studio.key"}
+  portal.crt: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/portal.crt"}
+  portal.key: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/portal.key"}
+  agent: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/agent"}
+  management: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/management"}
+  workload: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/workload"}
+  oidc.key: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/oidc.key"}
+  oidc.pub: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/oidc.pub"}
+  ingress: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/ingress"}
+  version: {file: "${SECRET_DIR:-../.deploy/${COMPOSE_PROJECT_NAME}}/version"}
