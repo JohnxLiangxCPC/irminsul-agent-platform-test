@@ -104,6 +104,23 @@ def draft(directory, headers):
             expected=201, body=definition)
 
 
+def skill_import(directory, headers):
+    # Exercise both proxy and API limits using a valid package padded with JSON whitespace.
+    sample = (ROOT / "spec/fixtures/skills/code-review.json").read_bytes()
+    package = sample.ljust(128 * 1024)
+    path = "/api/v1/skills/imports/api"
+    def post(route, payload, status):
+        proof = headers | {"idempotency-key": str(uuid.uuid4()), "content-type": "application/json"}
+        return request("studio", directory, route, proof, expected=status, body=payload)[1]
+    post("/api/v1/agents", package[:65537], 413)
+    post(path, package + b" ", 413)
+    receipt = json.loads(post(path, package, 201))
+    assert receipt["source"] == "api" and receipt["revision"] == 1
+    assert receipt["digest"] == "sha256:1164a13f6398ccb9d526dfee8e1063c8425a1dce3bb5f4e086f1caad4986e940"
+    draft = request("studio", directory, "/api/v1/skills/code-review/draft", headers)[1]
+    assert json.loads(draft)["package"] == json.loads(sample)
+
+
 def submit(directory, headers, expected=202):
     path = "/portal/v1/tasks"
     post = headers | {"content-type": "application/json", "idempotency-key": str(uuid.uuid4())}
@@ -471,8 +488,10 @@ def exercise():
             only_peers()
             studio = independent("studio", authoring)
             draft(directory, studio.sessions["studio"])
+            skill_import(directory, studio.sessions["studio"])
+            assert sql(dev, "SELECT count(*) FROM irminsul.skill_candidates") == "1"
             assert sql(dev, "SELECT count(*) FROM irminsul.drafts") == "1"
-            print("Studio saved one draft without a runtime or Portal", flush=True)
+            print("Studio saved an Agent draft and a 128 KiB Skill without a runtime or Portal", flush=True)
         with ExitStack() as split:
             only_peers()
             independent("runtime", split)
