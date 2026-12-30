@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/publisher", "crates/publication", "apps/agent-runtime", "crates/a2a", "apps/api", "crates/contracts", "crates/celestia-client", "crates/definition", "crates/executor", "crates/memory", "crates/storage", "tests/mock-gateway"]
+members = ["apps/publisher", "crates/publication", "apps/agent-runtime", "crates/a2a", "apps/api", "crates/contracts", "crates/celestia-client", "crates/definition", "crates/executor", "crates/memory", "crates/skills", "crates/storage", "tests/mock-gateway"]
 resolver = "3"
 
 [workspace.package]

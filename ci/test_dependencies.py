@@ -45,6 +45,11 @@ class Boundaries(unittest.TestCase):
         crate(self.root / "contracts", "contracts")
         self.check()
 
+    def test_skill_packages_cannot_access_storage(self):
+        crate(self.root, "skills", '[dependencies]\nstorage = { path = "storage" }')
+        crate(self.root / "storage", "storage")
+        self.check("skills -> storage: forbidden internal dependency")
+
     def test_sibling_with_common_prefix(self):
         crate(self.root, "api", '[dependencies]\nshared = { path = "../repo-other" }')
         crate(self.root.parent / "repo-other", "shared")

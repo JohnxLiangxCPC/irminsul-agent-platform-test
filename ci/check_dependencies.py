@@ -12,6 +12,7 @@ ALLOWED_INTERNAL = {
     "memory": {"contracts"},
     "executor": {"contracts", "definition"},
     "publication": {"contracts", "definition"},
+    "skills": {"definition"},
 }
 ADAPTERS = {"celestia-client", "storage", "a2a"}
 

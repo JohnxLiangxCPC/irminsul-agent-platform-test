@@ -28,9 +28,14 @@ static FORBIDDEN: LazyLock<Regex> = LazyLock::new(|| {
     .expect("credential pattern is valid")
 });
 
+/// Match common inline credentials and URLs in decoded author input.
+pub fn sensitive_text(text: &str) -> bool {
+    FORBIDDEN.is_match(text)
+}
+
 fn forbidden(value: &Value) -> bool {
     match value {
-        Value::String(text) => FORBIDDEN.is_match(text),
+        Value::String(text) => sensitive_text(text),
         Value::Object(fields) => fields.values().any(forbidden),
         Value::Array(items) => items.iter().any(forbidden),
         _ => false,

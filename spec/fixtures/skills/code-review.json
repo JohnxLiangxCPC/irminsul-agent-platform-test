@@ -1,0 +1,23 @@
+{
+  "apiVersion": "irminsul.celestia.dev/v1",
+  "kind": "Skill",
+  "metadata": {
+    "name": "code-review",
+    "version": "1.2.0",
+    "changeSummary": "Add a checklist for reviewing retry changes."
+  },
+  "spec": {
+    "tools": [{ "namespace": "engineering", "name": "github__read_pr", "effect": "read" }],
+    "references": ["references/checklist.md"]
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "# Review a pull request\n\nUse the [checklist](references/checklist.md). Report findings with file and line numbers.\n"
+    },
+    {
+      "path": "references/checklist.md",
+      "content": "# Retry checklist\n\n- Check the attempt limit.\n- Check whether a retry can repeat a write.\n"
+    }
+  ]
+}

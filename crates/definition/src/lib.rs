@@ -3,8 +3,8 @@
 
 mod agent;
 
-pub use agent::parse as parse_draft;
 pub use agent::{Agent, Limits, Memory, Metadata, Model, SCHEMA, Spec, Tool};
+pub use agent::{parse as parse_draft, sensitive_text};
 use contracts::catalog::{Catalog, Effect, ProjectScope};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
