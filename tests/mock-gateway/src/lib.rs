@@ -2,6 +2,7 @@
 //! Only the test harness has access to controls. Routers expose no control endpoints.
 
 mod agent;
+mod catalog;
 mod inference;
 mod management;
 
@@ -56,6 +57,8 @@ struct World {
     faults: HashMap<Operation, VecDeque<Fault>>,
     tasks: Vec<agent::Task>,
     registrations: Vec<management::Registration>,
+    pages: catalog::Pages,
+    changed_schema: bool,
     read_revoked: bool,
     text_only: bool,
     no_delegation: bool,
@@ -122,11 +125,15 @@ impl Fixture {
     }
 
     pub fn revoke_read(&self) {
-        self.0.lock().unwrap().read_revoked = true;
+        let mut world = self.0.lock().unwrap();
+        world.read_revoked = true;
+        world.pages.invalidate();
     }
 
     pub fn disable_tool_calling(&self) {
-        self.0.lock().unwrap().text_only = true;
+        let mut world = self.0.lock().unwrap();
+        world.text_only = true;
+        world.pages.invalidate();
     }
 
     pub fn disable_delegation(&self) {

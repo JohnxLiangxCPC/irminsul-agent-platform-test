@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -22,10 +22,21 @@ pub(super) fn mcp() -> Router<Fixture> {
     Router::new().route("/mcp/engineering", post(rpc))
 }
 
-async fn models(State(f): State<Fixture>, h: HeaderMap) -> Response {
+async fn models(State(f): State<Fixture>, h: HeaderMap, RawQuery(query): RawQuery) -> Response {
     f.respond(Operation::ListModels, |world| {
-        actor(&h)?;
-        Ok(json!({"object":"list","data":[{"id":MODEL,"toolCalling":!world.text_only}]}))
+        let user = actor(&h)?;
+        let cursor = query
+            .as_deref()
+            .map(|q| q.strip_prefix("cursor=").ok_or(StatusCode::BAD_REQUEST))
+            .transpose()?;
+        if let Some(next) = world.pages.next(Operation::ListModels, &h, cursor)? {
+            return Ok(json!({"object":"list","data":[],"nextCursor":next}));
+        }
+        let mut data = vec![];
+        if user == "alice" {
+            data.push(json!({"id":MODEL,"toolCalling":!world.text_only,"maxOutputTokens":1024}));
+        }
+        Ok(json!({"object":"list","data":data}))
     })
 }
 
@@ -42,6 +53,9 @@ fn call(task: &str, merge: bool) -> Value {
 async fn chat(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) -> Response {
     f.respond(Operation::Chat, |world| {
         let task = world.delegated_task(&h)?;
+        if actor(&h)? != "alice" {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if req["model"] != MODEL || req["stream"] == true {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -93,20 +107,23 @@ async fn rpc(State(f): State<Fixture>, h: HeaderMap, Json(req): Json<Value>) -> 
             Operation::Initialize => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},
                 "serverInfo":{"name":"synthetic","version":crate::REVISION}}),
             Operation::ListTools => {
-                if !params["cursor"].is_null() {
-                    return Err(StatusCode::BAD_REQUEST);
+                let cursor = params.get("cursor").map(|c| c.as_str().ok_or(StatusCode::BAD_REQUEST)).transpose()?;
+                if let Some(next) = world.pages.next(Operation::ListTools, &h, cursor)? {
+                    json!({"tools":[], "nextCursor":next})
+                } else {
+                    let mut tools = vec![];
+                    if !world.read_revoked && actor(&h)? == "alice" {
+                        let minimum = if world.changed_schema { 2 } else { 1 };
+                        tools.push(json!({"name":READ_TOOL, "effect":"read", "targetId":"fixture-pr-read",
+                            "inputSchema":{"type":"object","additionalProperties":false,
+                                "required":["number"],"properties":{"number":{"type":"integer","minimum":minimum}}}}));
+                    }
+                    json!({"tools":tools})
                 }
-                let mut tools = vec![];
-                if !world.read_revoked {
-                    tools.push(json!({"name":READ_TOOL, "effect":"read",
-                        "inputSchema":{"type":"object","additionalProperties":false,
-                            "required":["number"],"properties":{"number":{"type":"integer","minimum":1}}}}));
-                }
-                json!({"tools":tools})
             }
             Operation::CallTool => {
                 world.delegated_task(&h)?;
-                if world.read_revoked || params["name"] != READ_TOOL {
+                if actor(&h)? != "alice" || world.read_revoked || params["name"] != READ_TOOL {
                     return Err(StatusCode::FORBIDDEN);
                 }
                 if params["arguments"] != json!({"number":123}) {

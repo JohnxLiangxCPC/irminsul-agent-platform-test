@@ -257,6 +257,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "celestia-client"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "contracts",
+ "definition",
+ "http",
+ "jsonschema",
+ "mock-gateway",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
