@@ -18,6 +18,8 @@ jobs:
         run: python3 ci/check_dependencies.py
       - name: Test dependency policy with offline fixtures
         run: python3 ci/test_dependencies.py
+      - name: Check compatibility evidence and schema drift with synthetic inputs
+        run: python3 -B ci/test_compatibility.py
       - run: cargo check --workspace --locked
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
