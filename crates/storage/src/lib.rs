@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod delivery;
 pub mod drafts;
+pub mod previews;
 pub mod releases;
 pub mod runtime;
 

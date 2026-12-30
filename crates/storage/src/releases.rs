@@ -245,6 +245,19 @@ impl ScopedTx {
                 if job.rows_affected() != 1 {
                     return Err(Error::Conflict);
                 }
+                let issued = sqlx::query(
+                    "INSERT INTO irminsul.previews
+                      (tenant_id,project_id,id,job_id,version_id,definition_digest,connection_id,subject_id,expires_at)
+                     SELECT j.tenant_id,j.project_id,j.deployment_id,j.id,a.version_id,a.definition_digest,$4,'alice',
+                       floor(extract(epoch FROM least(a.expires_at,j.queued_at+interval '15 minutes')))::bigint
+                     FROM irminsul.release_jobs j JOIN irminsul.approvals a
+                       ON (a.tenant_id,a.project_id,a.id)=(j.tenant_id,j.project_id,j.approval_id)
+                     WHERE j.tenant_id=$1 AND j.project_id=$2 AND j.id=$3",
+                ).bind(&scope.tenant).bind(&scope.project).bind(event).bind(connection)
+                    .execute(&mut *self.tx).await?;
+                if issued.rows_affected() != 1 {
+                    return Err(Error::IncompleteWrite);
+                }
                 Receipt::Queued(event)
             }
         };

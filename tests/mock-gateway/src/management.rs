@@ -36,6 +36,7 @@ pub(super) struct Registration {
     status: &'static str,
     revision: usize,
     nodes: Vec<Value>,
+    expires_at: Option<i64>,
 }
 
 impl Registration {
@@ -82,6 +83,7 @@ async fn register(
             status: "registered",
             revision: world.registrations.len() + 1,
             nodes: Vec::new(),
+            expires_at: None,
         };
         let result = registration.view();
         world.registrations.push(registration);
@@ -117,7 +119,7 @@ impl Fixture {
     }
 }
 
-fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, card: Option<Value>) -> Response {
+fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, body: Value) -> Response {
     f.respond(op, |world| {
         publisher(&h)?;
         let r = world
@@ -125,16 +127,26 @@ fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, card: Option<Va
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or(StatusCode::NOT_FOUND)?;
+        let card = body.get("agentCard");
         if op == Operation::Validate
             && r.candidate.name.starts_with("pr-summarizer-preview-")
-            && (card.is_none() || card != world.runtime_card)
+            && (card.is_none() || card != world.runtime_card.as_ref())
         {
             return Err(StatusCode::CONFLICT);
         }
         match (op, r.status) {
             (Operation::Status, _) => (),
             (Operation::Validate, "registered" | "validated") => r.status = "validated",
-            (Operation::Publish, "validated" | "pending") => r.status = "pending",
+            (Operation::Publish, "validated" | "pending") => {
+                if r.candidate.name.starts_with("pr-summarizer-preview-") {
+                    let expiry = body["expiresAt"].as_i64().ok_or(StatusCode::BAD_REQUEST)?;
+                    if r.expires_at.is_some_and(|old| old != expiry) {
+                        return Err(StatusCode::CONFLICT);
+                    }
+                    r.expires_at = Some(expiry);
+                }
+                r.status = "pending";
+            }
             _ => return Err(StatusCode::CONFLICT),
         }
         Ok(r.view())
@@ -142,7 +154,7 @@ fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, card: Option<Va
 }
 
 async fn status(State(f): State<Fixture>, h: HeaderMap, Path(id): Path<String>) -> Response {
-    revision(f, h, id, Operation::Status, None)
+    revision(f, h, id, Operation::Status, Value::Null)
 }
 
 async fn validate(
@@ -151,15 +163,45 @@ async fn validate(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    revision(
-        f,
-        h,
-        id,
-        Operation::Validate,
-        body.get("agentCard").cloned(),
-    )
+    revision(f, h, id, Operation::Validate, body)
 }
 
-async fn publish(State(f): State<Fixture>, h: HeaderMap, Path(id): Path<String>) -> Response {
-    revision(f, h, id, Operation::Publish, None)
+async fn publish(
+    State(f): State<Fixture>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    revision(f, h, id, Operation::Publish, body)
+}
+
+impl crate::World {
+    pub(super) fn permits(&self, pin: &contracts::rollout::PreviewPin) -> bool {
+        use contracts::rollout::NODES;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        if now.as_millis() + u128::from(self.now_ms) >= pin.expires_at.max(0) as u128 * 1000 {
+            return false;
+        }
+        self.registrations.iter().any(|r| {
+            r.id == pin.registration_id
+                && r.status == "pending"
+                && r.key == pin.job_id.to_string()
+                && r.candidate.name == pin.name()
+                && r.candidate.digest == pin.digest
+                && r.revision as i64 == pin.revision
+                && r.expires_at == Some(pin.expires_at)
+                && r.nodes.len() == NODES.len()
+                && NODES.iter().all(|name| {
+                    r.nodes.iter().any(|n| {
+                        n["node"] == *name
+                            && n["accepted"] == true
+                            && n["digest"] == pin.digest
+                            && n["revision"] == pin.revision
+                    })
+                })
+        })
+    }
 }

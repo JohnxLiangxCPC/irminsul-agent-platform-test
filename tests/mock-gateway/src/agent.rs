@@ -25,6 +25,7 @@ pub(super) fn routes() -> Router<Fixture> {
 struct Request {
     agent: String,
     input: String,
+    preview: Option<contracts::rollout::PreviewPin>,
 }
 
 pub(super) struct Task {
@@ -36,22 +37,48 @@ pub(super) struct Task {
     cancelled: bool,
     dispatch_closed: bool,
     runtime_id: Option<String>,
+    route_version: Option<String>,
 }
 
 impl Task {
     fn view(&self) -> Value {
-        json!({"id": self.id, "agent": self.request.agent, "createdAtMs": self.created_ms,
-            "status": if self.cancelled { "cancelled" } else { "submitted" }})
+        let mut result = json!({"id": self.id, "agent": self.request.agent, "createdAtMs": self.created_ms,
+            "status": if self.cancelled { "cancelled" } else { "submitted" }});
+        if let Some(pin) = &self.request.preview {
+            result["preview"] = json!(pin);
+            result["operation"] = json!(self.key);
+        }
+        result
     }
 }
 
 impl World {
-    fn task(&mut self, headers: &HeaderMap, id: &str) -> Result<&mut Task, StatusCode> {
+    fn task(
+        &mut self,
+        headers: &HeaderMap,
+        id: &str,
+        route: Option<&PrivateRoute>,
+    ) -> Result<&mut Task, StatusCode> {
         let owner = actor(headers)?;
-        self.tasks
-            .iter_mut()
-            .find(|t| t.owner == owner && t.id == id)
-            .ok_or(StatusCode::NOT_FOUND)
+        let position = self
+            .tasks
+            .iter()
+            .position(|t| {
+                t.owner == owner
+                    && t.id == id
+                    && t.route_version.as_deref() == route.map(|r| r.version.as_str())
+                    && t.request.preview.is_some() == route.is_some_and(|r| r.preview)
+            })
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if self.tasks[position]
+            .request
+            .preview
+            .as_ref()
+            .is_some_and(|p| !self.permits(p))
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(&mut self.tasks[position])
     }
 
     pub(super) fn delegated_task(&self, headers: &HeaderMap) -> Result<&str, StatusCode> {
@@ -63,7 +90,11 @@ impl World {
         self.tasks
             .iter()
             .find(|t| {
-                Some(t.id.as_str()) == id && t.owner == owner && !t.cancelled && !t.dispatch_closed
+                Some(t.id.as_str()) == id
+                    && t.owner == owner
+                    && !t.cancelled
+                    && !t.dispatch_closed
+                    && t.request.preview.as_ref().is_none_or(|p| self.permits(p))
             })
             .map(|t| t.id.as_str())
             .ok_or(StatusCode::FORBIDDEN)
@@ -90,17 +121,28 @@ async fn submit(
         if route.is_some() && (owner != "alice" || world.no_delegation) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let task = if let Some(t) = world
-            .tasks
-            .iter()
-            .find(|t| t.owner == owner && t.key == key)
-        {
+        let binding = route.as_ref().map(|r| &r.0);
+        match (&req.preview, binding) {
+            (Some(pin), Some(r))
+                if r.preview
+                    && pin.version_id.to_string() == r.version
+                    && req.agent == pin.name()
+                    && world.permits(pin) => {}
+            (None, r) if r.is_none_or(|r| !r.preview) && req.agent == AGENT => (),
+            (None, _) => return Err(StatusCode::BAD_REQUEST),
+            _ => return Err(StatusCode::NOT_FOUND),
+        }
+        let task = if let Some(t) = world.tasks.iter().find(|t| {
+            t.owner == owner
+                && t.key == key
+                && t.route_version.as_deref() == binding.map(|r| r.version.as_str())
+        }) {
             if t.request != req {
                 return Err(StatusCode::CONFLICT);
             }
             t
         } else {
-            if req.agent != AGENT || req.input.trim().is_empty() {
+            if req.input.trim().is_empty() {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let i = world.tasks.len();
@@ -113,6 +155,7 @@ async fn submit(
                 cancelled: false,
                 dispatch_closed: false,
                 runtime_id: None,
+                route_version: binding.map(|r| r.version.clone()),
             });
             &world.tasks[i]
         };
@@ -121,14 +164,15 @@ async fn submit(
                 task.id.clone(),
                 task.owner.clone(),
                 task.request.input.clone(),
+                task.request.preview.as_ref().map(|p| p.expires_at),
             ));
         }
         Ok(task.view())
     });
     // LostReply runs the admission callback but drops the acknowledgement.
     // Forward admitted work even when that reply will be a timeout.
-    if let (Some(Extension(route)), Some((id, owner, text))) = (route, pending)
-        && let Err(status) = route.forward(&f, id, owner, text).await
+    if let (Some(Extension(route)), Some((id, owner, text, expiry))) = (route, pending)
+        && let Err(status) = route.forward(&f, id, owner, text, expiry).await
     {
         return ([("x-fixture-revision", crate::REVISION)], status).into_response();
     }
@@ -136,12 +180,14 @@ async fn submit(
 }
 
 async fn task(State(f): State<Fixture>, Path(id): Path<String>, h: HeaderMap) -> Response {
-    f.respond(Operation::GetTask, |world| Ok(world.task(&h, &id)?.view()))
+    f.respond(Operation::GetTask, |world| {
+        Ok(world.task(&h, &id, None)?.view())
+    })
 }
 
 async fn cancel(State(f): State<Fixture>, Path(id): Path<String>, h: HeaderMap) -> Response {
     f.respond(Operation::CancelTask, |world| {
-        let task = world.task(&h, &id)?;
+        let task = world.task(&h, &id, None)?;
         task.cancelled = true;
         Ok(task.view())
     })

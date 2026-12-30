@@ -33,3 +33,21 @@ pub struct Registration {
     pub revision: i64,
     pub nodes: Vec<NodeAck>,
 }
+
+/// Server-side binding forwarded only to the private Agent Gateway.
+#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PreviewPin {
+    pub job_id: uuid::Uuid,
+    pub version_id: uuid::Uuid,
+    pub registration_id: String,
+    pub revision: i64,
+    pub digest: String,
+    pub expires_at: i64,
+}
+
+impl PreviewPin {
+    pub fn name(&self) -> String {
+        format!("pr-summarizer-preview-{}", self.version_id)
+    }
+}

@@ -131,9 +131,11 @@ name = "api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "celestia-client",
  "clap",
  "contracts",
  "definition",
+ "serde",
  "serde_json",
  "sqlx",
  "storage",
@@ -1521,6 +1523,9 @@ dependencies = [
 name = "publisher"
 version = "0.1.0"
 dependencies = [
+ "a2a",
+ "agent-runtime",
+ "api",
  "axum",
  "celestia-client",
  "contracts",
@@ -1531,6 +1536,7 @@ dependencies = [
  "hyper-util",
  "mock-gateway",
  "publication",
+ "ring",
  "serde_json",
  "sqlx",
  "storage",

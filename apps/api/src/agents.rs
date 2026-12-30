@@ -46,7 +46,7 @@ pub fn router(pool: PgPool) -> Router {
         .with_state(pool)
 }
 
-struct Caller(Identity);
+pub(crate) struct Caller(pub Identity);
 
 impl FromRequestParts<PgPool> for Caller {
     type Rejection = StatusCode;
@@ -70,7 +70,7 @@ impl Caller {
     }
 }
 
-fn key(headers: &HeaderMap) -> Result<&str, StatusCode> {
+pub(crate) fn key(headers: &HeaderMap) -> Result<&str, StatusCode> {
     let mut values = headers.get_all("idempotency-key").iter();
     let key = values
         .next()
@@ -101,7 +101,7 @@ fn expected(headers: &HeaderMap, agent_id: Uuid) -> Result<Revision, StatusCode>
     Ok(Revision { agent_id, revision })
 }
 
-fn status(error: Error) -> StatusCode {
+pub(crate) fn status(error: Error) -> StatusCode {
     match error {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Forbidden => StatusCode::FORBIDDEN,
@@ -110,7 +110,7 @@ fn status(error: Error) -> StatusCode {
         Error::Definition(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Error::InvalidKey => StatusCode::BAD_REQUEST,
         Error::UnsafeRole | Error::Database(_) | Error::IncompleteWrite | Error::CorruptVersion => {
-            eprintln!("draft storage or integrity check failed");
+            eprintln!("API storage or integrity check failed");
             StatusCode::SERVICE_UNAVAILABLE
         }
     }

@@ -46,7 +46,7 @@ async fn request<T: Transport>(
         }
         Phase::Publish => {
             client
-                .publish_private(id()?, &format!("{key}-publish"))
+                .publish_private(id()?, a.expires_at(), &format!("{key}-publish"))
                 .await
         }
         Phase::Status => client.registration(id()?).await,

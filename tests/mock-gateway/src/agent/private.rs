@@ -16,13 +16,29 @@ use tower::ServiceExt;
 #[derive(Clone)]
 pub(super) struct PrivateRoute {
     runtime: Router,
-    version: String,
+    pub(super) version: String,
+    pub(super) preview: bool,
     key: hmac::Key,
 }
 
 impl Fixture {
     pub fn private_agent(&self, runtime: Router, version: String, key: [u8; 32]) -> Router {
+        self.private_router(runtime, version, key, false)
+    }
+
+    pub fn preview_agent(&self, runtime: Router, version: String, key: [u8; 32]) -> Router {
+        self.private_router(runtime, version, key, true)
+    }
+
+    fn private_router(
+        &self,
+        runtime: Router,
+        version: String,
+        key: [u8; 32],
+        preview: bool,
+    ) -> Router {
         let route = PrivateRoute {
+            preview,
             runtime,
             version,
             key: hmac::Key::new(hmac::HMAC_SHA256, &key),
@@ -34,6 +50,7 @@ impl Fixture {
             )
             .route("/api/v1/tasks", post(submit))
             .route("/api/v1/tasks/{id}", get(task))
+            .route("/api/v1/tasks/by-key/{key}", get(lookup))
             .route("/api/v1/tasks/{id}/cancel", post(cancel))
             .layer(Extension(route))
             .with_state(self.clone())
@@ -58,6 +75,7 @@ impl PrivateRoute {
         owner: &str,
         method: &str,
         mut params: Value,
+        expiry: Option<i64>,
     ) -> Result<Value, StatusCode> {
         let bad = StatusCode::BAD_GATEWAY;
         let now = SystemTime::now()
@@ -67,7 +85,7 @@ impl PrivateRoute {
         params["metadata"] = json!({"caller":"agent-gateway","audience":"agent-runtime",
             "tenant":"demo","project":"review","environment":"sandbox",
             "deployment":"review-private","versionId":self.version,
-            "subject":owner,"platformTaskId":id,"expiresAt":now+120});
+            "subject":owner,"platformTaskId":id,"expiresAt":expiry.unwrap_or(i64::MAX).min(now as i64+120)});
         let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string();
         let signed = format!("POST /a2a/pr-summarizer\nA2A-Version: 1.0\n{body}");
         let signature = hex::encode(hmac::sign(&self.key, signed.as_bytes()).as_ref());
@@ -97,11 +115,12 @@ impl PrivateRoute {
         id: String,
         owner: String,
         input: String,
+        expiry: Option<i64>,
     ) -> Result<(), StatusCode> {
         let bad = StatusCode::BAD_GATEWAY;
         let result=self.rpc(&id,&owner,"SendMessage",json!({
             "message":{"messageId":format!("message-{id}"),"role":"ROLE_USER","parts":[{"text":input}]}
-        })).await?;
+        }),expiry).await?;
         let task = &result["task"];
         let upstream = task["id"].as_str().filter(|s| !s.is_empty()).ok_or(bad)?;
         if task["status"]["state"] != "TASK_STATE_SUBMITTED"
@@ -159,21 +178,26 @@ async fn control(
         if world.no_delegation {
             return Err(StatusCode::FORBIDDEN);
         }
-        let task = world.task(&h, &id)?;
+        let task = world.task(&h, &id, Some(&route))?;
         let upstream = task
             .runtime_id
             .clone()
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        pending = Some((task.owner.clone(), upstream));
+        pending = Some((
+            task.owner.clone(),
+            upstream,
+            task.request.preview.as_ref().map(|p| p.expires_at),
+        ));
         Ok(task.view())
     });
-    let Some((owner, upstream)) = pending else {
+    let Some((owner, upstream, expiry)) = pending else {
         return response;
     };
     let method = if cancel { "CancelTask" } else { "GetTask" };
     let result = async {
         let task = route
-            .rpc(&id, &owner, method, json!({"id":upstream}))
+            .clone()
+            .rpc(&id, &owner, method, json!({"id":upstream}), expiry)
             .await?;
         let bad = StatusCode::BAD_GATEWAY;
         if task["id"] != upstream || task["contextId"] != upstream {
@@ -195,7 +219,7 @@ async fn control(
         if world.no_delegation {
             return Err(StatusCode::FORBIDDEN);
         }
-        let record = world.task(&h, &id)?;
+        let record = world.task(&h, &id, Some(&route))?;
         if record.runtime_id.as_deref() != Some(&upstream) {
             return Err(bad);
         }
@@ -241,4 +265,32 @@ async fn control(
         reply,
     )
         .into_response()
+}
+
+async fn lookup(
+    State(f): State<Fixture>,
+    Extension(route): Extension<PrivateRoute>,
+    Path(key): Path<String>,
+    h: HeaderMap,
+) -> Response {
+    f.respond(Operation::GetTask, |world| {
+        if world.no_delegation || !route.preview {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let owner = crate::actor(&h)?;
+        let id = world
+            .tasks
+            .iter()
+            .find(|t| {
+                t.owner == owner
+                    && t.key == key
+                    && t.runtime_id.is_some()
+                    && t.route_version.as_deref() == Some(route.version.as_str())
+                    && t.request.preview.is_some()
+            })
+            .ok_or(StatusCode::NOT_FOUND)?
+            .id
+            .clone();
+        Ok(world.task(&h, &id, Some(&route))?.view())
+    })
 }

@@ -37,6 +37,7 @@ struct Job {
     attempt_id: Option<Uuid>,
     busy: bool,
     valid: bool,
+    expires_at: i64,
     registration_id: Option<String>,
     revision: Option<i64>,
     deployment_id: Uuid,
@@ -59,6 +60,9 @@ impl Attempt {
     }
     pub fn reconcile(&self) -> bool {
         self.reconcile
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.snapshot.expires_at
     }
     pub fn registration_id(&self) -> Option<&str> {
         self.snapshot.registration_id.as_deref()
@@ -98,9 +102,10 @@ impl ScopedTx {
         sqlx::query_as(
             "SELECT j.state,j.phase,j.attempt_id,j.registration_id,j.revision,j.deployment_id,
                 coalesce(j.lease_until > clock_timestamp(),false) AS busy,
-                a.expires_at > clock_timestamp() AS valid,
+                a.expires_at > clock_timestamp() AND p.expires_at>extract(epoch FROM clock_timestamp()) AS valid,p.expires_at,
                 d.version_id,d.review_digest,d.manifest
              FROM irminsul.release_jobs j
+             JOIN irminsul.previews p ON (p.tenant_id,p.project_id,p.job_id)=(j.tenant_id,j.project_id,j.id)
              JOIN irminsul.deployments d ON (d.tenant_id,d.project_id,d.id)=(j.tenant_id,j.project_id,j.deployment_id)
              JOIN irminsul.approvals a ON (a.tenant_id,a.project_id,a.id)=(j.tenant_id,j.project_id,j.approval_id)
              WHERE j.tenant_id=$1 AND j.project_id=$2 AND j.id=$3 AND a.approved_by=$4
@@ -302,7 +307,13 @@ impl ReleaseStore<'_> {
             .bind(current.deployment_id)
             .execute(&mut *tx.tx)
             .await?;
-            if changed.rows_affected() != 1 {
+            let projected=sqlx::query(
+                "UPDATE irminsul.previews p SET state=$1,registration_id=j.registration_id,revision=j.revision
+                 FROM irminsul.release_jobs j WHERE (p.tenant_id,p.project_id,p.job_id)=(j.tenant_id,j.project_id,j.id)
+                 AND p.tenant_id=$2 AND p.project_id=$3 AND p.job_id=$4 AND p.state='pending'",
+            ).bind(next).bind(&scope.tenant).bind(&scope.project).bind(attempt.job)
+                .execute(&mut *tx.tx).await?;
+            if projected.rows_affected() != 1 || changed.rows_affected() != 1 {
                 return Err(Error::Conflict);
             }
         }

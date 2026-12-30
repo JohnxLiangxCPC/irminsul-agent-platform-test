@@ -1,3 +1,6 @@
+#[path = "preview.rs"]
+mod preview;
+
 use super::*;
 use axum::{
     Router,
@@ -36,6 +39,12 @@ async fn dispatch(pool: &PgPool, job: Uuid, address: &str) -> Result<String, ()>
 }
 
 async fn hidden(f: &Fixture, v: Uuid) {
+    public_denied(f, v).await;
+    assert_eq!(f.attempts(Chat) + f.attempts(CallTool), 0);
+}
+
+async fn public_denied(f: &Fixture, v: Uuid) {
+    let before = (f.attempts(Chat), f.attempts(CallTool));
     let response = f
         .agent()
         .oneshot(
@@ -67,7 +76,7 @@ async fn hidden(f: &Fixture, v: Uuid) {
             .unwrap();
         assert!(response.status().is_client_error());
     }
-    assert_eq!(f.attempts(Chat) + f.attempts(CallTool), 0);
+    assert_eq!((f.attempts(Chat), f.attempts(CallTool)), before);
 }
 
 #[sqlx::test(migrator = "storage::MIGRATOR")]

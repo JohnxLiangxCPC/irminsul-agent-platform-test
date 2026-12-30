@@ -56,6 +56,59 @@ impl<T: Transport> UserClient<T> {
         Ok(Self(Session::fixture(grant, Audience::User, transport)?))
     }
 
+    pub fn access(&self) -> &crate::Access {
+        &self.0.grant.access
+    }
+
+    /// A repeated operation reads the original gateway reference. It can never
+    /// generate another task after a lost acknowledgement.
+    pub async fn preview(
+        &self,
+        pin: &contracts::rollout::PreviewPin,
+        key: &str,
+        input: Option<&str>,
+    ) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            id: String,
+            agent: String,
+            operation: String,
+            preview: contracts::rollout::PreviewPin,
+        }
+        let access = self.access();
+        if !identifier(key)
+            || access.environment != "sandbox"
+            || access.connection_ref != "sandbox"
+            || access.scope.tenant != "demo"
+            || access.scope.project != "review"
+            || access.actor != "alice"
+        {
+            return Err(Error::Binding);
+        }
+        let req = match input {
+            Some(input) => Request::post("/api/v1/tasks")
+                .header("idempotency-key", key)
+                .header(CONTENT_TYPE, "application/json")
+                .body(
+                    json!({"agent":pin.name(),"preview":pin,"input":input})
+                        .to_string()
+                        .into_bytes(),
+                ),
+            None => Request::get(format!("/api/v1/tasks/by-key/{key}")).body(Vec::new()),
+        }
+        .map_err(|_| Error::Binding)?;
+        let bytes = self.0.send(Gateway::Agent, req).await?;
+        let task: Receipt = serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
+        if !identifier(&task.id)
+            || task.agent != pin.name()
+            || task.operation != key
+            || task.preview != *pin
+        {
+            return Err(Error::Malformed);
+        }
+        Ok(task.id)
+    }
+
     pub async fn submit(&self, agent: &str, input: &str, key: &str) -> Result<TaskView, Error> {
         if !identifier(agent) || input.trim().is_empty() || !identifier(key) {
             return Err(Error::Binding);

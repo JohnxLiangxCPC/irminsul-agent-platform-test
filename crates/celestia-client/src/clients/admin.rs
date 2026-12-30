@@ -115,7 +115,13 @@ impl<T: Transport> PublisherClient<T> {
             .await
     }
 
-    pub async fn publish_private(&self, id: &str, key: &str) -> Result<Registration, Error> {
-        self.post(&[id, "publish"], json!({}), key).await
+    pub async fn publish_private(
+        &self,
+        id: &str,
+        expires_at: i64,
+        key: &str,
+    ) -> Result<Registration, Error> {
+        self.post(&[id, "publish"], json!({"expiresAt":expires_at}), key)
+            .await
     }
 }
