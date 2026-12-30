@@ -1,0 +1,7 @@
+{
+  "type": "function",
+  "function": {
+    "name": "github__merge_pr",
+    "arguments": "{\"number\":123}"
+  }
+}

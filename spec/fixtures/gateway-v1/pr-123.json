@@ -1,0 +1,9 @@
+{
+  "number": 123,
+  "files": [
+    {
+      "path": "src/retry.rs",
+      "patch": "-const RETRY_LIMIT: u32 = 5;\n+const RETRY_LIMIT: u32 = 3;"
+    }
+  ]
+}
