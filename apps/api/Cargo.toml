@@ -9,7 +9,7 @@ celestia-client = { path = "../../crates/celestia-client" }
 serde = { version = "1", features = ["derive"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "net", "rt", "signal"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "time"] }
 contracts = { path = "../../crates/contracts" }
 definition = { path = "../../crates/definition" }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
@@ -17,6 +17,14 @@ storage = { path = "../../crates/storage" }
 uuid = { version = "1", features = ["serde"] }
 
 serde_json = "1"
+base64 = "0.22"
+ring = "0.17"
+url = "2"
+serde_urlencoded = "0.7"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["process"] }
 tower = { version = "0.5", features = ["util"] }

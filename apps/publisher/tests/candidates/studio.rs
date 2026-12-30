@@ -173,6 +173,11 @@ async fn publish_sample(pool: &PgPool, version: Uuid, digest: &str) -> Uuid {
 }
 
 async fn browser_command(mut app: Router) -> Command {
+    // This preauthenticated harness exercises the editor independently of V17.
+    app = app.route(
+        "/api/v1/me",
+        get(|| async { axum::Json(json!({"displayName":"Test","csrfToken":"fixture-only"})) }),
+    );
     let dashboard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dashboard");
     for (path, file, mime) in [
         ("/", "index.html", "text/html"),

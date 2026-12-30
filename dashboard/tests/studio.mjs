@@ -25,6 +25,9 @@ await context.route("**/*", async route => {
     return route.abort();
   }
   if (url.pathname.startsWith("/api/")) {
+    if (req.method() !== "GET" && req.headers()["x-csrf-token"] !== "fixture-only") {
+      failures.push("missing Studio mutation protection");
+    }
     requests.push({ path: url.pathname, method: req.method(), headers: req.headers(), body: req.postData() });
   }
   return route.continue();
@@ -370,7 +373,8 @@ async function verifyReleases(mode, version) {
     assert.equal(requests.filter(r => r.path.startsWith("/api/v1/releases/")).length, 1);
   }
   for (const r of requests) {
-    assert.match(r.path, /^\/api\/v1\/(releases(\/[a-f0-9-]{36})?|versions\/[a-f0-9-]{36}\/(release-review|releases))$/);
+    if (r.path === "/api/v1/me") assert.equal(r.method, "GET");
+    assert.match(r.path, /^\/api\/v1\/(me|releases(\/[a-f0-9-]{36})?|versions\/[a-f0-9-]{36}\/(release-review|releases))$/);
     assert.ok(!r.headers.authorization);
   }
   assert.deepEqual(failures, []);

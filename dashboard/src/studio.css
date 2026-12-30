@@ -79,6 +79,9 @@ nav svg { width: 21px; height: 21px }
 main { margin-left: var(--rail) }
 .bar { background: white; border-bottom: 1px solid var(--line); padding: 0 3.6%; height: 64px; color: var(--muted); font-size: 13px }
 .bar strong { color: var(--ink) }
+.bar .logout { padding: 5px 10px; flex: none }
+.signin { width: min(90%, 420px); margin: 18vh auto; text-align: center }
+.signin a, .signin button { margin: 20px auto 0 }
 .bar svg { width: 16px }
 .workspace { width: 93%; max-width: 1160px; margin: 32px auto 60px }
 header { justify-content: space-between; margin-bottom: 25px; flex-wrap: wrap }

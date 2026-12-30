@@ -1,5 +1,6 @@
 mod drafts;
 mod evidence;
+mod portal;
 mod sessions;
 
 use super::*;

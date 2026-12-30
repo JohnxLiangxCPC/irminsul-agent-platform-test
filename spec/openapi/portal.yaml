@@ -16,7 +16,7 @@ paths:
         - { name: returnTo, in: query, schema: { type: string, enum: [/, /favorites, /tasks] } }
       responses:
         '303': { description: Navigate to the configured provider }
-        '400': { $ref: '#/components/responses/Denied' }
+        '400': { $ref: '#/components/responses/LoginFailed' }
   /auth/callback:
     get:
       operationId: finishLogin
@@ -28,7 +28,8 @@ paths:
         - { name: error, in: query, schema: { type: string } }
       responses:
         '303': { description: Continue to an approved local path after verification }
-        '400': { $ref: '#/components/responses/Denied' }
+        '400': { $ref: '#/components/responses/LoginFailed' }
+        '403': { $ref: '#/components/responses/LoginFailed' }
   /auth/logout:
     post:
       operationId: logout
@@ -185,6 +186,11 @@ components:
       required: true
       schema: { $ref: '#/components/schemas/TaskRef' }
   responses:
+    LoginFailed:
+      description: Safe recovery page linking back to local sign-in
+      content:
+        text/html:
+          schema: { type: string }
     Denied:
       description: Safe error code without upstream details
       content:

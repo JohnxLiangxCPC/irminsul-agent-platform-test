@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, ShieldAlert } from "lucide-preact";
+import { Session } from "./session";
 import { RetryButton } from "@irminsul/ui";
 import { discover, Failure, type Catalog } from "./api/studio";
 import { Builder } from "./pages/builder";
@@ -43,7 +44,7 @@ function currentPage() {
   return { page, id, task };
 }
 
-function App() {
+function App({ logout }: { logout: () => void }) {
   const [{ page, id, task }, setPage] = useState(currentPage);
   const [catalog, setCatalog] = useState<Catalog>();
   const [status, setStatus] = useState<Status>();
@@ -99,6 +100,7 @@ function App() {
       <div class="bar"><Folder/>{info?.project ?? "Studio"}<ChevronRight/>
         <strong>{pages[page][1]}</strong>
         <span class="badge push"><i/>Sandbox · 模擬環境</span>
+        <button type="button" class="logout" onClick={logout}>登出</button>
       </div>
       <div class="workspace">
         {releases && <Releases/>}
@@ -115,4 +117,4 @@ function App() {
   </>;
 }
 
-render(<App/>, document.getElementById("studio")!);
+render(<Session>{logout => <App logout={logout}/>}</Session>, document.getElementById("studio")!);

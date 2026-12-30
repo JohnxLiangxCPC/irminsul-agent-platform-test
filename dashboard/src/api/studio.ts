@@ -7,7 +7,31 @@ client.setConfig(sessionConfig());
 export class Failure extends Error {
   constructor(readonly status: number) { super("Studio request failed"); }
 }
-client.interceptors.error.use((_, response) => new Failure(response?.status ?? 0));
+client.interceptors.error.use((error, response, request) =>
+  request?.url === location.origin + "/api/v1/me" ? error : new Failure(response?.status ?? 0));
+
+let csrf: string | undefined;
+client.interceptors.request.use(request => {
+  if (csrf && request.method !== "GET") request.headers.set("X-CSRF-Token", csrf);
+  return request;
+});
+
+export async function studioSession() {
+  csrf = undefined;
+  const result = await sdk.readStudioSession();
+  if (result.response?.status === 200 && typeof result.data?.csrfToken === "string") {
+    csrf = result.data.csrfToken;
+  }
+  return result;
+}
+
+export async function logoutStudio() {
+  const token = csrf;
+  csrf = undefined;
+  if (!token) throw new Failure(401);
+  const { response } = await sdk.logoutStudio({ headers: { "X-CSRF-Token": token } });
+  if (response?.status !== 204) throw new Failure(response?.status ?? 0);
+}
 
 const request = { throwOnError: true } as const;
 const key = (id: string) => ({ "Idempotency-Key": id });

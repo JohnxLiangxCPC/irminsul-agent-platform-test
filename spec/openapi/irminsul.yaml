@@ -5,6 +5,43 @@ info:
   description: Same-origin browser operations under a server-verified session and project.
 servers: [{ url: / }]
 paths:
+  /api/v1/me:
+    get:
+      operationId: readStudioSession
+      responses:
+        '200':
+          description: Current Studio session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [displayName, csrfToken]
+                properties:
+                  displayName: { type: string }
+                  csrfToken: { type: string }
+        '401':
+          description: Available organizations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+  /auth/logout:
+    post:
+      operationId: logoutStudio
+      parameters:
+        - { name: X-CSRF-Token, in: header, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Studio session invalidated }
   /api/v1/connections/test:
     post:
       operationId: testConnection

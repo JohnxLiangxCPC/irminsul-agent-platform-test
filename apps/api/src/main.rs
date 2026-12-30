@@ -1,7 +1,15 @@
 use std::{io, net::SocketAddr};
 
 use axum::{Router, http::StatusCode, routing::get};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+use storage::portal::Site;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Mode {
+    Probes,
+    Portal,
+    Studio,
+}
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
@@ -12,6 +20,9 @@ enum Command {
         /// Numeric listen address. Use port 0 for an available port.
         #[arg(long, default_value = "127.0.0.1:8311")]
         bind: SocketAddr,
+        /// Opt in to a test-provider site on loopback. Probes need no credentials.
+        #[arg(long, value_enum, default_value = "probes")]
+        mode: Mode,
     },
 }
 
@@ -47,11 +58,34 @@ fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
-    let Command::Serve { bind } = Command::parse();
+    let Command::Serve { bind, mode } = Command::parse();
+    let app = match mode {
+        Mode::Probes => routes(),
+        Mode::Portal | Mode::Studio => {
+            let invalid =
+                || io::Error::other("invalid test website configuration or database role");
+            if !bind.ip().is_loopback() {
+                return Err(invalid());
+            }
+            let (site, variable) = match mode {
+                Mode::Portal => (Site::Portal, "IRMINSUL_PORTAL_DATABASE_URL"),
+                _ => (Site::Studio, "IRMINSUL_STUDIO_DATABASE_URL"),
+            };
+            let cfg =
+                serde_json::from_str(&std::env::var("IRMINSUL_TEST_OIDC").map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+            let pool = sqlx::PgPool::connect(&std::env::var(variable).map_err(|_| invalid())?)
+                .await
+                .map_err(|_| invalid())?;
+            api::portal::fixture_router(site, pool, cfg)
+                .await
+                .ok_or_else(invalid)?
+        }
+    };
     let shutdown = shutdown_signal()?;
     let listener = TcpListener::bind(bind).await?;
     println!("Listening on {}", listener.local_addr()?);
-    axum::serve(listener, routes())
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
 }
@@ -62,7 +96,7 @@ mod tests {
 
     #[test]
     fn serve_defaults_to_loopback() {
-        let Command::Serve { bind } = Command::try_parse_from(["api", "serve"]).unwrap();
+        let Command::Serve { bind, .. } = Command::try_parse_from(["api", "serve"]).unwrap();
         assert_eq!(bind, SocketAddr::from(([127, 0, 0, 1], 8311)));
     }
 

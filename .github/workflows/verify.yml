@@ -43,5 +43,7 @@ jobs:
           npm run build
       - name: Verify Portal isolation and session UI in Chrome
         run: npm test
+      - name: Verify V17 with separate websites and a test OIDC provider
+        run: ci/with-postgres.sh cargo test --locked -p api --test oidc -- --ignored --nocapture
       - name: Test Studio in Chrome against the isolated API and gateway
         run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture
