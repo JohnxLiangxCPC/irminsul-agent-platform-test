@@ -69,7 +69,7 @@ pub async fn dispatch<T>(
     }
 }
 
-enum Admission {
+pub(crate) enum Admission {
     New,
     Existing(Uuid),
     Conflict,
@@ -77,7 +77,7 @@ enum Admission {
 
 async fn admit(pool: &PgPool, identity: &Identity, intent: &Intent) -> Result<Admission, Error> {
     let mut tx = ScopedTx::begin(pool, identity).await?;
-    let (_, _, role) = intent.action.policy();
+    let (_, action, role) = intent.action.policy();
     let event_id = tx.new_event_id().await?;
     match tx.require_role(role).await {
         Ok(()) => {}
@@ -89,7 +89,14 @@ async fn admit(pool: &PgPool, identity: &Identity, intent: &Intent) -> Result<Ad
         }
         Err(error) => return Err(error),
     }
-    let admission = tx.reserve(intent, event_id).await?;
+    let admission = tx
+        .reserve(
+            action,
+            &intent.operation_id.to_string(),
+            &intent.request_digest,
+            event_id,
+        )
+        .await?;
     match admission {
         Admission::New => {
             tx.append_decision(event_id, intent, Decision::Authorized)
@@ -112,16 +119,20 @@ enum Decision {
 }
 
 impl ScopedTx {
-    async fn new_event_id(&mut self) -> Result<Uuid, Error> {
+    pub(crate) async fn new_event_id(&mut self) -> Result<Uuid, Error> {
         Ok(sqlx::query_scalar("SELECT gen_random_uuid()")
             .fetch_one(&mut *self.tx)
             .await?)
     }
 
-    async fn reserve(&mut self, intent: &Intent, event_id: Uuid) -> Result<Admission, Error> {
+    pub(crate) async fn reserve(
+        &mut self,
+        action: &str,
+        key: &str,
+        digest: &[u8; 32],
+        event_id: Uuid,
+    ) -> Result<Admission, Error> {
         let scope = &self.identity.scope;
-        let (_, action, _) = intent.action.policy();
-        let key = intent.operation_id.to_string();
         let inserted = sqlx::query(
             "INSERT INTO irminsul.idempotency_records
                 (tenant_id, project_id, actor_id, action, request_key, request_digest, response_ref)
@@ -132,8 +143,8 @@ impl ScopedTx {
         .bind(&scope.project)
         .bind(&self.identity.actor)
         .bind(action)
-        .bind(&key)
-        .bind(intent.request_digest.as_slice())
+        .bind(key)
+        .bind(digest.as_slice())
         .bind(event_id.to_string())
         .execute(&mut *self.tx)
         .await?;
@@ -153,7 +164,7 @@ impl ScopedTx {
         .bind(&self.identity.actor)
         .bind(action)
         .bind(key)
-        .bind(intent.request_digest.as_slice())
+        .bind(digest.as_slice())
         .fetch_one(&mut *self.tx)
         .await?;
         Ok(if matches {
@@ -198,6 +209,11 @@ impl ScopedTx {
         if event.rows_affected() != 1 {
             return Err(Error::IncompleteWrite);
         }
+        self.enqueue(event_id).await
+    }
+
+    pub(crate) async fn enqueue(&mut self, event_id: Uuid) -> Result<(), Error> {
+        let scope = &self.identity.scope;
         let pending = sqlx::query(
             "INSERT INTO irminsul.outbox (tenant_id, project_id, event_id) VALUES ($1, $2, $3)",
         )

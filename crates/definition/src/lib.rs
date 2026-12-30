@@ -3,6 +3,7 @@
 
 mod agent;
 
+pub use agent::parse as parse_draft;
 pub use agent::{Agent, Limits, Memory, Metadata, Model, SCHEMA, Spec, Tool};
 use contracts::catalog::{Catalog, Effect, ProjectScope};
 use serde::Serialize;
@@ -133,7 +134,7 @@ pub fn compile(
     let agent = agent::parse(input)?;
     let (tool_schemas, binding) = resolve(&agent.spec, scope, catalog, policy)?;
     let definition = Definition {
-        instruction_revision: hash(agent.spec.instructions.as_bytes()),
+        instruction_revision: content_digest(agent.spec.instructions.as_bytes()),
         runtime_compatibility: "irminsul-runtime/v1",
         tool_schemas,
         agent,
@@ -142,12 +143,13 @@ pub fn compile(
     let snapshot = Snapshot {
         scope: scope.clone(),
         definition,
-        digest: hash(&bytes),
+        digest: content_digest(&bytes),
     };
     Ok((snapshot, binding))
 }
 
-fn hash(bytes: &[u8]) -> String {
+/// Return the V1 digest for the exact serialized content bytes.
+pub fn content_digest(bytes: &[u8]) -> String {
     digest_string(&Sha256::digest(bytes))
 }
 

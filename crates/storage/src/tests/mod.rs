@@ -1,3 +1,4 @@
+mod drafts;
 mod evidence;
 
 use super::*;
@@ -207,6 +208,12 @@ async fn rejected_writes_and_failed_transactions_leave_no_scope(
             "42501",
         ),
         ("alice", "DELETE FROM irminsul.audit_events", "42501"),
+        (
+            "alice",
+            "UPDATE irminsul.draft_changes SET revision = 9",
+            "42501",
+        ),
+        ("alice", "DELETE FROM irminsul.draft_changes", "42501"),
         ("alice", "CREATE TABLE irminsul.forbidden (id int)", "42501"),
     ] {
         let mut scoped = ScopedTx::begin(&app, &principal("north", "review", actor)).await?;

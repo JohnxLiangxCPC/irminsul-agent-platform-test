@@ -3,6 +3,7 @@
 
 pub mod audit;
 pub mod delivery;
+pub mod drafts;
 
 use contracts::catalog::ProjectScope;
 use sqlx::{PgPool, Postgres, Transaction, types::Uuid};
@@ -46,6 +47,18 @@ pub enum Error {
     UnsafeRole,
     #[error("required database write was not applied")]
     IncompleteWrite,
+    #[error("agent resource not found")]
+    NotFound,
+    #[error("draft revision changed")]
+    StaleRevision,
+    #[error("slug, name or request key conflicts with existing state")]
+    Conflict,
+    #[error("invalid idempotency key")]
+    InvalidKey,
+    #[error("frozen content failed verification")]
+    CorruptVersion,
+    #[error(transparent)]
+    Definition(#[from] definition::CompileError),
     #[error("database operation failed")]
     Database(#[from] sqlx::Error),
 }

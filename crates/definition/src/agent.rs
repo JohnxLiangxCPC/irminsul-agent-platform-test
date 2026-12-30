@@ -117,7 +117,9 @@ impl Default for Memory {
     }
 }
 
-pub(crate) fn parse(input: &str) -> Result<Agent, CompileError> {
+/// Validate and normalize a draft without resolving deployment capabilities.
+/// Freezing still requires compilation with a scoped catalog and project policy.
+pub fn parse(input: &str) -> Result<Agent, CompileError> {
     if input.len() > 128 * 1024 {
         return Err(CompileError::InvalidDocument);
     }
