@@ -192,7 +192,8 @@ async fn k01_rejects_invalid_imports_before_staging_at_each_entry(owner: PgPool)
     ] {
         assert_eq!(call(&app, "POST", GIT, None, ONE, forged).await.0, 422);
     }
-    let counts:(i64,i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT
+    let counts:(i64,i64,i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT
+        (SELECT count(*) FROM irminsul.skill_bindings),
         (SELECT count(*) FROM irminsul.skill_drafts),(SELECT count(*) FROM irminsul.skill_candidates),
         (SELECT count(*) FROM irminsul.idempotency_records),(SELECT count(*) FROM irminsul.versions),
         (SELECT count(*) FROM irminsul.runs), (SELECT count(*) FROM irminsul.skill_releases), count(*) FROM irminsul.audit_events e
@@ -200,7 +201,7 @@ async fn k01_rejects_invalid_imports_before_staging_at_each_entry(owner: PgPool)
         WHERE event_type='skill_draft_denied' AND reason_code='invalid_package'
           AND row_to_json(e)::text !~ 'checklist|github__|code-review|skill.json|SKILL.md'")
         .fetch_one(&owner).await.unwrap();
-    assert_eq!(counts, (0, 0, 0, 0, 0, 0, 27));
+    assert_eq!(counts, (0, 0, 0, 0, 0, 0, 0, 27));
     let accepted = call(&app, "POST", UPLOAD, None, ONE, SAMPLE).await;
     assert_eq!(accepted.0, 201);
     assert_eq!(accepted.2["source"], "api");

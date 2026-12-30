@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Irminsul Agent v1.1",
+  "description": "Private draft with exact Skill versions. IDs, digests and permissions are resolved by the server.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "irminsul.celestia.dev/v1.1" },
+    "kind": { "$ref": "agent-v1.json#/properties/kind" },
+    "metadata": { "$ref": "agent-v1.json#/properties/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "instructions", "skillBindings"],
+      "properties": {
+        "model": { "$ref": "agent-v1.json#/properties/spec/properties/model" },
+        "instructions": { "$ref": "agent-v1.json#/properties/spec/properties/instructions" },
+        "tools": { "$ref": "agent-v1.json#/properties/spec/properties/tools" },
+        "limits": { "$ref": "agent-v1.json#/properties/spec/properties/limits" },
+        "memory": { "$ref": "agent-v1.json#/properties/spec/properties/memory" },
+        "skills": { "$ref": "agent-v1.json#/properties/spec/properties/skills" },
+        "skillBindings": {
+          "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version"],
+            "properties": {
+              "name": { "$ref": "agent-v1.json#/$defs/slug" },
+              "version": { "$ref": "skill-package-v1.json#/properties/metadata/properties/version" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

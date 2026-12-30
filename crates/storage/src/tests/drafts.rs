@@ -10,7 +10,7 @@ fn actor(name: &str) -> Identity {
     principal("north", "review", name)
 }
 
-fn catalog() -> Catalog {
+pub(super) fn catalog() -> Catalog {
     Catalog {
         scope: actor("alice").scope,
         connection_ref: "sandbox".into(),

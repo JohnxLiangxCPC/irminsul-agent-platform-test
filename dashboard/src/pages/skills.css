@@ -54,3 +54,11 @@ button.revoke-confirm { color: #fff; background: #a43720; border-color: #a43720 
 .skill-impact textarea { min-height: 90px }
 .revocation-receipt { margin-bottom: 18px; background: #eff9f2 }
 .revocation-receipt h2 { margin-top: 0 }
+.agent-skills fieldset { margin: 0 }
+.agent-skills .warning, .binding-preview { margin-top: 16px }
+.agent-skills .review-entry strong { color: var(--ink); font-size: 14px }
+.agent-skills .review-entry button { padding: 6px 10px }
+.binding-preview .card { padding: 16px; box-shadow: none; border-color: var(--line) }
+.binding-preview .row { flex-wrap: wrap }
+.binding-preview .skill-changes dl { display: grid; grid-template-columns: minmax(0, 1fr) }
+.version .review-entry code { display: block; margin: 2px 0 10px }

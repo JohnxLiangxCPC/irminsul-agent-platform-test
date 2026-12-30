@@ -1,9 +1,12 @@
-//! Compile a V1 agent using an authorized, project-scoped catalog snapshot.
+//! Compile an agent using an authorized, project-scoped catalog snapshot.
 //! No credential, network client or deployment address is needed.
 
 mod agent;
+mod skills;
 
-pub use agent::{Agent, Limits, Memory, Metadata, Model, SCHEMA, Spec, Tool};
+pub use skills::{ResolvedSkill, SkillPin, SkillSelector};
+
+pub use agent::{Agent, Limits, Memory, Metadata, Model, PRIVATE_SCHEMA, SCHEMA, Spec, Tool};
 pub use agent::{parse as parse_draft, sensitive_text};
 use contracts::catalog::{Catalog, Effect, ProjectScope};
 use serde::{Deserialize, Serialize};
@@ -13,7 +16,7 @@ use thiserror::Error;
 /// Safe to report to callers. Never include the draft or catalog in diagnostics.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CompileError {
-    #[error("invalid V1 agent definition")]
+    #[error("invalid agent definition")]
     InvalidDocument,
     #[error("inline credential or URL is prohibited")]
     SensitiveContent,
@@ -27,6 +30,8 @@ pub enum CompileError {
     ToolUnavailable,
     #[error("tool schema changed since compilation")]
     SchemaChanged,
+    #[error("exact active Skill release required")]
+    SkillUnavailable,
 }
 
 /// Trusted project ceilings. The sandbox defaults match the initial example.
@@ -83,6 +88,8 @@ pub struct Definition {
     pub instruction_revision: String,
     pub runtime_compatibility: String,
     pub tool_schemas: Vec<ToolPin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_pins: Vec<SkillPin>,
 }
 
 pub struct Snapshot {
@@ -99,11 +106,16 @@ impl Snapshot {
         content: &str,
         expected: &str,
     ) -> Result<Self, CompileError> {
-        let definition: Definition =
+        let mut definition: Definition =
             serde_json::from_str(content).map_err(|_| CompileError::InvalidDocument)?;
         let digest = content_digest(content.as_bytes());
+        definition.agent = agent::normalize(
+            serde_json::to_value(&definition.agent).map_err(|_| CompileError::InvalidDocument)?,
+        )?;
+        let spec = &definition.agent.spec;
         if digest != expected
-            || definition.runtime_compatibility != "irminsul-runtime/v1"
+            || definition.runtime_compatibility != compatibility(spec)
+            || !spec.matches_pins(&definition.skill_pins)
             || definition.instruction_revision
                 != content_digest(definition.agent.spec.instructions.as_bytes())
             || serde_json::to_string(&definition).map_err(|_| CompileError::InvalidDocument)?
@@ -136,6 +148,11 @@ impl Snapshot {
         if scope != &self.scope {
             return Err(CompileError::InvalidScope);
         }
+        // A V1 publisher or worker cannot safely ignore private instructions.
+        // A Skill-aware rebind must verify every pin again before use.
+        if !self.definition.skill_pins.is_empty() {
+            return Err(CompileError::SkillUnavailable);
+        }
         let (pins, binding) = resolve(&self.definition.agent.spec, scope, catalog, policy)?;
         if pins != self.definition.tool_schemas {
             return Err(CompileError::SchemaChanged);
@@ -164,11 +181,31 @@ pub fn compile(
     catalog: &Catalog,
     policy: &Policy,
 ) -> Result<(Snapshot, Binding), CompileError> {
+    compile_with_skills(input, scope, catalog, policy, &[])
+}
+
+fn compatibility(spec: &Spec) -> &'static str {
+    if spec.skill_bindings.is_empty() {
+        "irminsul-runtime/v1"
+    } else {
+        "irminsul-runtime/v1.1"
+    }
+}
+
+pub fn compile_with_skills(
+    input: &str,
+    scope: &ProjectScope,
+    catalog: &Catalog,
+    policy: &Policy,
+    releases: &[ResolvedSkill],
+) -> Result<(Snapshot, Binding), CompileError> {
     let agent = agent::parse(input)?;
+    let skill_pins = agent.spec.check_skills(scope, releases)?;
     let (tool_schemas, binding) = resolve(&agent.spec, scope, catalog, policy)?;
     let definition = Definition {
         instruction_revision: content_digest(agent.spec.instructions.as_bytes()),
-        runtime_compatibility: "irminsul-runtime/v1".into(),
+        runtime_compatibility: compatibility(&agent.spec).into(),
+        skill_pins,
         tool_schemas,
         agent,
     };

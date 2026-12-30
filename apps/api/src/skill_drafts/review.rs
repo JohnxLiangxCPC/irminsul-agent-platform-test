@@ -99,6 +99,7 @@ async fn queue(
 struct Selection {
     #[serde(default)]
     full: bool,
+    base: Option<String>,
 }
 
 async fn versions(
@@ -125,8 +126,16 @@ async fn version(
     Path((name, version)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Result<Json<ReleaseDetail>, StatusCode> {
+    let mode = selection(query)?;
+    if mode
+        .base
+        .as_ref()
+        .is_some_and(|base| mode.full || base.is_empty() || base.len() > 128)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     store(&pool, &caller)
-        .release(&name, &version, selection(query)?.full)
+        .compare_release(&name, &version, mode.full, mode.base.as_deref())
         .await
         .map(Json)
         .map_err(status)
@@ -139,6 +148,9 @@ async fn detail(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Review>, StatusCode> {
     let mode = selection(query)?;
+    if mode.base.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     store(&pool, &caller)
         .review(id, mode.full)
         .await

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Bot, Box, Check, CircleHelp, Cpu, FileDiff, GitPullRequest, LockKeyhole, Save, SlidersHorizontal, Wrench, X } from "lucide-preact";
 import { Failure, freeze, loadDraft, save, type Catalog } from "../api/studio";
-import type { Agent, ReadVersionResponse, Revision, Tool } from "@irminsul/sdk/studio";
+import type { AgentV1, AgentV11, ReadVersionResponse, Revision, Tool } from "@irminsul/sdk/studio";
 import { compare } from "../components/comparison";
+import { AgentSkills, useBindings, type Choices } from "./agent-skills";
 
-type Spec = Agent["spec"];
+type Spec = AgentV1["spec"];
 type Limits = Catalog["report"]["limits"];
-type Draft = Agent & { spec: Required<Spec> & { limits: Limits; model: Required<Spec["model"]> } };
+type Fields = Required<Spec> & { limits: Limits; model: Required<Spec["model"]> };
+type Draft = (AgentV1 | AgentV11) & { spec: Fields };
 const labels = {
   maxModelCalls: "模型呼叫次數", maxToolCalls: "工具呼叫次數",
   maxWallSeconds: "執行時間 (秒)", maxToolResultBytes: "工具結果 (bytes)",
@@ -33,7 +35,7 @@ function errorText(err: unknown) {
     case 404: return "找不到這份草稿或版本。";
     case 409: return "代理名稱已被使用，請改用其他名稱。";
     case 412: return "草稿已由其他人更新。請先保留你的修改，再重新載入頁面。";
-    case 422: return "定義未通過驗證。請檢查工具授權、限制及指令中是否包含網址或憑證。";
+    case 422: return "定義未通過驗證。請檢查 Skill 版本、工具授權、限制及指令中是否包含網址或憑證。";
     default: return "無法確認執行結果。請檢查連線後重試。";
   }
 }
@@ -63,6 +65,9 @@ export function Builder({ catalog }: { catalog: Catalog }) {
     }).catch(err => setError(errorText(err)));
   }, []);
 
+  const choices = draft.apiVersion === "irminsul.celestia.dev/v1.1" ? draft.spec.skillBindings : [];
+  const bindings = useBindings(choices, draft.spec.tools);
+
   if (loading) return <section class="card notice" role="status">
     {error ? <><p>{error}</p><a href="/#builder">建立新草稿</a></> : "載入草稿中…"}
   </section>;
@@ -83,14 +88,19 @@ export function Builder({ catalog }: { catalog: Catalog }) {
     !current || missing || (spec.tools.length > 0 && !current.toolCalling) ? "模型或工具與目前的目錄不相容。" :
     !valid(model.maxOutputTokens, 1, current.maxOutputTokens) ||
       limitKeys.some(k => !valid(limits[k], minimum(k), report.limits[k])) ?
-      "執行限制超出允許範圍，請依上限填入整數。" : "";
+      "執行限制超出允許範圍，請依上限填入整數。" : bindings.issue;
 
   function edit(next: Draft) {
     operation.current = crypto.randomUUID();
     setDraft(next);
     setError("");
   }
-  const update = (fields: Partial<Draft["spec"]>) => edit({ ...draft, spec: { ...spec, ...fields } });
+  function setFields(fields: Fields, selected: Choices) {
+    const { skillBindings: _, ...common } = fields as Fields & { skillBindings?: Choices };
+    edit(selected.length ? { ...draft, apiVersion: "irminsul.celestia.dev/v1.1", spec: { ...common, skillBindings: selected } } :
+      { ...draft, apiVersion: "irminsul.celestia.dev/v1", spec: common });
+  }
+  const update = (fields: Partial<Fields>) => setFields({ ...spec, ...fields }, choices);
   const toggle = ({ name, namespace }: Tool, checked: boolean) => {
     const next = checked ? [...spec.tools, { name, namespace, effect: "read" as const }] :
       spec.tools.filter(t => keyOf(t) !== keyOf({ name, namespace }));
@@ -98,7 +108,7 @@ export function Builder({ catalog }: { catalog: Catalog }) {
   };
 
   async function persist(freezing: boolean) {
-    if (busy || issue) return;
+    if (busy || issue || bindings.waiting) return;
     setBusy(true);
     setError("");
     try {
@@ -123,9 +133,9 @@ export function Builder({ catalog }: { catalog: Catalog }) {
       <div><h1>Agent Builder</h1><p>設定代理行為、工具權限與執行限制。</p></div>
       <div class="actions">
         <button disabled={busy} onClick={review}><FileDiff/>版本差異</button>
-        {dirty ? <button class="primary" disabled={busy || !!issue} onClick={() => persist(false)}>
+        {dirty ? <button class="primary" disabled={busy || bindings.waiting || !!issue} onClick={() => persist(false)}>
           <Save/>{busy ? "儲存中…" : "儲存草稿"}
-        </button> : <button class="primary" disabled={busy || !changes.length || !!issue} onClick={review}>
+        </button> : <button class="primary" disabled={busy || bindings.waiting || !changes.length || !!issue} onClick={review}>
           <Box/>{busy ? "凍結中…" : "凍結版本"}
         </button>}
       </div>
@@ -169,6 +179,8 @@ export function Builder({ catalog }: { catalog: Catalog }) {
           </label>)}
           {missing && <button onClick={() => update({ tools: spec.tools.filter(t => tools.some(tool => keyOf(tool) === keyOf(t))) })}>移除失效工具</button>}
         </section>
+        <AgentSkills choices={choices} tools={spec.tools} pins={version?.content.skillPins ?? []}
+          entries={bindings.entries} change={next => setFields(spec, next)}/>
       </div>
       <div class="stack">
         <section class="card limits">
@@ -192,7 +204,14 @@ export function Builder({ catalog }: { catalog: Catalog }) {
         <section class="card version">
           <div class="row"><Box/><h2>最新版本</h2></div>
           {version ? <><strong>v{version.version}</strong><code>{version.digest}</code>
-            <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a></> :
+            {version.content.skillPins?.length ? <>
+              {version.content.skillPins.map(pin => <div key={pin.name} class="review-entry">
+                <strong>{pin.name} · {pin.version}</strong>
+                <small>登錄識別碼</small><code>{pin.releaseId}</code>
+                <small>套件摘要</small><code>{pin.digest}</code>
+              </div>)}
+              <p>此版本已凍結。私有 Skill 執行功能尚未開放。</p>
+            </> : <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a>}</> :
             <p>尚未建立版本。儲存草稿後即可比較並凍結。</p>}
         </section>
       </div>
@@ -202,7 +221,7 @@ export function Builder({ catalog }: { catalog: Catalog }) {
       <p>{version ? "v" + version.version : "首次建立"} → {dirty ? "未儲存的草稿" : "草稿 r" + head?.revision}</p>
       {changes.length ? changes : <p>草稿與最新版本相同。</p>}
       {dirty ? <p>請先儲存草稿，再凍結版本。</p> :
-        <button class="primary" disabled={busy || !!issue || !changes.length} onClick={() => {
+        <button class="primary" disabled={busy || bindings.waiting || !!issue || !changes.length} onClick={() => {
           dialog.current?.close();
           void persist(true);
         }}><Box/>確認凍結</button>}

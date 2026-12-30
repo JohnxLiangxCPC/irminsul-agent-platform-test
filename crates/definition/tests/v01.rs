@@ -336,3 +336,156 @@ fn session_requires_explicit_policy_on_freeze_and_rebind() {
         .is_err()
     );
 }
+
+mod private_skills {
+    use super::*;
+    use definition::{
+        ResolvedSkill, SkillPin, Tool, compile_with_skills, content_digest, parse_draft,
+    };
+    use uuid::Uuid;
+
+    fn private() -> Value {
+        let mut agent = draft();
+        agent["apiVersion"] = json!("irminsul.celestia.dev/v1.1");
+        agent["spec"]["skillBindings"] = json!([{"name":"review","version":"1.2.0-rc.1+build.4"}]);
+        agent
+    }
+    fn release(name: &str, id: u128) -> ResolvedSkill {
+        ResolvedSkill {
+            scope: scope(),
+            pin: SkillPin {
+                name: name.into(),
+                version: "1.2.0-rc.1+build.4".into(),
+                release_id: Uuid::from_u128(id),
+                digest: content_digest(name.as_bytes()),
+            },
+            required_tools: vec![Tool {
+                namespace: "engineering".into(),
+                name: "github__read_pr".into(),
+                effect: "read".into(),
+            }],
+        }
+    }
+    fn freeze(value: &Value, resolved: &[ResolvedSkill]) -> Result<Snapshot, CompileError> {
+        compile_with_skills(
+            &value.to_string(),
+            &scope(),
+            &catalog(),
+            &Policy::default(),
+            resolved,
+        )
+        .map(|v| v.0)
+    }
+
+    #[test]
+    fn exact_private_selectors_cannot_override_authority_or_enter_v1() {
+        let mut doc = private();
+        assert!(parse_draft(&doc.to_string()).is_ok());
+        reject(&doc.to_string(), CompileError::SkillUnavailable);
+        doc["apiVersion"] = draft()["apiVersion"].clone();
+        reject(&doc.to_string(), CompileError::InvalidDocument);
+        for version in [
+            "latest",
+            "v1.2.0",
+            "1.x",
+            "^1.0.0",
+            "1.2",
+            "1.2.3-01",
+            "01.2.3",
+            "https://git.invalid/review",
+            "",
+        ] {
+            let mut doc = private();
+            doc["spec"]["skillBindings"][0]["version"] = json!(version);
+            assert!(parse_draft(&doc.to_string()).is_err(), "{version}");
+        }
+        for field in ["digest", "releaseId", "approved", "project", "tools"] {
+            let mut doc = private();
+            doc["spec"]["skillBindings"][0][field] = json!("forged");
+            reject(&doc.to_string(), CompileError::InvalidDocument);
+        }
+        let mut doc = private();
+        doc["spec"]["skillBindings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"review","version":"2.0.0"}));
+        reject(&doc.to_string(), CompileError::InvalidDocument);
+        doc["spec"]["skillBindings"] = json!([]);
+        reject(&doc.to_string(), CompileError::InvalidDocument);
+    }
+
+    #[test]
+    fn frozen_pins_are_canonical_and_never_implicitly_loaded() {
+        let mut doc = private();
+        doc["spec"]["skillBindings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"check","version":"1.2.0-rc.1+build.4"}));
+        let first = freeze(&doc, &[release("review", 1), release("check", 2)]).unwrap();
+        let data = first.definition();
+        assert_eq!(data.runtime_compatibility, "irminsul-runtime/v1.1");
+        assert_eq!(data.agent.spec.skills, ["summarize-pull-request"]);
+        assert_eq!(data.skill_pins[0].name, "check");
+        doc["spec"]["skillBindings"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let second = freeze(&doc, &[release("check", 2), release("review", 1)]).unwrap();
+        assert_eq!(first.digest(), second.digest());
+        assert_ne!(
+            first.digest(),
+            freeze(&doc, &[release("review", 3), release("check", 2)])
+                .unwrap()
+                .digest()
+        );
+        let mut changed = release("check", 2);
+        changed.pin.digest = content_digest(b"other");
+        assert_ne!(
+            first.digest(),
+            freeze(&doc, &[changed, release("review", 1)])
+                .unwrap()
+                .digest()
+        );
+        let raw = serde_json::to_string(&data).unwrap();
+        let restored = Snapshot::restore(&scope(), &raw, first.digest()).unwrap();
+        assert_eq!(
+            restored
+                .rebind(&scope(), &catalog(), &Policy::default())
+                .err(),
+            Some(CompileError::SkillUnavailable)
+        );
+        for bad in [
+            raw.replace("runtime/v1.1", "runtime/v1"),
+            raw.replace("skillPins", "releasePins"),
+            raw.replace(&data.skill_pins[0].digest, "invalid"),
+            raw.replace(
+                &data.skill_pins[0].release_id.to_string(),
+                &data.skill_pins[1].release_id.to_string(),
+            ),
+        ] {
+            assert!(Snapshot::restore(&scope(), &bad, &content_digest(bad.as_bytes())).is_err());
+        }
+    }
+
+    #[test]
+    fn requirements_are_bounded_by_project_and_explicit_reads() {
+        let mut doc = private();
+        let mut wrong = release("review", 1);
+        wrong.scope.project = "other".into();
+        assert_eq!(
+            freeze(&doc, &[wrong]).err(),
+            Some(CompileError::InvalidScope)
+        );
+        let mut other = release("review", 1);
+        other.pin.version = "1.2.0".into();
+        assert_eq!(
+            freeze(&doc, &[other]).err(),
+            Some(CompileError::SkillUnavailable)
+        );
+        doc["spec"]["tools"] = json!([]);
+        assert_eq!(
+            freeze(&doc, &[release("review", 1)]).err(),
+            Some(CompileError::ToolUnavailable)
+        );
+    }
+}

@@ -179,6 +179,7 @@ export function Audit({ initial, back }: { initial: string, back: () => void }) 
           {row.skillSource && <small>來源　{row.skillSource} · {row.skillValidation ?? row.reasonCode}</small>}
           {row.skillDigest && <small>摘要　<code>{row.skillDigest}</code></small>}
           <small>事件　<code>{row.eventId}</code></small>
+          {row.versionId && <small>Agent 版本　<code>{row.versionId}</code></small>}
           {row.releaseId && row.skillName && row.skillVersion && <>
             <small>版本　<code>{row.releaseId}</code></small>
             <AuditImpact target={{ name: row.skillName, version: row.skillVersion, id: row.releaseId }}/>

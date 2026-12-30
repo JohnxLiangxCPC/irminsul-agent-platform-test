@@ -1,5 +1,6 @@
 //! Private Skill staging. Only the head moves. Every successful save adds
 //! immutable validated bytes, their author and a delivery-backed audit event.
+mod bindings;
 mod git;
 pub mod governance;
 pub mod registry;

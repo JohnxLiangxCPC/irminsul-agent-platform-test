@@ -59,6 +59,16 @@ impl SkillStore<'_> {
         version: &str,
         full: bool,
     ) -> Result<ReleaseDetail, Error> {
+        self.compare_release(name, version, full, None).await
+    }
+
+    pub async fn compare_release(
+        &self,
+        name: &str,
+        version: &str,
+        full: bool,
+        base: Option<&str>,
+    ) -> Result<ReleaseDetail, Error> {
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         tx.registry_reader().await?;
         let scope = &self.identity.scope;
@@ -74,7 +84,21 @@ impl SkillStore<'_> {
         .await?
         .ok_or(Error::NotFound)?;
         let head = row.release.head.clone();
-        let previous = if full {
+        let previous = if let Some(base) = base {
+            // Upgrades may skip releases. Compare only the requested pair.
+            let old = sqlx::query_as(
+                "SELECT * FROM irminsul.skill_release_history
+                 WHERE tenant_id=$1 AND project_id=$2 AND name=$3 AND version=$4",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.project)
+            .bind(name)
+            .bind(base)
+            .fetch_optional(&mut *tx.tx)
+            .await?
+            .ok_or(Error::NotFound)?;
+            Some(old)
+        } else if full {
             None
         } else {
             tx.previous_release(&head).await?

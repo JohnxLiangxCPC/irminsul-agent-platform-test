@@ -448,3 +448,123 @@ async fn revocation_requires_exact_pin_reason_and_current_grant(
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn private_agent_freeze_resolves_authorized_pins_and_exposes_scoped_impact(
+    owner: PgPool,
+) -> Result<(), sqlx::Error> {
+    let routes = setup(&owner).await?;
+    let mut catalog = contracts::pr::fixture_catalog();
+    catalog.scope.tenant = "north".into();
+    let author = actor(&routes, "alice", "review").layer(Extension(Arc::new(FreezeContext {
+        catalog,
+        policy: definition::Policy::default(),
+    })));
+    let peer = actor(&routes, "peer", "review");
+    let agents = "/api/v1/agents";
+    let agent = json!({
+        "apiVersion":"irminsul.celestia.dev/v1.1","kind":"Agent","metadata":{"name":"pr-summarizer"},
+        "spec":{"model":{"alias":"review-fast"},"instructions":"Review the request.",
+        "skills":["summarize-pull-request"],"tools":[{"namespace":"engineering","name":"github__read_pr","effect":"read"}],
+        "skillBindings":[{"name":"code-review","version":"1.2.0"}]}
+    });
+    let body = agent.to_string();
+    let saved = call(&author, "POST", "/api/v1/skills", None, KEY, SAMPLE).await;
+    let digest = &saved.2["digest"];
+    let submitted = call(
+        &author,
+        "POST",
+        HISTORY,
+        None,
+        KEY,
+        &json!({"revision":1,"digest":digest}).to_string(),
+    )
+    .await;
+    assert_eq!(call(&author, "POST", agents, None, KEY, &body).await.0, 422);
+    let path = format!(
+        "{QUEUE}/{}/decisions",
+        submitted.2["submissionId"].as_str().unwrap()
+    );
+    let approved = call(
+        &peer,
+        "POST",
+        &path,
+        None,
+        KEY,
+        &json!({"revision":1,"digest":digest,"decision":"approve"}).to_string(),
+    )
+    .await;
+    let rid = &approved.2["releaseId"];
+    let release = "/api/v1/skills/code-review/versions/1.2.0";
+    for (query, status) in [
+        ("?base=1.0.0", 404),
+        ("?base=1.0.0&full=true", 400),
+        ("?base=1.2.0&base=1.2.0", 400),
+    ] {
+        assert_eq!(
+            call(&author, "GET", &format!("{release}{query}"), None, None, "")
+                .await
+                .0,
+            status
+        );
+    }
+    for field in ["releaseId", "digest", "source", "approved"] {
+        let mut forged = agent.clone();
+        forged["spec"]["skillBindings"][0][field] = rid.clone();
+        assert_eq!(
+            call(&author, "POST", agents, None, KEY, &forged.to_string())
+                .await
+                .0,
+            422
+        );
+    }
+    assert_eq!(
+        call(
+            &actor(&routes, "alice", "other"),
+            "POST",
+            agents,
+            None,
+            KEY,
+            &body
+        )
+        .await
+        .0,
+        422
+    );
+    assert_eq!(call(&peer, "POST", agents, None, KEY, &body).await.0, 403);
+    let created = call(&author, "POST", agents, None, KEY, &body).await;
+    assert_eq!(created.0, 201);
+    let freeze = format!(
+        "{agents}/{}/versions",
+        created.2["agent_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&author, "POST", &freeze, created.1.as_deref(), KEY, "{}")
+            .await
+            .0,
+        400
+    );
+    let version = call(&author, "POST", &freeze, created.1.as_deref(), KEY, "").await;
+    assert_eq!(version.0, 201);
+    let id = &version.2["version_id"];
+    let frozen = call(
+        &author,
+        "GET",
+        &format!("/api/v1/versions/{}", id.as_str().unwrap()),
+        None,
+        None,
+        "",
+    )
+    .await;
+    let content = &frozen.2["content"];
+    assert_eq!(
+        content["skillPins"],
+        json!([{"name":"code-review","version":"1.2.0","releaseId":rid,"digest":digest}])
+    );
+    assert_eq!(content["agent"]["spec"]["skills"], agent["spec"]["skills"]);
+    assert!(!content.to_string().contains("SKILL.md"));
+    let impact = call(&peer, "GET", &format!("{release}/impact"), None, None, "").await;
+    assert_eq!(impact.2["bindings"][0]["consumerVersionId"], *id);
+    assert_eq!(impact.2["bindings"][0]["ownerId"], "alice");
+    Ok(())
+}

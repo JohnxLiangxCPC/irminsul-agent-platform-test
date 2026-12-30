@@ -489,3 +489,88 @@ pub(super) async fn release_browser(
     .unwrap();
     assert!(status.success());
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_skill_bindings(owner: PgPool) {
+    use storage::skill_drafts::SkillStore;
+    let pool = provision(&owner).await;
+    Test::grant_access(&owner).await;
+    sqlx::query(
+        "INSERT INTO irminsul.project_roles VALUES ('demo','review','peer','skill_reviewer')",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    let alice = actor("alice");
+    let peer = actor("peer");
+    let author = SkillStore {
+        pool: &pool,
+        identity: &alice,
+    };
+    let reviewer = SkillStore {
+        pool: &pool,
+        identity: &peer,
+    };
+    let sample = include_str!("../../../../spec/fixtures/skills/code-review.json");
+    let mut releases = Vec::new();
+    for (n, version) in ["1.2.0", "1.3.0", "1.4.0-rc.1+build.4"]
+        .into_iter()
+        .enumerate()
+    {
+        let body = sample.replace("1.2.0", version).replace(
+            "Check the attempt limit.",
+            &format!("Review for {version}."),
+        );
+        let k = 1000 + n as u128 * 3;
+        let head = if n == 0 {
+            author.create(key(k), body.as_bytes()).await
+        } else {
+            author
+                .update("code-review", n as i64, key(k), body.as_bytes())
+                .await
+        }
+        .unwrap();
+        let mut input = json!({"revision":head.revision,"digest":head.digest});
+        let submission = author
+            .submit(&head.name, key(k + 1), input.to_string().as_bytes())
+            .await
+            .unwrap();
+        input["decision"] = json!("approve");
+        let receipt = reviewer
+            .decide(
+                submission.submission_id,
+                key(k + 2),
+                input.to_string().as_bytes(),
+            )
+            .await
+            .unwrap();
+        releases.push(receipt.release_id.unwrap());
+    }
+    let f = Fixture::default();
+    let app = editor(&pool, &f, alice);
+    let status = browser_command(app)
+        .await
+        .arg("bindings")
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let pins:Vec<(i64,Uuid,String)>=sqlx::query_as(
+        "SELECT v.version,b.release_id,b.owner_id FROM irminsul.versions v
+         JOIN irminsul.skill_bindings b ON v.id=b.agent_version_id
+         WHERE b.consumer_name='pr-summarizer' AND v.digest='sha256:'||encode(sha256(convert_to(v.content::text,'UTF8')),'hex')
+         ORDER BY v.version")
+        .fetch_all(&owner).await.unwrap();
+    assert_eq!(
+        pins,
+        [
+            (1, releases[0], "alice".into()),
+            (2, releases[2], "alice".into())
+        ]
+    );
+    assert_eq!(f.attempts(SubmitTask), 0);
+    assert_eq!(f.attempts(CallTool), 0);
+    assert_eq!(f.attempts(Chat), 0);
+    pool.close().await;
+}

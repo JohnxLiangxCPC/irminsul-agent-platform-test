@@ -285,3 +285,16 @@ export async function skillNotices(last?: sdk.SkillNotice) {
 export async function skillAudit(query: sdk.SkillAuditData["query"]) {
   return (await sdk.skillAudit({ ...request, query })).data;
 }
+
+// A binding always names a release, never a draft or a moving alias. A
+// comparison can skip intervening releases or review an older eligible pin.
+export async function bindingRelease(name: string, version: string, base?: string) {
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name) || !/^[0-9][0-9a-zA-Z.+-]*$/.test(version)) throw new Failure(404);
+  const { data } = await sdk.readSkillVersion({ ...request, path: { name, version },
+    query: base ? { base } : { full: true } });
+  const { release, comparison } = data;
+  if (release.name !== name || release.version !== version || comparison.target.name !== name ||
+      comparison.target.version !== version || comparison.target.digest !== release.digest ||
+      comparison.base?.version !== base || (comparison.base && comparison.base.name !== name)) throw new Failure(409);
+  return data;
+}

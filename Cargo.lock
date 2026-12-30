@@ -516,11 +516,13 @@ dependencies = [
  "contracts",
  "jsonschema",
  "regex",
+ "semver",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

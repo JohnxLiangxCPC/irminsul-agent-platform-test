@@ -245,6 +245,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/SkillName'
         - $ref: '#/components/parameters/SkillVersion'
+        - { name: base, in: query, schema: { type: string }, description: Exact active version to compare against. Excludes full mode. }
         - { name: full, in: query, schema: { type: boolean, default: false } }
       responses:
         '200':
@@ -478,6 +479,7 @@ paths:
                         required: [agent, toolSchemas]
                         properties:
                           agent: { $ref: '#/components/schemas/Agent' }
+                          skillPins: { type: array, items: { $ref: '#/components/schemas/SkillPin' } }
                           toolSchemas: { type: array, items: { $ref: '#/components/schemas/Tool' } }
   /api/v1/agents/{id}/versions:
     post:
@@ -1152,7 +1154,18 @@ components:
           properties:
             receipt: { type: string, format: uuid }
             erased: { type: boolean }
-    Agent: { $ref: '../schemas/agent-v1.json' }
+    Agent:
+      oneOf:
+        - { $ref: '../schemas/agent-v1.json' }
+        - { $ref: '../schemas/agent-v1.1.json' }
+    SkillPin:
+      type: object
+      required: [name, version, releaseId, digest]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        releaseId: { type: string, format: uuid }
+        digest: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
     Revision:
       type: object
       required: [agent_id, revision]

@@ -8,14 +8,19 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const FIELDS: [&str; 6] = [
+const FIELDS: [&str; 7] = [
     "model",
     "instructions",
     "tools",
     "limits",
     "memory",
     "skills",
+    "skillBindings",
 ];
+
+fn fields(private: bool) -> &'static [&'static str] {
+    if private { &FIELDS } else { &FIELDS[..6] }
+}
 
 #[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy, sqlx::FromRow)]
 pub struct Revision {
@@ -91,6 +96,9 @@ impl DraftStore<'_> {
             return Ok(result);
         }
 
+        if let Err(failure) = tx.check_draft_skills(&agent.spec).await {
+            return self.deny_binding(tx, failure).await;
+        }
         sqlx::query(
             "INSERT INTO irminsul.agents (tenant_id, project_id, slug)
              VALUES ($1, $2, $3) ON CONFLICT (tenant_id, project_id, slug) DO NOTHING",
@@ -115,7 +123,14 @@ impl DraftStore<'_> {
         .bind(&scope.tenant).bind(&scope.project).bind(&agent.metadata.name)
         .bind(sqlx::types::Json(&agent)).bind(&self.identity.actor)
         .fetch_optional(&mut *tx.tx).await?.ok_or(Error::Conflict)?;
-        tx.change(event, head, action, &FIELDS, None).await?;
+        tx.change(
+            event,
+            head,
+            action,
+            fields(!agent.spec.skill_bindings.is_empty()),
+            None,
+        )
+        .await?;
         tx.commit().await?;
         Ok(head)
     }
@@ -140,10 +155,13 @@ impl DraftStore<'_> {
     pub async fn update(&self, expected: Revision, input: &str) -> Result<Revision, Error> {
         let mut tx = self.author().await?;
         let agent = parse_draft(input)?;
-        let next = serde_json::to_value(agent).expect("agent data is JSON");
+        let next = serde_json::to_value(&agent).expect("agent data is JSON");
         let previous = tx.lock_revision(expected).await?;
         if next["metadata"]["name"] != previous["metadata"]["name"] {
             return Err(Error::Conflict);
+        }
+        if let Err(failure) = tx.check_draft_skills(&agent.spec).await {
+            return self.deny_binding(tx, failure).await;
         }
         let fields: Vec<_> = FIELDS
             .into_iter()
@@ -159,11 +177,17 @@ impl DraftStore<'_> {
 
     pub async fn delete(&self, expected: Revision) -> Result<(), Error> {
         let mut tx = self.author().await?;
-        tx.lock_revision(expected).await?;
+        let old = tx.lock_revision(expected).await?;
         let head = tx.replace(expected, None).await?;
         let event = tx.new_event_id().await?;
-        tx.change(event, head, "draft_deleted", &FIELDS, None)
-            .await?;
+        tx.change(
+            event,
+            head,
+            "draft_deleted",
+            fields(old["spec"].get("skillBindings").is_some()),
+            None,
+        )
+        .await?;
         tx.commit().await
     }
 
@@ -195,10 +219,25 @@ impl DraftStore<'_> {
 
         // The draft lock serializes version allocation with other freezes and edits.
         let draft = tx.lock_revision(expected).await?;
-        if tx.connection_id(&catalog.connection_ref).await?.is_none() {
-            return Err(Error::Forbidden);
+        let private = draft["spec"].get("skillBindings").is_some();
+        let compiled = async {
+            if tx.connection_id(&catalog.connection_ref).await?.is_none() {
+                return Err(Error::Forbidden);
+            }
+            let input = draft.to_string();
+            let releases = if private {
+                let agent = parse_draft(&input)?;
+                tx.resolve_skills(&agent.spec).await?
+            } else {
+                Vec::new()
+            };
+            Ok(definition::compile_with_skills(&input, scope, catalog, policy, &releases)?.0)
         }
-        let (snapshot, _) = definition::compile(&draft.to_string(), scope, catalog, policy)?;
+        .await;
+        let snapshot = match compiled {
+            Err(failure) if private => return self.deny_binding(tx, failure).await,
+            result => result?,
+        };
         let content = serde_json::to_string(snapshot.definition()).expect("definition is JSON");
         let version: VersionRef = sqlx::query_as(
             "INSERT INTO irminsul.versions (tenant_id, project_id, agent_id, version, content, digest, frozen_by)

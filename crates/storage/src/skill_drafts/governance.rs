@@ -224,7 +224,7 @@ impl SkillStore<'_> {
 }
 
 impl ScopedTx {
-    async fn governance_event(
+    pub(super) async fn governance_event(
         &mut self,
         action: &str,
         reason: &str,

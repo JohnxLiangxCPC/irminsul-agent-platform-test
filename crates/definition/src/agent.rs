@@ -4,13 +4,39 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::CompileError;
+use crate::{CompileError, SkillSelector};
 
 pub const SCHEMA: &str = include_str!("../../../spec/schemas/agent-v1.json");
 
 static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     let schema = serde_json::from_str(SCHEMA).expect("embedded agent schema is JSON");
     jsonschema::validator_for(&schema).expect("embedded agent schema is valid")
+});
+
+pub const PRIVATE_SCHEMA: &str = include_str!("../../../spec/schemas/agent-v1.1.json");
+pub(crate) const PRIVATE_API: &str = "irminsul.celestia.dev/v1.1";
+
+static PRIVATE_VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    // Resolve all references from embedded documents. No external fetches.
+    let package = include_str!("../../../spec/schemas/skill-package-v1.json");
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://irminsul.celestia.dev/schemas/agent-v1.json",
+            serde_json::from_str::<Value>(SCHEMA).unwrap(),
+        )
+        .unwrap()
+        .add(
+            "https://irminsul.celestia.dev/schemas/skill-package-v1.json",
+            serde_json::from_str::<Value>(package).unwrap(),
+        )
+        .unwrap()
+        .prepare()
+        .expect("embedded schema dependencies");
+    jsonschema::options()
+        .with_registry(&registry)
+        .with_base_uri("https://irminsul.celestia.dev/schemas/agent-v1.1.json")
+        .build(&serde_json::from_str(PRIVATE_SCHEMA).unwrap())
+        .expect("embedded private agent schema")
 });
 
 // Check decoded strings so quoting and YAML escapes cannot conceal credentials.
@@ -68,6 +94,12 @@ pub struct Spec {
     pub memory: Memory,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(
+        default,
+        rename = "skillBindings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skill_bindings: Vec<SkillSelector>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -141,7 +173,16 @@ pub fn parse(input: &str) -> Result<Agent, CompileError> {
     };
     let value: Value = serde_saphyr::from_str_with_options(input, options)
         .map_err(|_| CompileError::InvalidDocument)?;
-    if !VALIDATOR.is_valid(&value) {
+    normalize(value)
+}
+
+pub(crate) fn normalize(value: Value) -> Result<Agent, CompileError> {
+    let validator = if value["apiVersion"] == PRIVATE_API {
+        &PRIVATE_VALIDATOR
+    } else {
+        &VALIDATOR
+    };
+    if !validator.is_valid(&value) {
         return Err(CompileError::InvalidDocument);
     }
     if forbidden(&value) {
@@ -154,5 +195,9 @@ pub fn parse(input: &str) -> Result<Agent, CompileError> {
     spec.instructions = spec.instructions.replace("\r\n", "\n").replace('\r', "\n");
     spec.tools.sort();
     spec.skills.sort();
+    spec.skill_bindings.sort();
+    if !spec.valid_selectors() {
+        return Err(CompileError::InvalidDocument);
+    }
     Ok(agent)
 }

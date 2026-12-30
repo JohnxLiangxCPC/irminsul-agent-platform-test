@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyBindings } from "./bindings.mjs";
 import { existsSync } from "node:fs";
 import { text } from "node:stream/consumers";
 import { chromium } from "playwright-core";
@@ -414,6 +415,7 @@ async function verifyReleases(mode, version) {
 try {
   console.error("Studio browser", browser.version());
   if (releases) await verifyReleases(process.argv[4], process.argv[5]);
+  else if (process.argv[3] === "bindings") await verifyBindings({ page, origin, button, shot, shown, requests, failures });
   else if (process.argv[3]) await verifySessions(process.argv[3]);
   else await verifyStudio();
 } finally {
