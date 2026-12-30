@@ -14,11 +14,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tower::ServiceExt;
 
 #[derive(Clone)]
-pub(super) struct PrivateRoute {
-    runtime: Router,
+pub(super) struct SignedRoute {
+    pub(super) runtime: Router,
+    pub(super) release: Option<contracts::rollout::ReleasePin>,
     pub(super) version: String,
     pub(super) preview: bool,
-    key: hmac::Key,
+    pub(super) key: hmac::Key,
 }
 
 impl Fixture {
@@ -37,7 +38,8 @@ impl Fixture {
         key: [u8; 32],
         preview: bool,
     ) -> Router {
-        let route = PrivateRoute {
+        let route = SignedRoute {
+            release: None,
             preview,
             runtime,
             version,
@@ -68,7 +70,7 @@ impl Fixture {
     }
 }
 
-impl PrivateRoute {
+impl SignedRoute {
     async fn rpc(
         self,
         id: &str,
@@ -86,6 +88,12 @@ impl PrivateRoute {
             "tenant":"demo","project":"review","environment":"sandbox",
             "deployment":"review-private","versionId":self.version,
             "subject":owner,"platformTaskId":id,"expiresAt":expiry.unwrap_or(i64::MAX).min(now as i64+120)});
+        if let Some(pin) = self.release {
+            let meta = &mut params["metadata"];
+            meta["environment"] = json!(contracts::pr::TARGET_ENV);
+            meta["deployment"] = json!(pin.job_id);
+            meta["release"] = json!(pin);
+        }
         let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string();
         let signed = format!("POST /a2a/pr-summarizer\nA2A-Version: 1.0\n{body}");
         let signature = hex::encode(hmac::sign(&self.key, signed.as_bytes()).as_ref());
@@ -145,7 +153,7 @@ impl PrivateRoute {
 
 async fn task(
     State(f): State<Fixture>,
-    Extension(route): Extension<PrivateRoute>,
+    Extension(route): Extension<SignedRoute>,
     Path(id): Path<String>,
     h: HeaderMap,
 ) -> Response {
@@ -154,16 +162,16 @@ async fn task(
 
 async fn cancel(
     State(f): State<Fixture>,
-    Extension(route): Extension<PrivateRoute>,
+    Extension(route): Extension<SignedRoute>,
     Path(id): Path<String>,
     h: HeaderMap,
 ) -> Response {
     control(f, route, id, h, true).await
 }
 
-async fn control(
+pub(super) async fn control(
     f: Fixture,
-    route: PrivateRoute,
+    route: SignedRoute,
     id: String,
     h: HeaderMap,
     cancel: bool,
@@ -269,7 +277,7 @@ async fn control(
 
 async fn lookup(
     State(f): State<Fixture>,
-    Extension(route): Extension<PrivateRoute>,
+    Extension(route): Extension<SignedRoute>,
     Path(key): Path<String>,
     h: HeaderMap,
 ) -> Response {

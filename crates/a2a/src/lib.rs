@@ -1,4 +1,4 @@
-//! Private gateway-v1 binding. Authenticated submission, query and cancellation.
+//! Signed gateway-v1 binding. Authenticated submission, query and cancellation.
 //! The signature covers the route, protocol version and exact JSON body.
 
 use axum::{
@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use contracts::TaskStatus;
+use contracts::{TaskStatus, rollout::ReleasePin};
 use ring::hmac;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ pub use contracts::pr::{AGENT, DEPLOYMENT, PATH};
 const PREFIX: &[u8] = b"POST /a2a/pr-summarizer\nA2A-Version: 1.0\n";
 
 pub struct Submission {
+    pub release: Option<ReleasePin>,
     pub platform_task_id: String,
     pub subject: String,
     pub operation_id: String,
@@ -33,6 +34,7 @@ pub struct Submission {
 }
 
 pub struct Lookup {
+    pub release: Option<ReleasePin>,
     pub runtime_task_id: Uuid,
     pub platform_task_id: String,
     pub subject: String,
@@ -64,6 +66,7 @@ pub trait Ingress: Send + Sync + 'static {
 }
 
 struct Endpoint<I> {
+    release: Option<ReleasePin>,
     key: hmac::Key,
     version: Uuid,
     ingress: I,
@@ -71,8 +74,29 @@ struct Endpoint<I> {
 }
 
 pub fn fixture<I: Ingress>(addr: SocketAddr, version: Uuid, key: [u8; 32], ingress: I) -> Router {
+    endpoint(addr, version, None, key, ingress)
+}
+
+/// Only the trusted gateway harness provisions a verified target binding.
+pub fn target_fixture<I: Ingress>(
+    addr: SocketAddr,
+    pin: ReleasePin,
+    key: [u8; 32],
+    ingress: I,
+) -> Router {
+    endpoint(addr, pin.version_id, Some(pin), key, ingress)
+}
+
+fn endpoint<I: Ingress>(
+    addr: SocketAddr,
+    version: Uuid,
+    release: Option<ReleasePin>,
+    key: [u8; 32],
+    ingress: I,
+) -> Router {
     let card = contracts::pr::fixture_card(addr, version);
     let endpoint = Arc::new(Endpoint {
+        release,
         key: hmac::Key::new(hmac::HMAC_SHA256, &key),
         version,
         ingress,
@@ -137,6 +161,7 @@ struct Delegation {
     tenant: String,
     project: String,
     environment: String,
+    release: Option<ReleasePin>,
     deployment: String,
     version_id: Uuid,
     subject: String,
@@ -184,12 +209,19 @@ impl<I: Ingress> Endpoint<I> {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Forbidden)?
             .as_secs() as i64;
+        let bound = match &self.release {
+            None => grant.environment == "sandbox" && grant.deployment == DEPLOYMENT,
+            Some(pin) => {
+                grant.environment == contracts::pr::TARGET_ENV
+                    && grant.deployment == pin.job_id.to_string()
+            }
+        };
         if grant.caller != "agent-gateway"
             || grant.audience != "agent-runtime"
             || grant.tenant != "demo"
             || grant.project != "review"
-            || grant.environment != "sandbox"
-            || grant.deployment != DEPLOYMENT
+            || !bound
+            || grant.release != self.release
             || grant.version_id != self.version
             || grant.subject != "alice"
             || !identifier(&grant.platform_task_id)
@@ -216,6 +248,7 @@ impl<I: Ingress> Endpoint<I> {
                     return Err(InvalidRequest);
                 }
                 Call::Submit(Submission {
+                    release: grant.release,
                     platform_task_id: grant.platform_task_id,
                     subject: grant.subject,
                     operation_id: message.message_id,
@@ -231,6 +264,7 @@ impl<I: Ingress> Endpoint<I> {
                     metadata: grant,
                 },
             ) => Call::Control(Lookup {
+                release: grant.release,
                 runtime_task_id: id,
                 platform_task_id: grant.platform_task_id,
                 subject: grant.subject,

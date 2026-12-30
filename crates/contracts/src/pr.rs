@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 pub const PATH: &str = "/a2a/pr-summarizer";
 pub const AGENT: &str = "pr-summarizer";
+pub const TARGET_ENV: &str = "target-fixture";
 pub const DEPLOYMENT: &str = "review-private";
 pub const SKILL: &str = "summarize-pull-request";
 

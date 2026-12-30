@@ -3,7 +3,7 @@
 use super::*;
 use contracts::catalog::{Catalog, Effect};
 
-pub const ENV: &str = "target-fixture";
+pub const ENV: &str = pr::TARGET_ENV;
 pub const TARGET: &str = "review-public";
 pub const PROMOTE: &str = "promote_fixture";
 pub const ROLLBACK: &str = "rollback_fixture";

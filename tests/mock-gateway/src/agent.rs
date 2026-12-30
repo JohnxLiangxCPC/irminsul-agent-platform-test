@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::{AGENT, Fixture, Operation, World, actor, key};
 mod private;
 mod smoke;
-use private::PrivateRoute;
+mod target;
+use private::SignedRoute;
 
 pub(super) fn routes() -> Router<Fixture> {
     Router::new()
@@ -41,6 +42,7 @@ pub(super) struct Task {
     dispatch_closed: bool,
     runtime_id: Option<String>,
     route_version: Option<String>,
+    release: Option<contracts::rollout::ReleasePin>,
 }
 
 impl Task {
@@ -60,7 +62,7 @@ impl World {
         &mut self,
         headers: &HeaderMap,
         id: &str,
-        route: Option<&PrivateRoute>,
+        route: Option<&SignedRoute>,
     ) -> Result<&mut Task, StatusCode> {
         let owner = actor(headers)?;
         let position = self
@@ -69,6 +71,7 @@ impl World {
             .position(|t| {
                 t.owner == owner
                     && t.id == id
+                    && t.release.as_ref() == route.and_then(|r| r.release.as_ref())
                     && t.route_version.as_deref() == route.map(|r| r.version.as_str())
                     && t.request.preview.is_some() == route.is_some_and(|r| r.preview)
             })
@@ -97,6 +100,10 @@ impl World {
                     && t.owner == owner
                     && !t.cancelled
                     && !t.dispatch_closed
+                    && t.release.is_some()
+                        == headers
+                            .get("x-fixture-environment")
+                            .is_some_and(|e| e == contracts::pr::TARGET_ENV)
                     && t.request.preview.as_ref().is_none_or(|p| self.permits(p))
             })
             .map(|t| t.id.as_str())
@@ -114,7 +121,7 @@ async fn agents(State(f): State<Fixture>, h: HeaderMap) -> Response {
 async fn submit(
     State(f): State<Fixture>,
     h: HeaderMap,
-    route: Option<Extension<PrivateRoute>>,
+    route: Option<Extension<SignedRoute>>,
     Json(req): Json<Request>,
 ) -> Response {
     let mut pending = None;
@@ -135,12 +142,15 @@ async fn submit(
             (None, _) => return Err(StatusCode::BAD_REQUEST),
             _ => return Err(StatusCode::NOT_FOUND),
         }
+        let release = binding.and_then(|r| r.release.as_ref());
         let task = if let Some(t) = world.tasks.iter().find(|t| {
             t.owner == owner
                 && t.key == key
-                && t.route_version.as_deref() == binding.map(|r| r.version.as_str())
+                && t.release.is_some() == release.is_some()
+                && (release.is_some()
+                    || t.route_version.as_deref() == binding.map(|r| r.version.as_str()))
         }) {
-            if t.request != req {
+            if t.request != req || t.release.as_ref() != release {
                 return Err(StatusCode::CONFLICT);
             }
             t
@@ -150,7 +160,12 @@ async fn submit(
             }
             let i = world.tasks.len();
             world.tasks.push(Task {
-                id: format!("task-{}", i + 1),
+                id: format!(
+                    "{}task-{}",
+                    if release.is_some() { "target-" } else { "" },
+                    i + 1
+                ),
+                release: release.cloned(),
                 request: req,
                 owner: owner.into(),
                 key: key.into(),

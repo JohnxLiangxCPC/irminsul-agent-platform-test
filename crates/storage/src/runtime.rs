@@ -3,8 +3,10 @@ mod control;
 pub use control::TaskRef;
 mod execution;
 use crate::{Error, Identity, Role, ScopedTx};
+use contracts::rollout::ReleasePin;
 use execution::Attempt;
 pub use execution::Execution;
+use publication::promotion::ENV;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, types::Uuid};
 
@@ -24,6 +26,21 @@ pub struct Submission {
 pub struct Mapping {
     pub runtime_task_id: Uuid,
     pub run_id: Uuid,
+}
+
+#[derive(Clone, Copy)]
+pub enum FixtureEnvironment {
+    Sandbox,
+    Target,
+}
+
+impl FixtureEnvironment {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Target => ENV,
+        }
+    }
 }
 
 pub struct Queue<'a> {
@@ -55,16 +72,78 @@ impl Queue<'_> {
         Ok(tx)
     }
 
-    pub async fn admit(&self, request: &Submission) -> Result<Mapping, Error> {
+    /// The gateway harness receives only the verified routing projection.
+    pub async fn active_fixture(&self) -> Result<Option<ReleasePin>, Error> {
         let mut tx = self.begin().await?;
         let scope = &self.service.scope;
+        let row: Option<(Uuid, Uuid, String, i64, String)> = sqlx::query_as(
+            "SELECT job_id,version_id,registration_id,revision,definition_digest
+               FROM irminsul.fixture_routes WHERE tenant_id=$1 AND project_id=$2 AND active",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .fetch_optional(&mut *tx.tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(
+            |(job_id, version_id, registration_id, revision, digest)| ReleasePin {
+                job_id,
+                version_id,
+                registration_id,
+                revision,
+                digest,
+            },
+        ))
+    }
+
+    pub async fn admit(&self, request: &Submission) -> Result<Mapping, Error> {
+        self.admit_pinned(request, None).await
+    }
+
+    pub async fn admit_pinned(
+        &self,
+        request: &Submission,
+        pin: Option<&ReleasePin>,
+    ) -> Result<Mapping, Error> {
+        let mut tx = self.begin().await?;
+        let scope = &self.service.scope;
+        let mut allow_new = true;
+        if let Some(pin) = pin {
+            if request.environment != ENV
+                || request.deployment != pin.job_id.to_string()
+                || request.version_id != pin.version_id
+                || request.agent != contracts::pr::AGENT
+            {
+                return Err(Error::Forbidden);
+            }
+            tx.lock_fixture_route().await?;
+            // A stale alias lookup can race a cutover. Draining releases can
+            // still answer exact replays, never admit new work.
+            allow_new = sqlx::query_scalar(
+                "SELECT active FROM irminsul.fixture_routes WHERE
+                  tenant_id=$1 AND project_id=$2 AND job_id=$3 AND version_id=$4
+                  AND registration_id=$5 AND revision=$6 AND definition_digest=$7",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.project)
+            .bind(pin.job_id)
+            .bind(pin.version_id)
+            .bind(&pin.registration_id)
+            .bind(pin.revision)
+            .bind(&pin.digest)
+            .fetch_optional(&mut *tx.tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        } else if request.environment == ENV {
+            return Err(Error::Forbidden);
+        }
         // A refreshed signature or RPC correlation ID does not create new work.
         let digest = Sha256::digest(request.input.as_bytes());
         let task: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO irminsul.runtime_tasks
                 (tenant_id, project_id, environment, deployment, version_id, platform_task_id,
                  subject_id, operation_id, request_digest)
-             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE to_timestamp($10::bigint) > clock_timestamp()
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE $11::boolean AND to_timestamp($10::bigint) > clock_timestamp()
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(&scope.tenant)
@@ -77,6 +156,7 @@ impl Queue<'_> {
         .bind(&request.operation_id)
         .bind(digest.as_slice())
         .bind(request.expires_at)
+        .bind(allow_new)
         .fetch_optional(&mut *tx.tx)
         .await?;
         let Some(task) = task else {
@@ -106,12 +186,14 @@ impl Queue<'_> {
             "SELECT content::text, digest,
                     (content #>> '{agent,spec,limits,maxWallSeconds}')::integer
              FROM irminsul.versions WHERE tenant_id=$1 AND project_id=$2 AND id=$3
-               AND content #>> '{agent,metadata,name}' = $4",
+               AND content #>> '{agent,metadata,name}' = $4
+               AND ($5::text IS NULL OR (digest=$5 AND content #>> '{agent,spec,memory,mode}'='task'))",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
         .bind(request.version_id)
         .bind(&request.agent)
+        .bind(pin.map(|p|p.digest.as_str()))
         .fetch_optional(&mut *tx.tx)
         .await?
         .ok_or(Error::Forbidden)?;
@@ -148,6 +230,14 @@ impl Queue<'_> {
 
     /// Never reclaim an attempt whose effect may already have been dispatched.
     pub async fn claim(&self, worker: Uuid) -> Result<Option<Lease>, Error> {
+        self.claim_in(worker, FixtureEnvironment::Sandbox).await
+    }
+
+    pub async fn claim_in(
+        &self,
+        worker: Uuid,
+        environment: FixtureEnvironment,
+    ) -> Result<Option<Lease>, Error> {
         let mut tx = self.begin().await?;
         let scope = &self.service.scope;
         let lease: Option<Lease> = sqlx::query_as(
@@ -160,7 +250,7 @@ impl Queue<'_> {
                   AND EXISTS (SELECT FROM irminsul.runtime_tasks task JOIN irminsul.versions v
                       ON (v.tenant_id,v.project_id,v.id)=(task.tenant_id,task.project_id,task.version_id)
                       WHERE (task.tenant_id,task.project_id,task.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
-                      AND (v.content #>> '{agent,spec,memory,mode}'='task'
+                      AND task.environment=$4 AND (v.content #>> '{agent,spec,memory,mode}'='task'
                         OR EXISTS (SELECT FROM irminsul.memory_bindings b
                           WHERE (b.tenant_id,b.project_id,b.run_id)=(r.tenant_id,r.project_id,r.id))
                         OR EXISTS (SELECT FROM irminsul.preview_tasks pt
@@ -181,7 +271,7 @@ impl Queue<'_> {
                 r.state_version,r.lease_epoch,r.lease_owner,
                 floor(extract(epoch FROM r.deadline-clock_timestamp())*1000)::bigint AS remaining_ms,
                 ceil(extract(epoch FROM clock_timestamp()-r.queued_at)*1000)::bigint AS queued_ms",
-        ).bind(&scope.tenant).bind(&scope.project).bind(worker)
+        ).bind(&scope.tenant).bind(&scope.project).bind(worker).bind(environment.name())
         .fetch_optional(&mut *tx.tx).await?;
         if let Some(lease) = &lease {
             tx.runtime_event(lease.run_id, "run_claimed", "authorized", None)

@@ -1,4 +1,4 @@
-//! Composition root for the private, single-deployment fixture.
+//! Composition root for signed private and published fixture deployments.
 mod history;
 mod worker;
 use a2a::{Failure, Ingress};
@@ -6,7 +6,7 @@ use contracts::catalog::ProjectScope;
 use sqlx::PgPool;
 use storage::{
     Identity,
-    runtime::{Queue, Submission},
+    runtime::{FixtureEnvironment, Queue, Submission},
 };
 use uuid::Uuid;
 
@@ -25,15 +25,23 @@ pub struct Runtime<S> {
     pub security: S,
 }
 
+fn destination(release: Option<&contracts::rollout::ReleasePin>) -> (String, String) {
+    match release {
+        Some(pin) => (contracts::pr::TARGET_ENV.into(), pin.job_id.to_string()),
+        None => ("sandbox".into(), a2a::DEPLOYMENT.into()),
+    }
+}
+
 impl<S: Fn(Failure) + Send + Sync + 'static> Ingress for Runtime<S> {
     async fn accept(&self, message: a2a::Submission) -> Result<Uuid, Failure> {
         let queue = Queue {
             pool: &self.pool,
             service: &service(),
         };
+        let (environment, deployment) = destination(message.release.as_ref());
         let request = Submission {
-            environment: "sandbox".into(),
-            deployment: a2a::DEPLOYMENT.into(),
+            environment,
+            deployment,
             agent: a2a::AGENT.into(),
             version_id: message.version_id,
             platform_task_id: message.platform_task_id,
@@ -43,7 +51,7 @@ impl<S: Fn(Failure) + Send + Sync + 'static> Ingress for Runtime<S> {
             expires_at: message.expires_at,
         };
         queue
-            .admit(&request)
+            .admit_pinned(&request, message.release.as_ref())
             .await
             .map(|ids| ids.runtime_task_id)
             .map_err(|e| match e {
@@ -58,9 +66,10 @@ impl<S: Fn(Failure) + Send + Sync + 'static> Ingress for Runtime<S> {
             pool: &self.pool,
             service: &service(),
         };
+        let (environment, deployment) = destination(request.release.as_ref());
         let task = storage::runtime::TaskRef {
-            environment: "sandbox".into(),
-            deployment: a2a::DEPLOYMENT.into(),
+            environment,
+            deployment,
             version_id: request.version_id,
             subject: request.subject,
             platform_task_id: request.platform_task_id,
@@ -95,7 +104,9 @@ pub async fn execute_one<T>(
         pool,
         service: &identity,
     };
-    let Some((mut lease, version)) = claim_pinned(&queue, worker).await? else {
+    let Some((mut lease, version)) =
+        claim_pinned(&queue, worker, FixtureEnvironment::Sandbox).await?
+    else {
         return Ok(None);
     };
     let result = work(&mut lease, version).await;
@@ -106,8 +117,9 @@ pub async fn execute_one<T>(
 async fn claim_pinned(
     queue: &Queue<'_>,
     worker: Uuid,
+    environment: FixtureEnvironment,
 ) -> Result<Option<(storage::runtime::Lease, storage::drafts::Version)>, storage::Error> {
-    let Some(mut lease) = queue.claim(worker).await? else {
+    let Some(mut lease) = queue.claim_in(worker, environment).await? else {
         return Ok(None);
     };
     let version = storage::drafts::DraftStore {

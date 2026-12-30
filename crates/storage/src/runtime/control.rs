@@ -104,11 +104,21 @@ impl Queue<'_> {
     /// Reclaiming an unstarted, still-valid run is handled by claim(). This
     /// scan handles expired deadlines and attempts that must never be replayed.
     pub async fn recover_one(&self) -> Result<Option<Uuid>, Error> {
+        self.recover_in(super::FixtureEnvironment::Sandbox).await
+    }
+
+    pub async fn recover_in(
+        &self,
+        environment: super::FixtureEnvironment,
+    ) -> Result<Option<Uuid>, Error> {
         let mut tx = self.begin().await?;
         let scope = &self.service.scope;
         let due: Option<Run> = sqlx::query_as(
             "SELECT r.id,r.state,r.cancel_requested,true AS expired FROM irminsul.runs r
              WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.state IN ('queued','running')
+               AND EXISTS (SELECT FROM irminsul.runtime_tasks t
+                   WHERE (t.tenant_id,t.project_id,t.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
+                     AND t.environment=$3)
                AND (r.deadline<=clock_timestamp() OR
                  (r.lease_until<=clock_timestamp() AND EXISTS (
                     SELECT 1 FROM irminsul.steps s WHERE
@@ -117,6 +127,7 @@ impl Queue<'_> {
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
+        .bind(environment.name())
         .fetch_optional(&mut *tx.tx)
         .await?;
         let Some(mut run) = due else {

@@ -1,5 +1,5 @@
-//! Private PR fixture composition. No live transport or publisher credentials.
-use super::{Runtime, claim_pinned, service};
+//! Signed PR fixture composition. No live transport or publisher credentials.
+use super::{FixtureEnvironment, Runtime, claim_pinned, service};
 use axum::http::Request;
 use celestia_client::{
     Access, Audience, Error, Gateway, Grant, Reply, RuntimeClient, Transport,
@@ -108,10 +108,12 @@ async fn discover<T: Transport>(
     transport: T,
     deadline: &Deadline,
 ) -> Result<(RuntimeClient<T>, Discovery), Stop> {
-    if lease.environment != "sandbox"
-        || lease.deployment != a2a::DEPLOYMENT
-        || lease.subject != "alice"
-    {
+    let approved = match lease.environment.as_str() {
+        "sandbox" => lease.deployment == a2a::DEPLOYMENT,
+        contracts::pr::TARGET_ENV => lease.deployment.parse::<Uuid>().is_ok(),
+        _ => false,
+    };
+    if !approved || lease.subject != "alice" {
         return Err(Stop::AccessDenied);
     }
     if deadline.remaining() <= Duration::from_millis(100) {
@@ -122,7 +124,7 @@ async fn discover<T: Transport>(
             scope: service().scope,
             actor: lease.subject.clone(),
             environment: lease.environment.clone(),
-            connection_ref: "sandbox".into(),
+            connection_ref: lease.environment.clone(),
             revision: "gateway-v1".into(),
         },
         audience: Audience::Runtime,
@@ -179,7 +181,7 @@ fn prepare<'a, T: Transport>(
         return Err(Stop::BindingChanged);
     };
     if binding.model_alias != ALIAS
-        || binding.connection_ref != "sandbox"
+        || binding.connection_ref != client.catalog().access().environment
         || agent.metadata.name != a2a::AGENT
         || pin.name != "github__read_pr"
         || pin.namespace != "engineering"
@@ -225,7 +227,25 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         transport: impl Transport + Sync,
         project: &Policy,
     ) -> Result<Option<Outcome>, storage::Error> {
-        self.run_configured(worker, transport, project, None).await
+        self.run_configured(
+            worker,
+            transport,
+            project,
+            None,
+            FixtureEnvironment::Sandbox,
+        )
+        .await
+    }
+
+    /// The published fixture never accepts a session handle or memory key.
+    pub async fn run_target_fixture(
+        &self,
+        worker: Uuid,
+        transport: impl Transport + Sync,
+        project: &Policy,
+    ) -> Result<Option<Outcome>, storage::Error> {
+        self.run_configured(worker, transport, project, None, FixtureEnvironment::Target)
+            .await
     }
 
     /// Supply independent key custody and a local classifier for the sandbox.
@@ -237,8 +257,14 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         key: &storage::memory::ContentKey,
         review: memory::Reviewer,
     ) -> Result<Option<Outcome>, storage::Error> {
-        self.run_configured(worker, transport, project, Some((key, review)))
-            .await
+        self.run_configured(
+            worker,
+            transport,
+            project,
+            Some((key, review)),
+            FixtureEnvironment::Sandbox,
+        )
+        .await
     }
 
     async fn run_configured(
@@ -247,8 +273,12 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         transport: impl Transport + Sync,
         project: &Policy,
         memory: Option<(&storage::memory::ContentKey, memory::Reviewer)>,
+        environment: FixtureEnvironment,
     ) -> Result<Option<Outcome>, storage::Error> {
-        match self.run(worker, transport, project, memory).await {
+        match self
+            .run(worker, transport, project, memory, environment)
+            .await
+        {
             Err(storage::Error::Cancelled) => Ok(Some(Err(Stop::Cancelled))),
             Err(e) => {
                 if !matches!(e, storage::Error::StaleRevision) {
@@ -266,6 +296,7 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         transport: impl Transport + Sync,
         project: &Policy,
         memory: Option<(&storage::memory::ContentKey, memory::Reviewer)>,
+        environment: FixtureEnvironment,
     ) -> Result<Option<Outcome>, storage::Error> {
         let queue = Queue {
             pool: &self.pool,
@@ -293,10 +324,10 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
                 .await
                 .map_err(|_| storage::Error::IncompleteWrite)?;
         }
-        queue.recover_one().await?;
+        queue.recover_in(environment).await?;
         // Sample before claiming so time spent acquiring and loading counts too.
         let started = Instant::now();
-        let Some((mut lease, version)) = claim_pinned(&queue, worker).await? else {
+        let Some((mut lease, version)) = claim_pinned(&queue, worker, environment).await? else {
             return Ok(None);
         };
         let project_ms = i64::from(project.limits.max_wall_seconds) * 1000 - lease.queued_ms;

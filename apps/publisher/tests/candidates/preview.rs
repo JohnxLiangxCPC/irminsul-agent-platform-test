@@ -64,6 +64,10 @@ impl Transport for Wire {
         };
         req.headers_mut()
             .insert("x-fixture-actor", grant.access.actor.parse().unwrap());
+        req.headers_mut().insert(
+            "x-fixture-environment",
+            grant.access.environment.parse().unwrap(),
+        );
         if let Some(id) = &grant.task_id {
             req.headers_mut()
                 .insert("x-fixture-task", id.parse().unwrap());

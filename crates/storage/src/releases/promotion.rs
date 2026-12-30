@@ -294,6 +294,21 @@ impl ScopedTx {
             .await
     }
 
+    // Use the same lock in target task admission. No HTTP in this transaction.
+    pub(crate) async fn lock_fixture_route(&mut self) -> Result<(), Error> {
+        let scope = &self.identity.scope;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!(
+                "{}:{}:{ENV}:{TARGET}:{}",
+                scope.tenant,
+                scope.project,
+                pr::AGENT
+            ))
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
     async fn compare_target(
         &mut self,
         address: SocketAddr,
@@ -321,17 +336,8 @@ impl ScopedTx {
         {
             return Err(Error::Conflict);
         }
-        // Serialize baseline comparison and replacement even on first activation
-        // when there is no previous row to lock. Never held during HTTP.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!(
-                "{}:{}:{ENV}:{TARGET}:{}",
-                p.tenant,
-                p.project,
-                pr::AGENT
-            ))
-            .execute(&mut *self.tx)
-            .await?;
+        self.lock_fixture_route().await?;
+        let p = &self.identity.scope;
         let active=sqlx::query_as(
             "SELECT id,version_id,definition_digest,review_digest FROM irminsul.deployments
              WHERE tenant_id=$1 AND project_id=$2 AND environment=$3 AND target=$4 AND alias=$5 AND state='active'"
