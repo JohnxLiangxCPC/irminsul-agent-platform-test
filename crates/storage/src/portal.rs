@@ -20,7 +20,15 @@ impl Site {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SessionUse {
+    Activity,
+    Poll,
+    Logout,
+}
+
 pub struct Account {
+    session_hash: Vec<u8>,
     pub subject: Uuid,
     pub display_name: String,
     pub identity: Identity,
@@ -67,7 +75,7 @@ impl Sessions {
         Ok(tx)
     }
 
-    async fn account(&self, tx: &mut Tx, subject: Uuid) -> Result<Account, Error> {
+    async fn account(&self, tx: &mut Tx, subject: Uuid, hash: &[u8]) -> Result<Account, Error> {
         sqlx::query("SELECT set_config('irminsul.actor',$1,true)")
             .bind(subject.to_string())
             .execute(&mut **tx)
@@ -84,6 +92,7 @@ impl Sessions {
         .await?
         .ok_or(Error::Forbidden)?;
         Ok(Account {
+            session_hash: hash.to_vec(),
             subject,
             display_name,
             identity: Identity {
@@ -172,7 +181,7 @@ impl Sessions {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Forbidden)?;
-        let account = self.account(&mut tx, subject).await?;
+        let account = self.account(&mut tx, subject, hash).await?;
         if !self.permitted(&mut tx, &account).await? {
             return Err(Error::Forbidden);
         }
@@ -195,7 +204,7 @@ impl Sessions {
         Ok(())
     }
 
-    pub async fn resolve(&self, hash: &[u8], logout: bool) -> Result<Option<Account>, Error> {
+    pub async fn resolve(&self, hash: &[u8], action: SessionUse) -> Result<Option<Account>, Error> {
         let mut tx = self.begin(hash).await?;
         let record: Option<(Uuid, bool)> = sqlx::query_as(
             "SELECT subject_id, created_at > clock_timestamp()-interval '8 hours'
@@ -212,8 +221,13 @@ impl Sessions {
         let Some((subject, active)) = record else {
             return Ok(None);
         };
-        let account = self.account(&mut tx, subject).await?;
+        let account = self.account(&mut tx, subject, hash).await?;
         let active = active && self.permitted(&mut tx, &account).await?;
+        if active && action == SessionUse::Poll {
+            tx.commit().await?;
+            return Ok(Some(account));
+        }
+        let logout = action == SessionUse::Logout;
         let query = if logout || !active {
             "DELETE FROM irminsul.portal_sessions WHERE site=$1 AND token_hash=$2"
         } else {
@@ -234,5 +248,73 @@ impl Sessions {
         }
         tx.commit().await?;
         Ok(active.then_some(account))
+    }
+
+    // Recheck the server session after the remote lookup. Do not hold a
+    // transaction or a connection while waiting for the Agent Gateway.
+    async fn owner(&self, account: &Account) -> Result<Tx, Error> {
+        if self.site != Site::Portal || self.scope != account.identity.scope {
+            return Err(Error::Forbidden);
+        }
+        let mut tx = self.begin(&account.session_hash).await?;
+        sqlx::query("SELECT subject_id FROM irminsul.portal_sessions
+            WHERE tenant_id=$1 AND project_id=$2 AND site='portal' AND subject_id=$3 AND token_hash=$4
+                AND created_at>clock_timestamp()-interval '8 hours'
+                AND last_seen>clock_timestamp()-interval '15 minutes' FOR UPDATE")
+            .bind(&self.scope.tenant).bind(&self.scope.project).bind(account.subject)
+            .bind(&account.session_hash).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
+        self.account(&mut tx, account.subject, &account.session_hash)
+            .await?;
+        Ok(tx)
+    }
+
+    pub async fn favorites(
+        &self,
+        account: &Account,
+    ) -> Result<std::collections::HashSet<String>, Error> {
+        let mut tx = self.owner(account).await?;
+        let favorites = sqlx::query_scalar(
+            "SELECT agent_id FROM irminsul.portal_favorites
+            WHERE tenant_id=$1 AND project_id=$2 AND subject_id=$3",
+        )
+        .bind(&self.scope.tenant)
+        .bind(&self.scope.project)
+        .bind(account.subject)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(favorites.into_iter().collect())
+    }
+
+    pub async fn favorite(&self, account: &Account, id: &str, save: bool) -> Result<(), Error> {
+        let mut tx = self.owner(account).await?;
+        let statement = if save {
+            "INSERT INTO irminsul.portal_favorites (tenant_id,project_id,subject_id,agent_id)
+             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM irminsul.portal_favorites WHERE tenant_id=$1 AND project_id=$2
+                AND subject_id=$3 AND agent_id=$4"
+        };
+        let result = sqlx::query(statement)
+            .bind(&self.scope.tenant)
+            .bind(&self.scope.project)
+            .bind(account.subject)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if result.rows_affected() > 0 {
+            self.event(
+                &mut tx,
+                account,
+                if save {
+                    "favorite_added"
+                } else {
+                    "favorite_removed"
+                },
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }

@@ -1,10 +1,11 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { ArrowRight, LogOut, Network, UserRound } from "lucide-preact";
+import { ArrowRight, Network, UserRound } from "lucide-preact";
 import { RetryButton } from "@irminsul/ui";
 import { access, signOut, type Access } from "./api/session";
 import { messages as t } from "./locales/zh-Hant";
 import "./portal.css";
+import { Directory } from "./pages/directory";
 
 function App() {
   const [view, setView] = useState<Access>({ state: "loading" });
@@ -29,7 +30,9 @@ function App() {
     }
   }
 
-  return <main>
+  if (view.state === "account") return <Directory session={view.session} leave={leave} expired={refresh}/>;
+
+  return <main class="welcome">
     <div class="identity">
       <div class="brand"><Network aria-hidden="true"/>{t.brand}<span>{t.product}</span></div>
       <svg class="tree" aria-hidden="true" viewBox="0 0 320 300" fill="none">
@@ -42,18 +45,11 @@ function App() {
     </div>
     <section aria-live="polite" aria-atomic="true">
       <UserRound class="avatar" aria-hidden="true"/>
-      {view.state === "account" ? <>
-        <p>{t.account}</p>
-        <h1>{view.session.workspace}</h1>
-        <p>{view.session.displayName}</p>
-        <button type="button" onClick={leave}><LogOut aria-hidden="true"/>{t.signOut}</button>
-      </> : <>
-        <h1>{t[view.state][0]}</h1>
-        <p>{t[view.state][1]}</p>
-        {view.state === "login" ? view.providers.map(({ name, href }) =>
-          <a key={href} href={href}>{t.signIn(name)}<ArrowRight aria-hidden="true"/></a>
-        ) : view.state !== "loading" && <RetryButton label={t.retry} retry={refresh}/>}
-      </>}
+      <h1>{t[view.state][0]}</h1>
+      <p>{t[view.state][1]}</p>
+      {view.state === "login" ? view.providers.map(({ name, href }) =>
+        <a key={href} href={href}>{t.signIn(name)}<ArrowRight aria-hidden="true"/></a>
+      ) : view.state !== "loading" && <RetryButton label={t.retry} retry={refresh}/>}
     </section>
   </main>;
 }

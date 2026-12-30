@@ -77,7 +77,12 @@ async fn main() -> io::Result<()> {
             let pool = sqlx::PgPool::connect(&std::env::var(variable).map_err(|_| invalid())?)
                 .await
                 .map_err(|_| invalid())?;
-            api::portal::fixture_router(site, pool, cfg)
+            let gateway = match std::env::var("IRMINSUL_TEST_AGENT_GATEWAY") {
+                Ok(raw) => Some(serde_json::from_str(&raw).map_err(|_| invalid())?),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(_) => return Err(invalid()),
+            };
+            api::portal::fixture_router(site, pool, cfg, gateway)
                 .await
                 .ok_or_else(invalid)?
         }

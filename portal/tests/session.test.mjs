@@ -65,10 +65,11 @@ test("Portal uses its own origin, recovers from denial and clears identity on lo
   await shown("無法連上工作區");
   reply = { status: 200, json: {
     subject: "fixture-subject", displayName: "<img src=x>", workspace: "星河專案",
-    csrfToken: "fixture-csrf", capabilities: ["discover"],
+    csrfToken: "fixture-csrf", capabilities: [],
   } };
   await retry();
-  await shown("星河專案");
+  await page.getByText("星河專案", { exact: true }).waitFor();
+  await shown("沒有代理存取權限");
   await page.getByText("<img src=x>", { exact: true }).waitFor();
   assert.equal(await page.locator("img").count(), 0);
   assert.doesNotMatch(await page.content(), /fixture-csrf|fixture-subject/);

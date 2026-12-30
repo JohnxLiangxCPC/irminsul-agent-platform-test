@@ -1,5 +1,5 @@
 use super::*;
-use crate::portal::{Sessions, Site};
+use crate::portal::{SessionUse, Sessions, Site};
 
 #[sqlx::test(migrator = "crate::MIGRATOR")]
 async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
@@ -62,16 +62,33 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
         Err(Error::Forbidden)
     ));
     sessions.login("idp", "alice", hash).await.unwrap();
-    assert!(other.resolve(hash, false).await.unwrap().is_none());
-    let alice = sessions
-        .resolve(hash, false)
+    assert!(
+        other
+            .resolve(hash, SessionUse::Activity)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("UPDATE irminsul.portal_sessions SET last_seen=now()-interval '10 minutes'")
+        .execute(&owner)
+        .await
+        .unwrap();
+    let account = sessions
+        .resolve(hash, SessionUse::Poll)
         .await
         .unwrap()
-        .unwrap()
-        .subject;
+        .unwrap();
+    let idle: bool = sqlx::query_scalar(
+        "SELECT last_seen < now()-interval '9 minutes' FROM irminsul.portal_sessions",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(idle, "automatic refresh must not extend the idle deadline");
+    let alice = account.subject;
     sessions.login("idp", "bob", &[2; 32]).await.unwrap();
     let bob = sessions
-        .resolve(&[2; 32], false)
+        .resolve(&[2; 32], SessionUse::Activity)
         .await
         .unwrap()
         .unwrap()
@@ -124,7 +141,21 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
         .execute(&owner)
         .await
         .unwrap();
-    assert!(sessions.resolve(hash, false).await.unwrap().is_none());
+    assert!(matches!(
+        sessions.favorites(&account).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        sessions.favorite(&account, "sample", true).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(
+        sessions
+            .resolve(hash, SessionUse::Activity)
+            .await
+            .unwrap()
+            .is_none()
+    );
     for (key, statement) in [
         (
             2,
@@ -139,7 +170,13 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
             sessions.login("idp", "bob", &[key; 32]).await.unwrap();
         }
         sqlx::query(statement).execute(&owner).await.unwrap();
-        assert!(sessions.resolve(&[key; 32], false).await.unwrap().is_none());
+        assert!(
+            sessions
+                .resolve(&[key; 32], SessionUse::Poll)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
 
@@ -176,12 +213,24 @@ async fn web_login_requires_evidence_and_a_current_studio_role(owner: PgPool) {
         .await
         .unwrap();
     sessions.login("idp", "alice", key).await.unwrap();
-    assert!(sessions.resolve(key, false).await.unwrap().is_some());
+    assert!(
+        sessions
+            .resolve(key, SessionUse::Activity)
+            .await
+            .unwrap()
+            .is_some()
+    );
     sqlx::query("DELETE FROM irminsul.project_roles WHERE actor_id='author'")
         .execute(&owner)
         .await
         .unwrap();
-    assert!(sessions.resolve(key, false).await.unwrap().is_none());
+    assert!(
+        sessions
+            .resolve(key, SessionUse::Activity)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         sessions.login("idp", "alice", key).await,
         Err(Error::Forbidden)
@@ -190,5 +239,11 @@ async fn web_login_requires_evidence_and_a_current_studio_role(owner: PgPool) {
         .execute(&owner)
         .await
         .unwrap();
-    assert!(sessions.resolve(key, false).await.unwrap().is_none());
+    assert!(
+        sessions
+            .resolve(key, SessionUse::Activity)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

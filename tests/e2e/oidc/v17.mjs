@@ -19,20 +19,25 @@ const listen = async server => {
   return server.address().port;
 };
 
-async function api(mode, origin, tokenPort) {
+const catalog = process.argv[3] === "v18";
+const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
+const studioDb = process.env.IRMINSUL_STUDIO_DATABASE_URL;
+delete process.env.IRMINSUL_PORTAL_DATABASE_URL;
+delete process.env.IRMINSUL_STUDIO_DATABASE_URL;
+async function api(mode, origin, tokenPort, project = "review", gateway) {
   const variable = "IRMINSUL_" + mode.toUpperCase() + "_DATABASE_URL";
   const child = spawn(process.argv[2], ["serve", "--mode", mode, "--bind", "127.0.0.1:0"], {
     env: {
-      [variable]: process.env[variable],
+      [variable]: mode === "portal" ? portalDb : studioDb,
+      ...(gateway ? { IRMINSUL_TEST_AGENT_GATEWAY: JSON.stringify(gateway) } : {}),
       IRMINSUL_TEST_OIDC: JSON.stringify({
         issuer, publicKey, portalOrigin: portal, studioOrigin: studio,
-        tokenAddress: "127.0.0.1:" + tokenPort, tenant: "north", project: "review",
+        tokenAddress: "127.0.0.1:" + tokenPort, tenant: "north", project,
       }),
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
   processes.push(child);
-  delete process.env[variable];
   const lines = createInterface({ input: child.stdout });
   const { value } = await lines[Symbol.asyncIterator]().next();
   const port = /^Listening on 127\.0\.0\.1:(\d+)$/.exec(value)?.[1];
@@ -80,8 +85,9 @@ function proxy(req, res) {
     return res.writeHead(303, { location: authorize(issuer + req.url), "cache-control": "no-store" }).end();
   }
   if (!sitePorts.has(origin)) return res.writeHead(404).end();
+  const page = origin === portal && /^\/(favorites|agents\/[\w.-]+)$/.test(req.url);
   const asset = new Map([["/", ["index.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
-    ["/app.css", ["app.css", "text/css"]]]).get(req.url);
+    ["/app.css", ["app.css", "text/css"]]]).get(page ? "/" : req.url);
   if (asset) {
     const dir = origin === portal ? "portal" : "dashboard";
     return res.writeHead(200, { "content-type": asset[1] }).end(readFileSync(dir + "/dist/" + asset[0]));
@@ -96,7 +102,7 @@ function proxy(req, res) {
   req.pipe(upstream);
 }
 
-async function login(page, site, origin) {
+async function login(page, site, origin, project = "review") {
   await page.goto(origin);
   await page.getByRole("link", { name: "使用 測試組織 登入" }).click();
   await page.getByRole("button", { name: "登出" }).waitFor();
@@ -115,8 +121,8 @@ async function login(page, site, origin) {
   assert.equal(me.headers["cache-control"], "no-store");
   assert.doesNotMatch(me.body, /fixture-secret|id_token|access_token|@example|user-portal|user-studio/);
   const account = JSON.parse(me.body);
-  assert.deepEqual(account.capabilities, []);
-  assert.equal(account.workspace, "review");
+  assert.deepEqual(account.capabilities, catalog ? ["discover"] : []);
+  assert.equal(account.workspace, project);
   return { cookie: value, origin, "x-csrf-token": account.csrfToken };
 }
 
@@ -179,16 +185,25 @@ const ingress = https.createServer({ key: pem, cert: pem }, proxy);
 let browser;
 try {
   const port = await listen(tokens);
-  await api("portal", portal, port);
-  await api("studio", studio, port);
-  await callbacks();
+  if (!catalog) {
+    await api("portal", portal, port);
+    await api("studio", studio, port);
+    await callbacks();
+  }
   const webPort = await listen(ingress);
   const executablePath = ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
   assert.ok(executablePath);
   browser = await chromium.launch({ executablePath, args: [
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
-  await checkBrowser(browser);
+  if (catalog) {
+    const { verifyCatalog } = await import("./v18.mjs");
+    await verifyCatalog(browser, {
+      portal, issuer, listen, direct,
+      deploy: (project, gateway) => api("portal", portal, port, project, gateway),
+      login: (page, project) => login(page, "portal", portal, project),
+    });
+  } else await checkBrowser(browser);
 } finally {
   await browser?.close();
   for (const child of processes) child.kill();

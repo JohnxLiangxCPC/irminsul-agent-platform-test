@@ -7,6 +7,7 @@ use thiserror::Error;
 
 pub mod catalog;
 mod clients;
+pub mod directory;
 mod session;
 
 #[cfg(feature = "publisher")]

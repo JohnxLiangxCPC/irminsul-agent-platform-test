@@ -1,6 +1,8 @@
-//! Fixture-only authentication. Portal never mounts a Studio router or obtains
-//! a gateway client. Each process owns its own registration, key and login flows.
+//! Fixture-only authentication. Portal never mounts a Studio router.
+//! Login and the optional test Agent Gateway grant are independent.
+mod directory;
 mod oidc;
+pub use directory::FixtureGateway;
 
 use axum::{
     Json, Router,
@@ -22,7 +24,7 @@ use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
-use storage::portal::{Account, Sessions, Site};
+use storage::portal::{Account, SessionUse, Sessions, Site};
 use url::Url;
 
 type Shared = Arc<Web>;
@@ -44,6 +46,7 @@ struct Web {
     site: Site,
     registration: Registration,
     sessions: Sessions,
+    gateway: Option<FixtureGateway>,
     cookie: String,
     flow_cookie: String,
     flows: Mutex<HashMap<String, Flow>>,
@@ -56,7 +59,12 @@ fn https_host(origin: &str) -> Option<String> {
         .then(|| url.host_str().map(str::to_owned))?
 }
 
-pub async fn fixture_router(site: Site, pool: PgPool, cfg: Fixture) -> Option<Router> {
+pub async fn fixture_router(
+    site: Site,
+    pool: PgPool,
+    cfg: Fixture,
+    gateway: Option<FixtureGateway>,
+) -> Option<Router> {
     let portal = https_host(&cfg.portal_origin)?;
     let studio = https_host(&cfg.studio_origin)?;
     let issuer = https_host(&cfg.issuer)?;
@@ -76,8 +84,15 @@ pub async fn fixture_router(site: Site, pool: PgPool, cfg: Fixture) -> Option<Ro
         tenant: cfg.tenant,
         project: cfg.project,
     };
+    if gateway
+        .as_ref()
+        .is_some_and(|g| site != Site::Portal || !g.valid(&scope))
+    {
+        return None;
+    }
     let state = Arc::new(Web {
         site,
+        gateway,
         sessions: Sessions::new(pool.clone(), site, scope).await.ok()?,
         registration: Registration {
             origin,
@@ -97,6 +112,8 @@ pub async fn fixture_router(site: Site, pool: PgPool, cfg: Fixture) -> Option<Ro
         .with_state(state.clone());
     if site == Site::Studio {
         protected = protected.merge(crate::agents::router(pool));
+    } else {
+        protected = protected.merge(directory::routes().with_state(state.clone()));
     }
     let app = protected
         .route_layer(from_fn_with_state(state.clone(), authenticate))
@@ -272,8 +289,15 @@ async fn authenticate(
     }
     let account = if let Some(token) = token {
         let hash = web.tag("session", token);
+        let action = if logout {
+            SessionUse::Logout
+        } else if reading && single(headers, "x-portal-poll") == Some("1") {
+            SessionUse::Poll
+        } else {
+            SessionUse::Activity
+        };
         web.sessions
-            .resolve(hash.as_ref(), logout)
+            .resolve(hash.as_ref(), action)
             .await
             .map_err(|_| UNAVAILABLE)?
     } else {
@@ -311,7 +335,7 @@ async fn me(
     let token = cookie(&headers, &web.cookie).ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Json(
         json!({"subject":account.subject,"displayName":account.display_name,
-        "workspace":account.identity.scope.project,"capabilities":[],
+        "workspace":account.identity.scope.project,"capabilities":if web.can_discover(&account){vec!["discover"]}else{vec![]},
         "csrfToken":B64.encode(web.tag("csrf",token))}),
     ))
 }

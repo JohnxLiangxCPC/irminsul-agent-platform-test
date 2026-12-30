@@ -56,6 +56,8 @@ paths:
     get:
       operationId: listAgents
       parameters:
+        - { name: X-Portal-Poll, in: header, description: Revalidate without extending idle time, schema: { type: string, enum: ['1'] } }
+        - { name: id, in: query, schema: { $ref: '#/components/schemas/AgentId' } }
         - { name: q, in: query, schema: { type: string, maxLength: 256 } }
         - { name: favorites, in: query, schema: { type: boolean } }
         - { $ref: '#/components/parameters/Cursor' }
