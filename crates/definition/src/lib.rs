@@ -31,6 +31,7 @@ pub enum CompileError {
 
 /// Trusted project ceilings. The sandbox defaults match the initial example.
 pub struct Policy {
+    pub allow_session: bool,
     pub max_output_tokens: u32,
     pub limits: Limits,
 }
@@ -38,6 +39,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            allow_session: false,
             max_output_tokens: 512,
             limits: Limits::default(),
         }
@@ -46,6 +48,11 @@ impl Default for Policy {
 
 impl Policy {
     fn validate(&self, spec: &Spec) -> Result<(), CompileError> {
+        match spec.memory.mode.as_str() {
+            "task" => (),
+            "session" if self.allow_session => (),
+            _ => return Err(CompileError::InvalidDocument),
+        }
         let limits = spec.limits;
         if spec.model.max_output_tokens > self.max_output_tokens
             || limits.max_model_calls > self.limits.max_model_calls

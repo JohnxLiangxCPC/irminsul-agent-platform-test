@@ -1,5 +1,6 @@
 mod drafts;
 mod evidence;
+mod sessions;
 
 use super::*;
 use sqlx::postgres::PgPoolOptions;

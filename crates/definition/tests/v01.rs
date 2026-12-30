@@ -122,7 +122,7 @@ fn schema_rejects_extra_fields_wrong_types_urls_and_unsupported_modes() {
         ("/spec/instructions", json!("  ")),
         ("/spec/tools/0/name", json!("https://invalid.example/call")),
         ("/spec/tools/0/effect", json!("write")),
-        ("/spec/memory/mode", json!("session")),
+        ("/spec/memory/mode", json!("shared")),
         ("/spec/limits/maxModelCalls", json!("3")),
         ("/spec/limits/maxWallSeconds", json!(0)),
         ("/spec/model/maxOutputTokens", json!(-1)),
@@ -309,4 +309,30 @@ fn restore_requires_canonical_content_supported_runtime_and_matching_pins() {
         let digest = definition::content_digest(changed.as_bytes());
         assert!(Snapshot::restore(&scope(), &changed, &digest).is_err());
     }
+}
+
+#[test]
+fn session_requires_explicit_policy_on_freeze_and_rebind() {
+    let session = YAML.replace("mode: task", "mode: session");
+    reject(&session, CompileError::InvalidDocument);
+    let enabled = Policy {
+        allow_session: true,
+        ..Policy::default()
+    };
+    let (pinned, _) = compile(&session, &scope(), &catalog(), &enabled).unwrap();
+    assert_ne!(pinned.digest(), snapshot(YAML).digest());
+    assert!(
+        pinned
+            .rebind(&scope(), &catalog(), &Policy::default())
+            .is_err()
+    );
+    assert!(
+        compile(
+            &YAML.replace("mode: task", "mode: shared"),
+            &scope(),
+            &catalog(),
+            &enabled
+        )
+        .is_err()
+    );
 }

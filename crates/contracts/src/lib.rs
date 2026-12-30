@@ -1,4 +1,5 @@
 //! Shared identifiers, events, error codes and wire types.
+pub use uuid::Uuid;
 pub mod catalog;
 pub mod compatibility;
 pub mod pr;

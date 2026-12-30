@@ -5,6 +5,8 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+memory = { path = "../memory" }
+ring = "0.17"
 executor = { path = "../executor" }
 publication = { path = "../publication" }
 contracts = { path = "../contracts" }

@@ -25,6 +25,9 @@ pub struct Event {
     pub attempt: Option<i32>,
     pub reason_code: String,
     pub outcome: String,
+    pub memory_ref: Option<Uuid>,
+    pub memory_policy: Option<String>,
+    pub turn_count: Option<i32>,
 }
 
 pub enum Receipt {

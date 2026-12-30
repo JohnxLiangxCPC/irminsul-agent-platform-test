@@ -56,7 +56,7 @@
           "additionalProperties": false,
           "required": ["mode"],
           "default": { "mode": "task" },
-          "properties": { "mode": { "const": "task" } }
+          "properties": { "mode": { "enum": ["task", "session"] } }
         },
         "skills": {
           "type": "array", "default": [], "uniqueItems": true, "maxItems": 64,
