@@ -159,6 +159,14 @@ impl<T: Transport> CatalogClient<T> {
         }
     }
 
+    pub fn access(&self) -> &Access {
+        &self.session.grant.access
+    }
+
+    pub fn verified_text(&self, alias: &str) -> bool {
+        self.verified_text.contains(alias)
+    }
+
     /// Pass only current probe evidence for this client binding and alias.
     /// An advertised capability alone never enables tool calling.
     pub fn set_evidence(&mut self, alias: &str, evidence: &InferenceEvidence) {

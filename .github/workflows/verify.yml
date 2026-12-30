@@ -33,3 +33,14 @@ jobs:
           fi
           cargo build --locked -p api
           python3 tests/e2e/health.py
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Generate the Studio client, type-check and build
+        working-directory: dashboard
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Test Studio in Chrome against the isolated API and gateway
+        run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture

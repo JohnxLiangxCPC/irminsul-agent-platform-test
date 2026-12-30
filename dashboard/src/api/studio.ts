@@ -1,0 +1,67 @@
+import * as sdk from "./generated";
+import { client } from "./generated/client.gen";
+
+client.setConfig({
+  baseUrl: location.origin,
+  mode: "same-origin",
+  credentials: "same-origin",
+  redirect: "error",
+  cache: "no-store",
+});
+
+export class Failure extends Error {
+  constructor(readonly status: number) { super("Studio request failed"); }
+}
+client.interceptors.error.use((_, response) => new Failure(response?.status ?? 0));
+
+const request = { throwOnError: true } as const;
+const key = (id: string) => ({ "Idempotency-Key": id });
+const match = (head: sdk.Revision) => ({ "If-Match": '"' + head.revision + '"' });
+
+export async function discover() {
+  const { data: report } = await sdk.testConnection({
+    ...request, body: { connectionRef: "sandbox" },
+  });
+  if (report.revision !== "gateway-v1" || report.connectionRef !== "sandbox") throw new Failure(502);
+  const [models, tools] = await Promise.all([sdk.listModels(request), sdk.listTools(request)]);
+  return { report, models: models.data, tools: tools.data };
+}
+
+export type Catalog = Awaited<ReturnType<typeof discover>>;
+
+export async function loadDraft(id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Failure(404);
+  const path = { id };
+  const { data: head } = await sdk.readDraft({ ...request, path });
+  const { data: changes } = await sdk.draftHistory({ ...request, path });
+  const latest = changes.reverse().find(change => change.version_id)?.version_id;
+  return { head, version: latest ? await version(latest) : undefined };
+}
+
+export async function save(body: sdk.Agent, operation: string, head?: sdk.Revision) {
+  if (!head) return (await sdk.createDraft({ ...request, body, headers: key(operation) })).data;
+  return (await sdk.updateDraft({
+    ...request, body, path: { id: head.agent_id }, headers: match(head),
+  })).data;
+}
+
+export async function version(id: string) {
+  return (await sdk.readVersion({ ...request, path: { id } })).data;
+}
+
+export async function freeze(head: sdk.Revision, operation: string) {
+  const { data } = await sdk.freezeVersion({
+    ...request, path: { id: head.agent_id }, headers: { ...key(operation), ...match(head) },
+  });
+  return version(data.version_id);
+}
+
+export async function openPreview(id: string, operation: string) {
+  return (await sdk.openPreview({ ...request, path: { id }, headers: key(operation) })).data;
+}
+
+export async function submitTask(id: string, input: string, operation: string) {
+  return (await sdk.submitPreviewTask({
+    ...request, path: { id }, headers: key(operation), body: { input },
+  })).data;
+}

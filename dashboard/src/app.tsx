@@ -1,0 +1,93 @@
+import { render } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import { Bot, Cable, ChevronRight, Folder, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
+import { discover, Failure, type Catalog } from "./api/studio";
+import { Builder } from "./pages/builder";
+import { Connections } from "./pages/connections";
+import "./studio.css";
+
+type Status = "loading" | "denied" | "incompatible" | "empty" | "offline";
+const messages = {
+  loading: ["正在檢查連線", "讀取專案權限與目錄…"],
+  denied: ["沒有存取權限", "請確認登入狀態與專案的編輯權限。"],
+  incompatible: ["連線不相容", "需要支援工具呼叫的模型與已驗證的唯讀工具。"],
+  empty: ["沒有可用資源", "請確認專案已設定沙盒並授權模型與工具。"],
+  offline: ["無法連線", "暫時無法讀取專案，請稍後重試。"],
+};
+
+function Notice({ status, retry }: { status: Status; retry: () => void }) {
+  const [title, body] = messages[status];
+  return <section class="card notice" role="status">
+    {status === "loading" ? <LoaderCircle class="spin"/> : <ShieldAlert/>}
+    <h2>{title}</h2><p>{body}</p>
+    {status !== "loading" && <button onClick={retry}><RefreshCw/>重新檢查</button>}
+  </section>;
+}
+
+function currentPage() {
+  return location.hash === "#connections" ? "connections" : "builder";
+}
+
+function App() {
+  const [page, setPage] = useState(currentPage);
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [status, setStatus] = useState<Status>();
+  const refresh = async () => {
+    setStatus("loading");
+    try {
+      const next = await discover();
+      setCatalog(next);
+      setStatus(undefined);
+    } catch (err) {
+      const code = err instanceof Failure ? err.status : 0;
+      if (code === 401 || code === 403 || code === 404) setCatalog(undefined);
+      setStatus(code === 401 || code === 403 ? "denied" : code === 404 ? "empty" :
+        code === 502 ? "incompatible" : "offline");
+    }
+  };
+  useEffect(() => {
+    const navigate = () => setPage(currentPage());
+    window.addEventListener("hashchange", navigate);
+    void refresh();
+    return () => window.removeEventListener("hashchange", navigate);
+  }, []);
+  const info = catalog?.report;
+  const builder = page === "builder";
+  const unavailable = catalog && (!catalog.models.length || !catalog.tools.length ? "empty" :
+    !catalog.models.some(m => m.toolCalling) || info?.toolCalling !== "compatible" ||
+    info.readTools !== "compatible" || info.models !== "compatible" ? "incompatible" : undefined);
+  return <>
+    <aside>
+      <div class="brand">
+        <svg viewBox="0 0 36 38" aria-hidden="true">
+          <path d="M18 0 27 9 18 18 9 9ZM1 10 15 24V35L1 21ZM35 10 21 24V35L35 21Z"/>
+        </svg>
+        Irminsul <small>Studio</small>
+      </div>
+      <nav aria-label="工作區">
+        <a href="#builder" aria-current={builder ? "page" : undefined}><Bot/>Agent Builder</a>
+        <a href="#connections" aria-current={!builder ? "page" : undefined}><Cable/>Connections</a>
+      </nav>
+      {info && <div class="account">
+        <span>{info.actor[0].toUpperCase()}</span>
+        <div><strong>{info.actor}</strong><p>{info.tenant} / {info.project}</p></div>
+      </div>}
+    </aside>
+    <main>
+      <div class="bar"><Folder/>{info?.project ?? "Studio"}<ChevronRight/>
+        <strong>{builder ? "Agent Builder" : "Connections"}</strong>
+        <span class="badge push"><i/>Sandbox · 模擬環境</span>
+      </div>
+      <div class="workspace">
+        {status && <Notice status={status} retry={refresh}/>}
+        {!status && catalog && !builder && <Connections catalog={catalog} refresh={refresh}/>}
+        {!status && builder && unavailable && <Notice status={unavailable} retry={refresh}/>}
+        {catalog && !unavailable && <div hidden={!builder || !!status}>
+          <Builder key={[info?.connectionId, info?.actor].join("/")} catalog={catalog}/>
+        </div>}
+      </div>
+    </main>
+  </>;
+}
+
+render(<App/>, document.getElementById("studio")!);

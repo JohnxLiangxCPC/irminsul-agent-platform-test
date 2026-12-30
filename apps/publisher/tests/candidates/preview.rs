@@ -1,5 +1,8 @@
 //! Exercise the full private path. Studio receives a UserClient and has
 //! neither the publisher grant nor the signing key used by the Agent Gateway.
+#[path = "studio.rs"]
+mod studio;
+
 use super::*;
 use agent_runtime::Runtime;
 use axum::{
@@ -18,6 +21,7 @@ const PR: &str = "Summarize PR 123.";
 
 enum Wire {
     Studio(Router),
+    Discovery(Fixture),
     Worker(Fixture),
 }
 
@@ -34,6 +38,19 @@ impl Transport for Wire {
             (Self::Studio(router), Audience::User, Gateway::Agent) => {
                 assert!(req.uri().path().starts_with("/api/v1/tasks"));
                 router.clone()
+            }
+            (Self::Discovery(f), Audience::User, Gateway::Llm) => {
+                assert_eq!(req.uri().path(), "/v1/models");
+                f.llm()
+            }
+            (Self::Discovery(f), Audience::User, Gateway::Mcp) => {
+                assert_eq!(req.uri().path(), "/mcp/engineering");
+                let rpc: Value = serde_json::from_slice(req.body()).unwrap();
+                assert!(matches!(
+                    rpc["method"].as_str(),
+                    Some("initialize" | "tools/list")
+                ));
+                f.mcp()
             }
             (Self::Worker(f), Audience::Runtime, Gateway::Llm) => f.llm(),
             (Self::Worker(f), Audience::Runtime, Gateway::Mcp) => f.mcp(),

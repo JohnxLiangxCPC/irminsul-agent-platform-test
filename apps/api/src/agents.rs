@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header, request::Parts},
     middleware::map_response,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use contracts::catalog::Catalog;
 use definition::Policy;
@@ -26,6 +26,10 @@ pub struct FreezeContext {
 
 /// The unconfigured probe listener has no database or identity provider and omits these routes.
 pub fn router(pool: PgPool) -> Router {
+    routes(pool, post(freeze))
+}
+
+pub(super) fn routes(pool: PgPool, versions: MethodRouter<PgPool>) -> Router {
     Router::new()
         .route("/api/v1/agents", post(create))
         .route(
@@ -33,7 +37,7 @@ pub fn router(pool: PgPool) -> Router {
             get(read).patch(update).delete(delete),
         )
         .route("/api/v1/agents/{id}/history", get(history))
-        .route("/api/v1/agents/{id}/versions", post(freeze))
+        .route("/api/v1/agents/{id}/versions", versions)
         .route("/api/v1/versions/{id}", get(version))
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(map_response(|mut response: Response| async move {
@@ -172,7 +176,7 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn freeze(
+pub(super) async fn freeze(
     caller: Caller,
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,

@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: Irminsul Studio
+  version: 1.0.0
+  description: Same-origin browser operations under a server-verified session and project.
+servers: [{ url: / }]
+paths:
+  /api/v1/connections/test:
+    post:
+      operationId: testConnection
+      description: Read-only discovery for the active project connection. No arbitrary destinations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [connectionRef]
+              properties:
+                connectionRef: { type: string }
+      responses:
+        '200':
+          description: Current fixture evidence and project ceilings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Connection' }
+  /api/v1/catalog/models:
+    get:
+      operationId: listModels
+      responses:
+        '200':
+          description: Verified aliases
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Model' } }
+  /api/v1/catalog/tools:
+    get:
+      operationId: listTools
+      responses:
+        '200':
+          description: Authorized read tools
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Tool' } }
+  /api/v1/agents:
+    post:
+      operationId: createDraft
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody: { $ref: '#/components/requestBodies/Draft' }
+      responses:
+        '201': { $ref: '#/components/responses/Saved' }
+        '409': { description: Slug or key conflict }
+  /api/v1/agents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: readDraft
+      responses:
+        '200':
+          description: Editable draft
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Revision'
+                  - type: object
+                    required: [definition]
+                    properties:
+                      definition: { $ref: '#/components/schemas/Agent' }
+    patch:
+      operationId: updateDraft
+      parameters:
+        - $ref: '#/components/parameters/Match'
+      requestBody: { $ref: '#/components/requestBodies/Draft' }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '412': { description: Stale revision }
+  /api/v1/agents/{id}/history:
+    get:
+      operationId: draftHistory
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Changes in ascending order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [revision, version_id]
+                  properties:
+                    revision: { type: integer }
+                    version_id: { type: [string, 'null'], format: uuid }
+  /api/v1/versions/{id}:
+    get:
+      operationId: readVersion
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Immutable version and pinned tool schemas
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Version'
+                  - type: object
+                    required: [content]
+                    properties:
+                      content:
+                        type: object
+                        required: [agent, toolSchemas]
+                        properties:
+                          agent: { $ref: '#/components/schemas/Agent' }
+                          toolSchemas: { type: array, items: { $ref: '#/components/schemas/Tool' } }
+  /api/v1/agents/{id}/versions:
+    post:
+      operationId: freezeVersion
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Match'
+      responses:
+        '201':
+          description: Immutable version of the stored revision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+        '412': { description: Stale revision }
+  /api/v1/versions/{id}/previews:
+    post:
+      operationId: openPreview
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      responses:
+        '202':
+          description: Expiring, preauthorized handle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [previewId, versionId, definitionDigest, jobId, expiresAt]
+                properties:
+                  previewId: { type: string, format: uuid }
+                  versionId: { type: string, format: uuid }
+                  definitionDigest: { type: string }
+                  jobId: { type: string, format: uuid }
+                  expiresAt: { type: integer, format: int64 }
+  /api/v1/previews/{id}/tasks:
+    post:
+      operationId: submitPreviewTask
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [input]
+              properties:
+                input: { type: string, minLength: 1, maxLength: 65536 }
+      responses:
+        '202':
+          description: Platform task accepted through the server-side Agent Gateway adapter
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [platformTaskId, previewId, versionId, definitionDigest]
+                properties:
+                  platformTaskId: { type: string }
+                  previewId: { type: string, format: uuid }
+                  versionId: { type: string, format: uuid }
+                  definitionDigest: { type: string }
+        '409': { description: Pending rollout or conflicting key }
+components:
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+    Match: { name: If-Match, in: header, required: true, schema: { type: string, pattern: '^"[1-9][0-9]*"$' } }
+  requestBodies:
+    Draft:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Agent' }
+  responses:
+    Saved:
+      description: Stored draft revision
+      headers:
+        ETag: { schema: { type: string } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Revision' }
+  schemas:
+    Agent: { $ref: '../schemas/agent-v1.json' }
+    Revision:
+      type: object
+      required: [agent_id, revision]
+      properties:
+        agent_id: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+    Version:
+      type: object
+      required: [agent_id, version_id, version, digest]
+      properties:
+        agent_id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        digest: { type: string }
+    Model:
+      type: object
+      required: [alias, toolCalling, maxOutputTokens]
+      properties:
+        alias: { type: string }
+        toolCalling: { type: boolean }
+        maxOutputTokens: { type: integer }
+    Tool:
+      type: object
+      required: [namespace, name, schemaDigest]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        schemaDigest: { type: string }
+    Capability:
+      type: string
+      enum: [compatible, blocked, unverified]
+    Connection:
+      type: object
+      required: [connectionId, connectionRef, actor, tenant, project, revision, testedAt, models, readTools, toolCalling, limits]
+      properties:
+        connectionId: { type: string, format: uuid }
+        connectionRef: { type: string }
+        actor: { type: string }
+        tenant: { type: string }
+        project: { type: string }
+        revision: { type: string }
+        testedAt: { type: integer, description: Unix seconds for this discovery check }
+        models: { $ref: '#/components/schemas/Capability' }
+        readTools: { $ref: '#/components/schemas/Capability' }
+        toolCalling: { $ref: '#/components/schemas/Capability' }
+        limits:
+          type: object
+          required: [maxModelCalls, maxToolCalls, maxWallSeconds, maxToolResultBytes]
+          properties:
+            maxModelCalls: { type: integer }
+            maxToolCalls: { type: integer }
+            maxWallSeconds: { type: integer }
+            maxToolResultBytes: { type: integer }
