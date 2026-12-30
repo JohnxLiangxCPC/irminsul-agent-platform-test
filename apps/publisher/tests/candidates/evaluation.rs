@@ -285,29 +285,7 @@ async fn w01_blocks_cost_regression_even_with_a_completed_preview(owner: PgPool)
     let control = rollout::Control::new(&a).await;
     control.activate(&a, first, 1).await;
 
-    // A larger system message still produces the right answer and completes
-    // the normal preview. The second inference crosses the suite's cost cap.
-    let drafts = DraftStore {
-        pool: &a.pool,
-        identity: &actor("author"),
-    };
-    let version = drafts.version(a.version).await.unwrap();
-    let head = drafts.read(version.reference.agent_id).await.unwrap().head;
-    let yaml = YAML.replace(
-        "Summarize",
-        &format!("{}Summarize", "Review carefully. ".repeat(64)),
-    );
-    let next = drafts.update(head, &yaml).await.unwrap();
-    let frozen = drafts
-        .freeze(
-            "expensive",
-            next,
-            &pr::fixture_catalog(),
-            &Policy::default(),
-        )
-        .await
-        .unwrap();
-    let b = rollout::tested_version(&a, frozen.version_id, 2).await;
+    let b = expensive(&a).await;
     suite(&b, 900, true).await;
     let blocked = get(&api, &comparison(&b), 200).await;
     let manifest = &blocked["manifest"];
@@ -418,4 +396,204 @@ async fn w01_rechecks_enrollment_before_dispatching_an_older_approval(owner: PgP
     let control = rollout::Control::new(&t).await;
     assert!(control.run(&t, job).await.is_err());
     assert_eq!(control.f.attempts(Register), 0);
+}
+
+async fn expensive(a: &Test) -> Test {
+    // A larger system message still produces the right answer and completes
+    // the normal preview. The second inference crosses the suite's cost cap.
+    let drafts = DraftStore {
+        pool: &a.pool,
+        identity: &actor("author"),
+    };
+    let version = drafts.version(a.version).await.unwrap();
+    let head = drafts.read(version.reference.agent_id).await.unwrap().head;
+    let yaml = YAML.replace(
+        "Summarize",
+        &format!("{}Summarize", "Review carefully. ".repeat(64)),
+    );
+    let next = drafts.update(head, &yaml).await.unwrap();
+    let frozen = drafts
+        .freeze(
+            "expensive",
+            next,
+            &pr::fixture_catalog(),
+            &Policy::default(),
+        )
+        .await
+        .unwrap();
+    promotion::rollout::tested_version(a, frozen.version_id, 2).await
+}
+
+// Fault injection is confined to the disposable migration-owner connection.
+// A missing delivery record is different from an unacknowledged delivery.
+async fn lose_outbox(owner: &PgPool, version: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "DELETE FROM irminsul.outbox o USING irminsul.audit_events a, irminsul.preview_evaluations e
+         WHERE (o.tenant_id,o.project_id,o.event_id)=(a.tenant_id,a.project_id,a.event_id)
+           AND (a.tenant_id,a.project_id,a.run_id)=(e.tenant_id,e.project_id,e.run_id::text)
+           AND e.scenario='timeout' AND e.version_id=$1 AND a.event_type='step_resolved' AND a.step=2
+         RETURNING o.event_id",
+    )
+    .bind(version)
+    .fetch_one(owner)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn w01_checks_links_order_outbox_and_scope_without_granting_raw_access(owner: PgPool) {
+    use promotion::{comparison, get, release, request, routes, target};
+    let t = promotion::tested(&owner).await;
+    enable(&owner).await;
+    suite(&t, 800, false).await;
+    let api = routes(&t, actor("publisher"), target());
+    let ready = get(&api, &comparison(&t), 200).await;
+    assert_eq!(ready["manifest"]["eligible"], true);
+    let (event, run): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT event_id,run_id FROM irminsul.preview_evaluations WHERE scenario='success'",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    for id in [event, run] {
+        assert!(!ready.to_string().contains(&id.to_string()));
+    }
+    sqlx::query("INSERT INTO irminsul.project_roles VALUES ('other','review','publisher','publisher') ON CONFLICT DO NOTHING")
+        .execute(&owner).await.unwrap();
+    for (who, tenant) in [
+        ("alice", "demo"),
+        ("agent-runtime", "demo"),
+        ("publisher", "other"),
+        ("publisher", "demo"),
+    ] {
+        let mut tx = t.pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('irminsul.tenant',$1,true),set_config('irminsul.project','review',true),
+            set_config('irminsul.actor',$2,true)").bind(tenant).bind(who).execute(&mut *tx).await.unwrap();
+        let projected: Option<Value> =
+            sqlx::query_scalar("SELECT irminsul.evaluation_coverage($1)")
+                .bind(event)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        if who == "publisher" && tenant == "demo" {
+            assert_eq!(projected.unwrap()["issue"], "complete");
+            let counts: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM irminsul.audit_events),
+                (SELECT count(*) FROM irminsul.outbox),(SELECT count(*) FROM irminsul.steps)",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(counts, (0, 0, 0));
+        } else {
+            assert!(projected.is_none());
+        }
+        tx.rollback().await.unwrap();
+    }
+
+    // Change one link at a time, without removing any events or altering
+    // aggregate counts. Each owner transaction rolls back its own fault.
+    for (kind, step, issue) in [
+        ("preview_result", None, "receipt"),
+        ("task_admitted", None, "admission"),
+        ("run_claimed", None, "claim"),
+        ("read_intent", Some(2), "intent"),
+        ("reorder", Some(2), "intent"),
+        ("step_resolved", Some(3), "resolution"),
+        ("run_completed", None, "terminal"),
+        ("case_assessed", None, "assessment"),
+    ] {
+        let mut tx = owner.begin().await.unwrap();
+        sqlx::query("SELECT set_config('irminsul.tenant','demo',true),set_config('irminsul.project','review',true),
+            set_config('irminsul.actor','publisher',true)").execute(&mut *tx).await.unwrap();
+        let change = match kind {
+            "preview_result" => sqlx::query(
+                "UPDATE irminsul.audit_events SET outcome='unconfirmed' WHERE event_type=$2 AND task_id=(
+                     SELECT task_id FROM irminsul.audit_events WHERE event_id=$1)",
+            ).bind(event).bind(kind).execute(&mut *tx).await,
+            "reorder" => sqlx::query(
+                "UPDATE irminsul.audit_events SET source_sequence=DEFAULT WHERE run_id=$1 AND event_type='read_intent'",
+            ).bind(run.to_string()).execute(&mut *tx).await,
+            _ => sqlx::query(
+                "UPDATE irminsul.audit_events SET task_id='wrong-task'
+                 WHERE run_id=$1 AND event_type=$2 AND step IS NOT DISTINCT FROM $3",
+            ).bind(run.to_string()).bind(kind).bind(step).execute(&mut *tx).await,
+        }.unwrap();
+        assert_eq!(change.rows_affected(), 1);
+        let projected: Value = sqlx::query_scalar("SELECT irminsul.evaluation_coverage($1)")
+            .bind(event)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(projected["issue"], issue);
+        assert_eq!(projected["step"], json!(step));
+        tx.rollback().await.unwrap();
+    }
+
+    lose_outbox(&owner, t.version).await;
+    let gap = get(&api, &comparison(&t), 200).await;
+    assert_eq!(gap["manifest"]["eligible"], false);
+    let case = &gap["manifest"]["evaluation"]["cases"][2];
+    assert_eq!(case["scenario"], "timeout");
+    assert_eq!(case["reason"], "passed");
+    assert_eq!(case["audit"], "outbox");
+    assert_eq!(case["auditStep"], 2);
+    assert_ne!(
+        gap["manifest"]["evaluationDigest"],
+        ready["manifest"]["evaluationDigest"]
+    );
+    for review in [&ready, &gap] {
+        assert_eq!(
+            post(api.clone(), &release(&t), 860, Some(request(review)))
+                .await
+                .0,
+            409
+        );
+    }
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn w01_missing_evidence_stops_an_approved_dispatch(owner: PgPool) {
+    use promotion::{rollout, routes, target};
+    let t = promotion::tested(&owner).await;
+    enable(&owner).await;
+    suite(&t, 800, false).await;
+    let api = routes(&t, actor("publisher"), target());
+    let job = rollout::queue_target(&t, &api, 870).await;
+    lose_outbox(&owner, t.version).await;
+    let control = rollout::Control::new(&t).await;
+    assert!(control.run(&t, job).await.is_err());
+    assert_eq!(control.f.attempts(Register), 0);
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_w01_evaluation(owner: PgPool) {
+    use promotion::{rollout, target};
+    use studio::release_browser;
+    let a = promotion::tested(&owner).await;
+    enable(&owner).await;
+    release_browser(&a, target(), "missing").await;
+    suite(&a, 800, false).await;
+    release_browser(&a, target(), "ready").await;
+    let job: Uuid =
+        sqlx::query_scalar("SELECT id FROM irminsul.release_jobs WHERE action='promote_fixture'")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    let control = rollout::Control::new(&a).await;
+    control.activate(&a, job, 1).await;
+    let b = expensive(&a).await;
+    suite(&b, 900, true).await;
+    release_browser(&b, target(), "cost").await;
+    lose_outbox(&owner, b.version).await;
+    release_browser(&b, target(), "gap").await;
+    let jobs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT version_id,state FROM irminsul.deployments WHERE environment='target-fixture'",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    assert_eq!(jobs, [(a.version, "active".into())]);
+    a.pool.close().await;
 }

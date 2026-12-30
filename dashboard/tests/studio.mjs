@@ -295,6 +295,32 @@ async function verifySessions(version) {
   console.error("Session opt-in, follow-up, reset, deletion and cleanup passed");
 }
 
+async function verifyEvaluation(mode) {
+  const panel = page.getByRole("region", { name: "PR 評測與稽核" });
+  const rows = panel.locator("tbody tr");
+  assert.equal(await rows.count(), 4);
+  assert.equal(await panel.getByRole("alert").count(), Number(mode !== "ready"));
+  assert.equal(await panel.getByText("完整", { exact: true }).count(), mode === "missing" ? 0 : mode === "gap" ? 3 : 4);
+  if (mode === "missing") {
+    await shown("0 / 4 評測通過");
+    assert.equal(await panel.getByText("缺少評測", { exact: true }).count(), 4);
+  } else if (mode === "ready") {
+    await shown("4 / 4 評測通過");
+    await rows.first().getByText("2,445").waitFor();
+  } else {
+    await shown("3 / 4 評測通過");
+    await rows.first().getByText("4,749").waitFor();
+    await rows.first().getByText("步驟 3 · 成本超額").waitFor();
+    if (mode === "gap") {
+      await rows.filter({ hasText: "讀取逾時" }).getByText("步驟 2 · 缺少傳送紀錄").waitFor();
+      await panel.getByRole("alert").getByText(/1 案稽核不完整/).waitFor();
+    }
+  }
+  assert.doesNotMatch(await page.locator("body").innerText(), /evaluation\.|agent-runtime|github__read_pr|src\/retry.rs/);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("evaluation-mobile-" + mode);
+}
+
 async function verifyReleases(mode, version) {
   await page.goto(origin + "/#releases");
   await shown("測試通過");
@@ -341,8 +367,10 @@ async function verifyReleases(mode, version) {
   const consent = page.getByRole("checkbox", { name: "我已核對目標環境與版本摘要" });
   assert.ok(await approve.isDisabled());
   await shot("release-" + mode);
-  if (mode === "retest") {
-    await shown("需重測");
+  if (["ready", "missing", "cost", "gap"].includes(mode)) await verifyEvaluation(mode);
+  else assert.equal(await page.locator(".evaluation").count(), 0);
+  if (mode !== "approve" && mode !== "ready") {
+    if (mode === "retest") await shown("需重測");
     assert.ok(await consent.isDisabled());
     assert.equal(requests.filter(r => r.method === "POST").length, 0);
   } else {

@@ -3,6 +3,7 @@ import { ArrowRight, Check, CircleAlert, Clock3, FlaskConical, Layers3, RefreshC
 import { approveRelease, candidates, Failure, readRelease, reviewRelease,
   type ComparisonValue, type Release, type ReleaseCandidate, type ReleaseReview } from "../api/studio";
 import "./releases.css";
+import { Evaluation } from "./evaluation";
 
 const fields: Record<string, string> = {
   environment: "環境", deployment: "部署識別", alias: "代理別名", definition: "版本摘要",
@@ -49,13 +50,14 @@ function problem(error: unknown) {
 
 function Comparison({ review }: { review: ReleaseReview }) {
   const m = review.manifest;
-  const changed = m.checks.filter(c => c.status !== "same").length;
+  const checks = m.checks.filter(c => !m.evaluation || !c.field.startsWith("evaluation."));
+  const changed = checks.filter(c => c.status !== "same").length;
   return <section class="card release-diff">
     <div class="row"><Layers3/><h2>部署差異</h2><span class="badge push">{changed} 項差異</span></div>
     <p>{m.tenant} / {m.project} · {m.baseline ? "目前生效版本 " + m.baseline.definitionDigest : "目標尚無生效版本"}</p>
     <table aria-label="沙盒與目標環境比較">
       <thead><tr><th>檢查項目</th><th>沙盒</th><th>模擬目標</th><th>結果</th></tr></thead>
-      <tbody>{m.checks.map(check => <tr key={check.field} class={check.status}>
+      <tbody>{checks.map(check => <tr key={check.field} class={check.status}>
         <th scope="row">{fields[check.field] ?? check.field}</th>
         <td data-side="沙盒">{format(check.sandbox)}</td><td data-side="模擬目標">{format(check.target)}</td>
         <td><span>{label[check.status]}</span></td>
@@ -115,7 +117,10 @@ function Review({ candidate }: { candidate: ReleaseCandidate }) {
     } finally { setBusy(false); }
   };
 
+  const evaluation = review?.manifest.evaluation;
+  const blocked = evaluation?.cases.some(c => c.audit !== "complete" || c.reason !== "passed");
   const reason = !candidate.tested ? "請先在 Playground 完成這個版本的測試。" :
+    blocked ? "評測或稽核未通過" :
     review && !review.manifest.eligible ? "目標能力或設定與測試結果不符。請重新驗證並測試後再核准。" :
     expired ? "審批已逾時。請重新整理並核對最新差異。" : "";
   const pending = !review && !job && candidate.state === "completed";
@@ -169,9 +174,10 @@ function Review({ candidate }: { candidate: ReleaseCandidate }) {
       {job.deployment === "draining" && !error &&
         <button disabled={busy} onClick={rollback}>核對回滾差異</button>}
     </section>}
-    {!error && !job && reason && <div class="card release-warning" role="status"><CircleAlert/>{reason}</div>}
+    {!error && !job && reason && !blocked && <div class="card release-warning" role="status"><CircleAlert/>{reason}</div>}
     {!error && !job && pending && <p role="status">正在核對發布證據…</p>}
     {review && !job && <>
+      {evaluation && <Evaluation report={evaluation}/>}
       <Comparison review={review}/>
       <section class="card release-approval">
         <h2>{restoring ? "核准模擬回滾" : "核准模擬發布"}</h2>

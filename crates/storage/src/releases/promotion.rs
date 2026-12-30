@@ -348,7 +348,8 @@ impl ScopedTx {
         let evaluation: Option<Value> = sqlx::query_scalar(
             "SELECT coalesce(jsonb_object_agg(r.scenario, jsonb_build_object(
                  'event',r.event_id,'reason',r.reason,'step',r.failed_step,
-                 'units',r.units,'elapsedUs',r.elapsed_us))
+                 'units',r.units,'elapsedUs',r.elapsed_us,
+                 'audit',irminsul.evaluation_coverage(r.event_id)))
                  FILTER (WHERE r.scenario IS NOT NULL),'{}'::jsonb)
              FROM irminsul.evaluation_projects p LEFT JOIN irminsul.preview_evaluations r
                ON (p.tenant_id,p.project_id)=(r.tenant_id,r.project_id)

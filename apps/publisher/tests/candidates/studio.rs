@@ -458,18 +458,7 @@ async fn studio_browser_release(owner: PgPool) {
         if mode == "retest" {
             target.catalog.tools[0].schema_digest = Some([5; 32]);
         }
-        let app = promotion::routes(&t, actor("publisher"), target);
-        let mut command = browser_command(app).await;
-        let status = tokio::time::timeout(
-            Duration::from_secs(50),
-            command
-                .args(["release", mode, &t.version.to_string()])
-                .status(),
-        )
-        .await
-        .expect("release browser timed out")
-        .unwrap();
-        assert!(status.success());
+        release_browser(&t, target, mode).await;
         let count:i64=sqlx::query_scalar(
             "SELECT count(*) FROM irminsul.release_jobs WHERE action='promote_fixture' AND state='queued'")
           .fetch_one(&owner).await.unwrap();
@@ -480,4 +469,23 @@ async fn studio_browser_release(owner: PgPool) {
     assert_eq!(control.f.attempts(Smoke), 2);
     public_denied(&t.f, t.version).await;
     t.pool.close().await;
+}
+
+pub(super) async fn release_browser(
+    t: &Test,
+    target: storage::releases::promotion::FixtureTarget,
+    mode: &str,
+) {
+    let app = promotion::routes(t, actor("publisher"), target);
+    let mut command = browser_command(app).await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(50),
+        command
+            .args(["release", mode, &t.version.to_string()])
+            .status(),
+    )
+    .await
+    .expect("release browser timed out")
+    .unwrap();
+    assert!(status.success());
 }

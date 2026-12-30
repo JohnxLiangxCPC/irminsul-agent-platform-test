@@ -12,6 +12,42 @@ const MAX_UNITS: u64 = 4096;
 const MAX_CALL: Duration = Duration::from_secs(5);
 const MAX_TOTAL: Duration = Duration::from_secs(15);
 
+/// Keep the event references in the digest input only. A recorded pass
+/// without its journal is a failed release check, even for a completed task.
+pub(super) fn review(results: &Value, mut check: impl FnMut(&str, &str)) -> Value {
+    let baseline: Value = serde_json::from_str(BASELINE).expect("reviewed PR cases");
+    let mut cases = Vec::new();
+    for case in PrCase::ALL {
+        let name = case.name();
+        let entry = &results[name];
+        let trail = &entry["audit"];
+        let count = baseline[name]["steps"]
+            .as_array()
+            .expect("reviewed steps")
+            .len();
+        let issue = match trail["issue"].as_str() {
+            _ if !entry["event"].is_string() => "missing",
+            None => "binding",
+            Some("complete") if entry["reason"] == "passed" && trail["steps"] != count => {
+                "sequence"
+            }
+            Some(code) => code,
+        };
+        match (entry["reason"].as_str(), entry["step"].as_i64()) {
+            (Some("passed"), None) if issue == "complete" => check(name, "passed"),
+            (Some("passed"), None) => check(name, "audit_gap"),
+            (Some(reason), Some(n)) => check(name, &format!("{reason}@{n}")),
+            _ => check(name, "missing"),
+        }
+        cases.push(json!({
+            "scenario":name, "reason":entry["reason"], "failedStep":entry["step"],
+            "units":entry["units"], "elapsedUs":entry["elapsedUs"],
+            "audit":issue, "auditStep":trail["step"]
+        }));
+    }
+    json!({"profile":PROFILE,"maxUnits":MAX_UNITS,"cases":cases})
+}
+
 pub struct Call {
     action: &'static str,
     http: u16,

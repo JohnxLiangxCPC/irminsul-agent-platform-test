@@ -480,6 +480,33 @@ components:
     ReleaseState:
       type: string
       enum: [queued, running, pending, completed, blocked, unknown]
+    EvaluationReport:
+      type: object
+      required: [profile, maxUnits, cases]
+      properties:
+        profile: { const: pr-v1 }
+        maxUnits: { type: integer, minimum: 1, description: Synthetic units per case. }
+        cases:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required: [scenario, units, elapsedUs, reason, failedStep, audit, auditStep]
+            properties:
+              scenario: { type: string, enum: [success, refusal, timeout, lostReply] }
+              units: { type: [integer, 'null'], minimum: 0 }
+              elapsedUs: { type: [integer, 'null'], minimum: 0 }
+              reason:
+                type: [string, 'null']
+                enum: [passed, tool_policy, output_shape, cost, latency, step_outcome, null]
+              failedStep: { type: [integer, 'null'], minimum: 0, description: Zero indicates a whole-run failure. }
+              audit:
+                type: string
+                description: Local evidence and outbox coverage, independent of remote delivery.
+                enum: [complete, missing, binding, submission, receipt, admission, claim, intent, resolution, terminal, assessment, sequence, outbox]
+              auditStep: { type: [integer, 'null'], minimum: 1 }
     ReleaseReview:
       type: object
       required: [reviewDigest, expiresAt, manifest]
@@ -504,6 +531,7 @@ components:
             bindingDigest: { type: string }
             sourcePreview: { type: string, format: uuid }
             evaluationDigest: { type: string, description: Digest of the required synthetic profile and case evidence when enabled. }
+            evaluation: { $ref: '#/components/schemas/EvaluationReport' }
             sourceReview: { type: string }
             sourceRevision: { type: integer }
             testEvent: { type: [string, 'null'], format: uuid }
