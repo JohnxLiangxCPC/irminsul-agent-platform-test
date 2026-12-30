@@ -376,9 +376,11 @@ async function verifyReleases(mode, version) {
   } else {
     await page.setViewportSize({ width: 375, height: 812 });
     const links = await page.getByRole("navigation").getByRole("link").all();
-    assert.equal(links.length, 5);
+    assert.deepEqual(await Promise.all(links.map(link => link.getAttribute("href"))),
+      ["#builder", "#connections", "#playground", "#releases", "#runs", "#skills"]);
     const boxes = await Promise.all(links.map(link => link.boundingBox()));
     assert.equal(new Set(boxes.map(box => box.y)).size, 1);
+    assert.ok(boxes.every(box => box.x >= 0 && box.x + box.width <= 375));
     await shot("release-mobile");
     await consent.check();
     await approve.click();
