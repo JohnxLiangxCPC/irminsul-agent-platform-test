@@ -327,7 +327,7 @@ async fn list(
     let agents = web.visible(&account).await?;
     let saved = web
         .sessions
-        .favorites(&account)
+        .catalog_favorites(&account)
         .await
         .map_err(crate::agents::status)?;
     let search = filter.q.trim().to_lowercase();

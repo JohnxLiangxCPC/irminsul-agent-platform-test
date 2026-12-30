@@ -153,13 +153,46 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
             .fetch_one(&pool).await.unwrap();
         assert_eq!(clean, (pid, true, 0, 0));
     }
+    assert!(
+        sessions
+            .catalog_favorites(&account)
+            .await
+            .unwrap()
+            .contains("sample")
+    );
+    sqlx::query(
+        "REVOKE INSERT (tenant_id,project_id,event_id) ON irminsul.outbox FROM irminsul_portal",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    assert!(matches!(
+        sessions.catalog_favorites(&account).await,
+        Err(Error::Database(_))
+    ));
+    let catalog_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM irminsul.audit_events WHERE event_type='catalog_read'",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        catalog_events, 1,
+        "failed delivery reservation must roll back the read"
+    );
+    sqlx::query(
+        "GRANT INSERT (tenant_id,project_id,event_id) ON irminsul.outbox TO irminsul_portal",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
     sqlx::query("UPDATE irminsul.portal_memberships SET active=false WHERE subject_id=$1")
         .bind(alice)
         .execute(&owner)
         .await
         .unwrap();
     assert!(matches!(
-        sessions.favorites(&account).await,
+        sessions.catalog_favorites(&account).await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(

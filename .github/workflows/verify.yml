@@ -8,6 +8,8 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      OTEL_TRACES_EXPORTER: "none"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -43,7 +45,7 @@ jobs:
           npm run build
       - name: Verify Portal isolation and session UI in Chrome
         run: npm test
-      - name: Verify V17 to V22 website isolation, task lifecycle and accessible interactions
+      - name: Verify V17 to V22 and reconstruct Portal evidence without trace export
         run: ci/with-postgres.sh cargo test --locked -p api --test oidc -- --ignored --nocapture
       - name: Roll Portal web and API forward and back without Studio
         run: node tests/e2e/portal-profile.mjs

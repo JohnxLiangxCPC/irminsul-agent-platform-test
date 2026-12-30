@@ -29,7 +29,10 @@ async fn v17_separate_sites(owner: PgPool) {
     assert!(safe);
 }
 
-async fn browser(owner: &PgPool, scenario: &str) {
+#[path = "oidc/evidence.rs"]
+mod evidence;
+
+fn browser_command(owner: &PgPool, scenario: &str) -> Command {
     let opts = owner.connect_options();
     let url = |role: &str, password: &str| {
         format!(
@@ -46,6 +49,7 @@ async fn browser(owner: &PgPool, scenario: &str) {
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .args(["tests/e2e/oidc/v17.mjs", env!("CARGO_BIN_EXE_api")])
         .env_clear()
+        .env("OTEL_TRACES_EXPORTER", "none")
         .envs(
             ["HOME", "PATH", "LANG", "PORTAL_SCREENSHOTS"]
                 .into_iter()
@@ -63,7 +67,12 @@ async fn browser(owner: &PgPool, scenario: &str) {
             url("irminsul_app", "IRMINSUL_TEST_PASSWORD"),
         );
     }
-    let status = command.kill_on_drop(true).status().await.unwrap();
+    command.kill_on_drop(true);
+    command
+}
+
+async fn browser(owner: &PgPool, scenario: &str) {
+    let status = browser_command(owner, scenario).status().await.unwrap();
     assert!(status.success());
 }
 

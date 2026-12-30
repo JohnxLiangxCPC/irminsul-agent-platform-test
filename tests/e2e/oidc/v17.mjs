@@ -12,16 +12,17 @@ import { authorize, exchange, issuer, publicKey } from "./idp.mjs";
 const portal = "https://portal.test";
 const studio = "https://studio.test";
 const sitePorts = new Map();
-const processes = [];
+const stop = [];
 const listen = async server => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return server.address().port;
 };
 
+const evidence = process.argv[3] === "evidence" ? await import("./evidence.mjs") : null;
 const interactions = process.argv[3] === "v22";
 const scope = interactions || process.argv[3] === "v21";
-const tracking = scope || process.argv[3] === "v20";
+const tracking = Boolean(evidence) || scope || process.argv[3] === "v20";
 const tasks = tracking || process.argv[3] === "v19";
 const catalog = tasks || process.argv[3] === "v18";
 const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
@@ -30,8 +31,10 @@ delete process.env.IRMINSUL_PORTAL_DATABASE_URL;
 delete process.env.IRMINSUL_STUDIO_DATABASE_URL;
 async function api(mode, origin, tokenPort, project = "review", gateway) {
   const variable = "IRMINSUL_" + mode.toUpperCase() + "_DATABASE_URL";
-  const child = spawn(process.argv[2], ["serve", "--mode", mode, "--bind", "127.0.0.1:0"], {
+  const args = [process.argv[2], "serve", "--mode", mode, "--bind", "127.0.0.1:0"];
+  const options = {
     env: {
+      OTEL_TRACES_EXPORTER: "none",
       [variable]: mode === "portal" ? portalDb : studioDb,
       ...(gateway ? { IRMINSUL_TEST_AGENT_GATEWAY: JSON.stringify(gateway) } : {}),
       IRMINSUL_TEST_OIDC: JSON.stringify({
@@ -40,8 +43,17 @@ async function api(mode, origin, tokenPort, project = "review", gateway) {
       }),
     },
     stdio: ["ignore", "pipe", "inherit"],
-  });
-  processes.push(child);
+  };
+  let child;
+  if (evidence) {
+    const observed = evidence.monitor(args, options, [Number(new URL(portalDb).port),
+      tokenPort, Number(gateway.address.split(":")[1])]);
+    child = observed.child;
+    stop.push(observed.finish);
+  } else {
+    child = spawn(args[0], args.slice(1), options);
+    stop.push(() => child.kill());
+  }
   const lines = createInterface({ input: child.stdout });
   const { value } = await lines[Symbol.asyncIterator]().next();
   const port = /^Listening on 127\.0\.0\.1:(\d+)$/.exec(value)?.[1];
@@ -215,7 +227,8 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const verify = interactions ? (await import("./v22.mjs")).verifyInteractions :
+    const verify = evidence ? evidence.verifyEvidence :
+      interactions ? (await import("./v22.mjs")).verifyInteractions :
       scope ? (await import("./v21.mjs")).verifyScope :
       tracking ? (await import("./v20.mjs")).verifyTracking :
       tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
@@ -227,7 +240,7 @@ try {
   } else await checkBrowser(browser);
 } finally {
   await browser?.close();
-  for (const child of processes) child.kill();
   tokens.close();
   ingress.close();
+  for (const finish of stop) await finish();
 }

@@ -336,7 +336,9 @@ impl Sessions {
         Ok(())
     }
 
-    pub async fn favorites(
+    /// The directory releases a page only after the owner recheck and
+    /// a durable catalog access event. Never record filters or card content.
+    pub async fn catalog_favorites(
         &self,
         account: &Account,
     ) -> Result<std::collections::HashSet<String>, Error> {
@@ -350,6 +352,7 @@ impl Sessions {
         .bind(account.subject)
         .fetch_all(&mut *tx)
         .await?;
+        self.event(&mut tx, account, "catalog_read").await?;
         tx.commit().await?;
         Ok(favorites.into_iter().collect())
     }

@@ -4,6 +4,7 @@ x-restricted: &restricted
   read_only: true
   # Docker clients can inject host proxies even on private networks.
   environment:
+    OTEL_TRACES_EXPORTER: "none"
     HTTP_PROXY: ""
     HTTPS_PROXY: ""
     ALL_PROXY: ""
