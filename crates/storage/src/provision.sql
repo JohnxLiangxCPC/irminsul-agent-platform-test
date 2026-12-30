@@ -1,5 +1,4 @@
 -- Run only on the isolated database, under the migration connection lock.
-BEGIN;
 GRANT SELECT (version, success, checksum) ON public._sqlx_migrations TO irminsul_app, irminsul_portal;
 -- These temporary insert policies exist only in this transaction. Repeated
 -- startup never changes a disabled membership or replaces a subject.
@@ -20,5 +19,9 @@ INSERT INTO irminsul.portal_memberships(tenant_id,project_id,subject_id,site,dis
 DROP POLICY bootstrap ON irminsul.project_roles;
 DROP POLICY bootstrap ON irminsul.portal_subjects;
 DROP POLICY bootstrap ON irminsul.portal_memberships;
-UPDATE public.installation SET ready=true;
-COMMIT;
+-- Pin the isolated route to version 1. Rust verifies the exact compiled
+-- bytes and ID on every startup, including a volume that already exists.
+CREATE POLICY bootstrap ON irminsul.agents TO irminsul_migrator USING (true);
+CREATE POLICY bootstrap ON irminsul.versions TO irminsul_migrator USING (true);
+INSERT INTO irminsul.agents (tenant_id,project_id,slug)
+ VALUES ('demo','review','pr-summarizer') ON CONFLICT DO NOTHING;

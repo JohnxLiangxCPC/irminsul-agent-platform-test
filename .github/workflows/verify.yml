@@ -51,7 +51,7 @@ jobs:
         run: node tests/e2e/portal-profile.mjs
       - name: Test Studio in Chrome against the isolated API and gateway
         run: ci/with-postgres.sh cargo test --locked -p publisher --test candidates studio_browser -- --ignored --nocapture
-      - name: Verify V24 service sets, migrations and health in all five Compose modes
+      - name: Verify V14, V24 and V25 in all five isolated Compose modes
         run: |
           bash deploy/stage.sh development
           python3 -u tests/e2e/compose.py

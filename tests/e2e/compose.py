@@ -1,7 +1,9 @@
-"""V24. Start real containers using private credentials and fixture peers only."""
+"""V14, V24 and V25. Start real containers using private credentials and fixture peers only."""
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPSConnection
 from pathlib import Path
+from ipaddress import IPv4Address
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 import json
@@ -13,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFLIGHT = ROOT / "deploy/preflight.sh"
@@ -26,24 +29,28 @@ SERVICES["development"] = SERVICES["full"] | {"mock-gateway", "test-idp"}
 PORTS = {"studio": 8310, "portal": 8321}
 
 
-def command(*args, cwd=ROOT, env=None, reject=False):
-    p = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=200)
+def command(*args, cwd=ROOT, env=None, reject=False, stdin=None):
+    p = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, input=stdin, timeout=200)
     if reject:
         assert p.returncode != 0 and "Preflight refused" in p.stderr, "bad configuration accepted"
     elif p.returncode:
         # The resolved configuration, Docker metadata and OIDC flow are private.
+        if "address pool" in p.stderr.lower():
+            raise RuntimeError("Docker network address pool exhausted")
         raise RuntimeError(f"{Path(args[0]).name} {args[1]} failed, exit {p.returncode}")
     return p.stdout.strip()
 
 
-def request(site, directory, path, headers=None, expected=200):
+def request(site, directory, path, headers=None, expected=200, body=None):
     port = PORTS.get(site, 8310)
     ca = directory / ("portal.crt" if site == "portal" else "studio.crt")
-    conn = HTTPSConnection(site + ".localhost", port, context=ssl.create_default_context(cafile=ca), timeout=8)
+    # The gateway client has ten seconds to report an unreachable peer.
+    deadline = 16 if expected == 503 else 8
+    conn = HTTPSConnection(site + ".localhost", port, context=ssl.create_default_context(cafile=ca), timeout=deadline)
     # Pin the socket to loopback but still verify the certificate and Host.
-    conn._create_connection = lambda *args, **kw: socket.create_connection(("127.0.0.1", port), timeout=8)
+    conn._create_connection = lambda *args, **kw: socket.create_connection(("127.0.0.1", port), timeout=deadline)
     try:
-        conn.request("GET", path, headers=headers or {})
+        conn.request("GET" if body is None else "POST", path, body=body, headers=headers or {})
         response = conn.getresponse()
         body = response.read()
         assert response.status == expected, f"{site} expected HTTP {expected}, got {response.status}"
@@ -52,7 +59,7 @@ def request(site, directory, path, headers=None, expected=200):
         conn.close()
 
 
-def website(site, directory, authorize=True):
+def website(site, directory, issuer=None):
     def get(path, **kw):
         return request(site, directory, path, **kw)
     assert ("Irminsul " + site.title()).encode() in get("/")[1]
@@ -63,10 +70,19 @@ def website(site, directory, authorize=True):
     start = get("/auth/login?provider=test", expected=303)[0]
     target = urlsplit(start["location"])
     assert target.netloc == "idp.localhost:8310" and target.path == "/authorize"
-    if not authorize:
-        return
-    reply = request("idp", directory, "/authorize?" + target.query, expected=303)[0]
-    callback = urlsplit(reply["location"])
+    if issuer:
+        # Simulate the separately hosted login ingress with Studio offline.
+        # The browser code and state travel through stdin, never arguments.
+        redirect = command("docker", "exec", "-i", issuer, "node", "--input-type=module", "-e", """
+            import { text } from "node:stream/consumers";
+            const reply = await fetch("http://127.0.0.1:8400/authorize?" + await text(process.stdin),
+                                      {redirect:"manual"});
+            if (reply.status !== 303) process.exit(1);
+            console.log(reply.headers.get("location"));
+        """, stdin=target.query)
+    else:
+        redirect = request("idp", directory, "/authorize?" + target.query, expected=303)[0]["location"]
+    callback = urlsplit(redirect)
     assert callback.netloc == f"{site}.localhost:{PORTS[site]}" and callback.path == "/auth/callback"
     cookie = start["set-cookie"].split(";")[0]
     signed = get("/auth/callback?" + callback.query, headers={"cookie": cookie}, expected=303)[0]
@@ -74,10 +90,36 @@ def website(site, directory, authorize=True):
                    if c.startswith("__Host-irminsul-" + site + "="))
     me = json.loads(get(prefix + "me", headers={"cookie": session})[1])
     assert me["workspace"] == "review" and me["displayName"] == site.title() + " tester"
+    headers = {"cookie": session, "x-csrf-token": me["csrfToken"], "origin": f"https://{site}.localhost:{PORTS[site]}"}
     if site == "portal":
-        headers = {"cookie": session, "x-csrf-token": me["csrfToken"], "origin": "https://portal.localhost:8321"}
         catalog = json.loads(get(prefix + "agents", headers=headers)[1])
         assert catalog["agents"][0]["id"] == "pr-summarizer"
+    return headers
+
+
+def draft(directory, headers):
+    definition = (ROOT / "spec/fixtures/pr-summarizer.yaml").read_bytes().replace(
+        b"name: pr-summarizer", b"name: split-review")
+    request("studio", directory, "/api/v1/agents", headers | {"idempotency-key": str(uuid.uuid4())},
+            expected=201, body=definition)
+
+
+def portal_task(directory, headers, expected=202):
+    path = "/portal/v1/tasks"
+    post = headers | {"content-type": "application/json", "idempotency-key": str(uuid.uuid4())}
+    payload = json.dumps({"agentId": "pr-summarizer", "input": "Summarize PR 123."})
+    result = request("portal", directory, path, post, expected, payload)[1]
+    if expected != 202:
+        return result
+    reference = json.loads(result)["ref"]
+    for _ in range(30):
+        task = json.loads(request("portal", directory, path + "/" + reference, headers)[1])
+        if task["status"] == "completed":
+            assert "src/retry.rs" in task["answer"] and "five to three" in task["answer"]
+            return
+        assert task["status"] in ("pending", "working"), "unexpected task state"
+        time.sleep(0.5)
+    raise TimeoutError("Portal task incomplete")
 
 
 def ready(compose, mode, timeout=95):
@@ -155,17 +197,121 @@ class Stack:
         command("docker", "network", "connect", "--alias", service, net, container)
         stack.callback(command, "docker", "network", "disconnect", net, container)
 
-    def boot(self, directory, build=False):
+    def boot(self, directory, build=False, issuer=None):
         self.compose("up", "-d", *(["--build"] if build else []))
         if self.mode == "development":
             print(command("bash", ROOT / "tests/e2e/wait_ready.sh", env=self.env), flush=True)
         else:
             ready(self.compose, self.mode)
-        for site in sorted(SERVICES[self.mode] & PORTS.keys()):
-            website(site, directory, authorize=self.mode != "portal")
+        self.sessions = {site: website(site, directory, issuer)
+                         for site in sorted(SERVICES[self.mode] & PORTS.keys())}
         if "agent-runtime" in SERVICES[self.mode]:
             runtime(self.compose)
         print(self.mode, "role checks passed", flush=True)
+
+
+
+def client(network, operation, *args, mounts=(), detached=False):
+    image = (ROOT / "deploy/Dockerfile.idp").read_text().splitlines()[0].split()[1]
+    script = ROOT / "tests/e2e/boundaries.mjs"
+    return command("docker", "run", *(["-d"] if detached else ["--rm"]), "--read-only", "--user", "node",
+                   "--cap-drop", "ALL", "--network", network, "--mount", f"type=bind,src={script},dst=/test.mjs,ro",
+                   *mounts, image, "node", "/test.mjs", operation, *args)
+
+
+def address(container, network):
+    networks = json.loads(command("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container))
+    ip = networks[network]["IPAddress"]
+    assert IPv4Address(ip).is_private
+    return ip
+
+
+def sql(dev, statement):
+    return dev.compose("exec", "-T", "postgres", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+                       "-U", "postgres", "-d", "irminsul", "-c", statement)
+
+
+def stale(dev, directory):
+    # Only the disposable installation created by this test is modified.
+    latest = int(sql(dev, "SELECT max(version) FROM public._sqlx_migrations"))
+    try:
+        sql(dev, f"UPDATE public._sqlx_migrations SET success=false WHERE version={latest}")
+        for role, port in [("api", 8311), ("portal-api", 8322), ("agent-runtime", 8320)]:
+            dev.compose("exec", "-T", role, "/bin/bash", "-ec",
+                        f"exec 3<>/dev/tcp/127.0.0.1/{port}; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; "
+                        'read -r proto code rest <&3; test "$code" = 503')
+        request("studio", directory, "/api/v1/me", dev.sessions["studio"], expected=503)
+        portal_task(directory, dev.sessions["portal"], expected=503)
+        assert sql(dev, "SELECT count(*) FROM irminsul.runs") == "0"
+    finally:
+        sql(dev, f"UPDATE public._sqlx_migrations SET success=true WHERE version={latest}")
+    runtime(dev.compose)
+    print("Stale storage blocked three readiness probes and protected traffic, zero runs", flush=True)
+
+
+def denied(dev, canary, phase):
+    def container(service):
+        return dev.compose("ps", "-q", service)
+    listener = address(container("agent-runtime"), dev.name + "_workload")
+
+    def check(role):
+        # Require an independent successful socket in the same namespace.
+        db = {"api": "studio", "publisher": "publisher", "portal-api": "portal", "agent-runtime": "runtime"}
+        control = "127.0.0.1:8080" if role in PORTS else (
+            address(container("postgres"), f"{dev.name}_{db[role]}-db") + ":5432")
+        result = client("container:" + container(role), "deny", role, phase, canary, listener, control)
+        events = [json.loads(line) for line in result.splitlines()]
+        expected = {"provider", "agent", "tool"} | (set() if role == "agent-runtime" else {"runtime"})
+        assert {e["target"] for e in events if e["outcome"] == "denied"} == expected
+        return result
+
+    roles = ("studio", "api", "portal", "portal-api", "publisher", "agent-runtime")
+    with ThreadPoolExecutor(max_workers=3) as probes:
+        for result in probes.map(check, roles):
+            print(result, flush=True)
+
+
+def boundaries(dev, directory):
+    stale(dev, directory)
+    # Test each listener's rejection of valid credentials for another audience.
+    dev.compose("exec", "-T", "mock-gateway", "/bin/bash", "-ec", r"""
+        for port in 8401 8402 8403 8404; do
+            case "$port" in
+                8401) scope=workload; path=/api/v1/agents ;;
+                8402) scope=management; path=/v1/models ;;
+                8403) scope=agent; path=/mcp/engineering ;;
+                8404) scope=workload; path=/admin/v1/orgs/demo/projects/review/agents ;;
+            esac
+            exec 3<>/dev/tcp/127.0.0.1/$port
+            printf 'GET %s HTTP/1.0\r\nAuthorization: Bearer %s\r\n\r\n' "$path" "$(cat /run/secrets/$scope)" >&3
+            read -r proto code rest <&3
+            test "$code" = 401
+        done
+    """)
+    print("Four gateway listeners rejected wrong-scope credentials", flush=True)
+    net = dev.name + "-canary"
+    with ExitStack() as cleanup:
+        command("docker", "network", "create", "--internal", net)
+        cleanup.callback(command, "docker", "network", "rm", net)
+        container = client(net, "canary", detached=True)
+        cleanup.callback(command, "docker", "rm", "-f", container)
+        for _ in range(40):
+            if command("docker", "logs", container) == "ready":
+                break
+            time.sleep(0.25)
+        else:
+            raise TimeoutError("canary not ready")
+        canary = address(container, net)
+        denied(dev, canary, "online")
+        dev.compose("stop", "--timeout", "2", "mock-gateway")
+        failure = portal_task(directory, dev.sessions["portal"], expected=503)
+        assert json.loads(failure)["code"] == "discovery_failed"
+        denied(dev, canary, "outage")
+        assert sql(dev, "SELECT count(*) FROM irminsul.runs") == "0"
+        assert command("docker", "logs", container) == "ready"
+        print("V14 passed, 46 denials, no upstream connections or fallback runs", flush=True)
+    dev.compose("start", "mock-gateway")
+    ready(dev.compose, "development")
 
 
 def rejects(dev):
@@ -180,9 +326,14 @@ def rejects(dev):
     dev.preflight(reject=True, OPENAI_API_KEY="synthetic-placeholder")
     with TemporaryDirectory() as tmp:
         override = Path(tmp) / "extra.yaml"
-        override.write_text('services:\n  api:\n    ports: ["127.0.0.1:8380:8311"]\n')
-        dev.preflight("-f", str(ROOT / "deploy/compose.yaml"), "-f", str(override), reject=True)
-    print("Rejected wildcard, mixed profiles, live or missing settings, floating image and extra port", flush=True)
+        for change in (
+            'ports: ["127.0.0.1:8380:8311"]', 'networks: [workload]', 'secrets: [management]',
+            'volumes: ["/tmp:/unexpected:ro"]', 'environment: {CELESTIA_API_KEY: placeholder}',
+            'environment: {HTTPS_PROXY: "http://proxy.invalid"}', 'cap_add: [NET_ADMIN]',
+        ):
+            override.write_text("services:\n  api:\n    " + change + "\n")
+            dev.preflight("-f", str(ROOT / "deploy/compose.yaml"), "-f", str(override), reject=True)
+    print("Rejected invalid profiles, endpoints, networks, capabilities, credentials, mounts and ports", flush=True)
 
 
 def exercise():
@@ -211,8 +362,23 @@ def exercise():
         dev.preflight()
         cleanup.callback(shutil.rmtree, directory)
         cleanup.callback(dev.down)
+        # Reject a missing credential and reusing one audience's value in another file.
+        scoped = directory / "management"
+        saved = directory / "displaced"
+        scoped.rename(saved)
+        try:
+            dev.preflight(reject=True)
+            shutil.copyfile(directory / "workload", scoped)
+            dev.preflight(reject=True)
+        finally:
+            saved.replace(scoped)
         dev.boot(directory, build=True)
-        dev.stop_web()
+        boundaries(dev, directory)
+        dev.compose("stop", "--timeout", "5", *sorted(SERVICES["full"] - {"postgres", "migrate"}))
+        # Reclaim the test project's unused web bridges before creating
+        # another complete installation in Docker's bounded address pool.
+        command("docker", "network", "rm", *(f"{project}_{name}" for name in
+                ("studio-edge", "portal-edge", "studio", "portal")))
 
         def role(mode):
             name = project + "-" + mode
@@ -252,27 +418,58 @@ def exercise():
         def attach(stack, group, database=None):
             group.callback(stack.down)
             stack.compose("create", "--no-build")
-            if database:
-                stack.peer(group, "storage", database, "postgres")
-            stack.peer(group, "upstream", dev, "mock-gateway")
-            if stack.mode != "runtime":
-                stack.peer(group, "upstream", dev, "test-idp")
-            if stack.mode in ("full", "studio"):
-                stack.peer(group, "login", dev, "test-idp")
+            peers = {
+                "studio": {"postgres": ["studio-db", "publisher-db"], "test-idp": ["studio-auth", "login"],
+                           "mock-gateway": ["management"]},
+                "portal": {"postgres": ["portal-db"], "test-idp": ["portal-auth"], "mock-gateway": ["agent"]},
+                "runtime": {"postgres": ["runtime-db"], "mock-gateway": ["workload"]},
+            }
+            for mode in (peers if stack.mode == "full" else [stack.mode]):
+                for service, networks in peers[mode].items():
+                    if service == "postgres" and not database:
+                        continue
+                    for network in networks:
+                        stack.peer(group, network, dev, service)
 
-        full, explicit = role("full")
-        attach(full, cleanup)
-        full.boot(directory)
-        full.stop_web()
-        explicit.boot(directory)
-        print("Default and explicit full resolved identically and both started", flush=True)
-        full.compose("stop", "--timeout", "5", "studio", "api", "publisher", "portal", "portal-api", "agent-runtime")
-        for mode in ("studio", "portal", "runtime"):
-            with ExitStack() as split:
-                stack, _ = role(mode)
-                attach(stack, split, full)
-                stack.boot(directory)
-        print("V24 passed", flush=True)
+        with ExitStack() as combined:
+            full, explicit = role("full")
+            attach(full, combined)
+            full.boot(directory)
+            full.stop_web()
+            explicit.boot(directory)
+            print("Default and explicit full resolved identically and both started", flush=True)
+
+        # Only the migrated database and the two independent fixture peers
+        # remain. Each split installation gets its own private networks.
+        def independent(mode, group):
+            stack, _ = role(mode)
+            attach(stack, group, database=True)
+            issuer = dev.compose("ps", "-q", "test-idp") if mode == "portal" else None
+            stack.boot(directory, issuer=issuer)
+            return stack
+
+        def only_peers():
+            assert set(dev.compose("ps", "--services", "--status", "running").splitlines()) == {
+                "test-idp", "mock-gateway", "postgres"}
+
+        with ExitStack() as authoring:
+            only_peers()
+            studio = independent("studio", authoring)
+            draft(directory, studio.sessions["studio"])
+            assert sql(dev, "SELECT count(*) FROM irminsul.drafts") == "1"
+            print("Studio saved one draft without a runtime or Portal", flush=True)
+        with ExitStack() as split:
+            only_peers()
+            independent("runtime", split)
+            result = client("container:" + dev.compose("ps", "-q", "mock-gateway"), "task",
+                            mounts=("--mount", f"type=bind,src={directory}/agent,dst=/run/secrets/agent,ro"))
+            assert result == "Signed gateway task completed without Studio or Portal"
+            print(result, flush=True)
+            portal = independent("portal", split)
+            portal_task(directory, portal.sessions["portal"])
+            assert sql(dev, "SELECT count(*) FROM irminsul.runs WHERE state='completed'") == "2"
+            print("Portal submitted and read the authorized result without Studio", flush=True)
+        print("V24 and V25 passed", flush=True)
 
 
 if __name__ == "__main__":

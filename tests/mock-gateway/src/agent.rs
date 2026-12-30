@@ -161,7 +161,8 @@ async fn submit(
             let i = world.tasks.len();
             world.tasks.push(Task {
                 id: format!(
-                    "{}task-{}",
+                    "{}{}task-{}",
+                    world.task_prefix,
                     if release.is_some() { "target-" } else { "" },
                     i + 1
                 ),

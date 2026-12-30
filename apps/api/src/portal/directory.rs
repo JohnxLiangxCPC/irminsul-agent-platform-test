@@ -68,8 +68,8 @@ impl FixtureGateway {
                 project: "review".into(),
                 subject: Uuid::from_u128(0x00000000_0000_4000_8000_000000000037),
                 token,
-                submit: false,
-                manage: false,
+                submit: true,
+                manage: true,
                 expires_at: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()

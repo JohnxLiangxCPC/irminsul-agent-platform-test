@@ -16,6 +16,30 @@ FULL = STUDIO | PORTAL | RUNTIME | {"postgres", "migrate"}
 MODES = {"studio": STUDIO, "portal": PORTAL, "runtime": RUNTIME, "full": FULL,
          "development": FULL | {"test-idp", "mock-gateway"}}
 PORTS = {"studio": "8310", "portal": "8321"}
+NETWORKS = {
+    "studio": "studio-edge studio login",
+    "api": "studio-db studio-auth studio",
+    "publisher": "publisher-db management",
+    "portal": "portal-edge portal",
+    "portal-api": "portal-db portal-auth agent portal",
+    "agent-runtime": "runtime-db workload",
+    "postgres": "studio-db portal-db publisher-db runtime-db migration-db",
+    "migrate": "migration-db",
+    "mock-gateway": "agent management workload",
+    "test-idp": "studio-auth portal-auth login",
+}
+CREDENTIALS = {
+    "studio": "studio.crt studio.key",
+    "api": "app.db:database oidc.pub",
+    "publisher": "publisher.db:database management",
+    "portal": "portal.crt portal.key",
+    "portal-api": "portal.db:database oidc.pub agent",
+    "agent-runtime": "runtime.db:database ingress version workload",
+    "postgres": "postgres.db app.db portal.db publisher.db runtime.db migrator.db",
+    "migrate": "migrator.db:database version",
+    "mock-gateway": "agent management workload ingress version",
+    "test-idp": "oidc.key",
+}
 FIXTURE = {
     "OIDC_ISSUER": "https://idp.localhost:8310",
     "AGENT_URL": "http://mock-gateway:8401",
@@ -77,6 +101,38 @@ def config(*args):
     return proc.stdout
 
 
+def boundaries(name, service):
+    require(set(service["networks"]) == set(NETWORKS[name].split()), "unexpected service network")
+    expected = []
+    for secret in CREDENTIALS[name].split():
+        source, _, target = secret.partition(":")
+        expected.append((source, target or source))
+    actual = [(s["source"], s.get("target", s["source"]).removeprefix("/run/secrets/")) for s in service.get("secrets", [])]
+    require(sorted(actual) == sorted(expected), "unexpected credential mount")
+    require(not any(service.get(k) for k in ("privileged", "cap_add", "devices", "configs", "volumes_from",
+            "extra_hosts", "links", "external_links", "dns", "pid", "ipc")), "unsafe service override")
+    if name == "postgres":
+        mounts = service.get("volumes", [])
+        require(len(mounts) == 2 and any(v["type"] == "volume" and v["source"] == "data" and
+                v["target"] == "/var/lib/postgresql/data" for v in mounts) and
+                any(v["type"] == "bind" and v.get("read_only") and Path(v["source"]).name == "init-db.sh" and
+                v["target"] == "/docker-entrypoint-initdb.d/10-irminsul.sh" for v in mounts),
+                "unexpected storage mount")
+    else:
+        require(not service.get("volumes") and service.get("read_only") and service.get("cap_drop") == ["ALL"],
+                "unsafe application mount or capabilities")
+    allowed = {"BOUNDARY", "IRMINSUL_MODE", "OTEL_TRACES_EXPORTER",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+               "http_proxy", "https_proxy", "all_proxy", "no_proxy", *BINDINGS.get(name, [])}
+    if name in ("api", "portal-api"):
+        allowed.add("SITE_ORIGIN")
+    if name == "postgres":
+        allowed.update(["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD_FILE"])
+    require(service["environment"].keys() <= allowed and
+            all(not v for k,v in service["environment"].items() if k.lower() in
+                ("http_proxy", "https_proxy", "all_proxy")), "unexpected environment or proxy")
+
+
 def main():
     options = sys.argv[1:]
     selected = []
@@ -101,6 +157,7 @@ def main():
                 "OPENAI_API_KEY","ANTHROPIC_API_KEY") for k,v in env.items() if v),
             "use a clean fixture environment")
     for name, service in model["services"].items():
+        boundaries(name, service)
         values = service.get("environment", {})
         require(values.get("BOUNDARY") == "fixture" and values.get("IRMINSUL_MODE") == mode,
                 "installation mismatch")
@@ -121,17 +178,28 @@ def main():
             require((port.get("host_ip"), port.get("published"), port.get("target"), port.get("protocol"))
                     == ("127.0.0.1", PORTS[name], 8443, "tcp"), "incorrect web listener")
     for name, network in model["networks"].items():
-        require(name == "ingress" or network.get("internal"), "private network required")
+        require(network["name"] == model["name"] + "_" + name and not network.get("external") and
+                network.get("driver", "bridge") == "bridge", "unexpected shared network")
+        if name in ("studio-edge", "portal-edge"):
+            require(network["driver_opts"] == {"com.docker.network.bridge.enable_ip_masquerade": "false"},
+                    "unexpected ingress network")
+        else:
+            require(network.get("internal") and not network.get("driver_opts"), "private network required")
     if mode == "development":
         directory = ROOT / ".deploy" / model["name"]
         require(all(Path(item["file"]).parent == directory for item in model["secrets"].values()),
                 "development secrets must be project-local")
         credentials(directory)
-    for item in model["secrets"].values():
+    seen = set()
+    for name, item in model["secrets"].items():
         path = Path(item["file"])
-        require(not path.is_symlink() and path.is_file() and path.stat().st_size >= 32 and
+        require(path.name == name, "credential name mismatch")
+        require(not path.is_symlink() and path.is_file() and 32 <= path.stat().st_size <= 16384 and
                 not path.parent.is_symlink() and not path.parent.stat().st_mode & 0o077,
                 "missing or unsafe secret file")
+        value = path.read_bytes().strip()
+        require(len(value) >= 32 and value not in seen, "invalid or reused credential")
+        seen.add(value)
     print(f"{mode} ({len(names)}) " + " ".join(sorted(names)))
 
 

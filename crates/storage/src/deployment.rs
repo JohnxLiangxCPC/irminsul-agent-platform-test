@@ -136,10 +136,51 @@ pub async fn migrate() -> Result<()> {
         .run(&mut *db)
         .await
         .map_err(|_| "release migration failed")?;
-    sqlx::raw_sql(include_str!("provision.sql"))
-        .execute(&mut *db)
+    let version: uuid::Uuid = secret("version")?
+        .parse()
+        .map_err(|_| "invalid fixture version")?;
+    let catalog = contracts::pr::fixture_catalog();
+    let (snapshot, _) = definition::compile(
+        include_str!("../../../spec/fixtures/pr-summarizer.yaml"),
+        &catalog.scope,
+        &catalog,
+        &definition::Policy::default(),
+    )
+    .map_err(|_| "invalid fixture definition")?;
+    let content = serde_json::to_string(snapshot.definition()).map_err(|_| "invalid snapshot")?;
+    let failed = "fixture provisioning failed";
+    let mut tx = sqlx::Connection::begin(&mut *db)
         .await
-        .map_err(|_| "fixture provisioning failed")?;
+        .map_err(|_| failed)?;
+    sqlx::raw_sql(include_str!("provision.sql"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| failed)?;
+    sqlx::query("INSERT INTO irminsul.versions (tenant_id,project_id,agent_id,id,version,content,digest,frozen_by)
+        SELECT tenant_id,project_id,id,$1,1,$2::text::json,$3,'author' FROM irminsul.agents
+        WHERE tenant_id='demo' AND project_id='review' AND slug='pr-summarizer' ON CONFLICT DO NOTHING")
+        .bind(version).bind(&content).bind(snapshot.digest()).execute(&mut *tx).await.map_err(|_| failed)?;
+    sqlx::query(
+        "SELECT 1 FROM irminsul.versions v JOIN irminsul.agents a
+        ON (v.tenant_id,v.project_id,v.agent_id)=(a.tenant_id,a.project_id,a.id)
+        WHERE v.tenant_id='demo' AND v.project_id='review' AND a.slug='pr-summarizer'
+        AND v.version=1 AND v.id=$1 AND v.content::text=$2 AND v.digest=$3",
+    )
+    .bind(version)
+    .bind(content)
+    .bind(snapshot.digest())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| "fixture version mismatch")?;
+    sqlx::raw_sql(
+        "DROP POLICY bootstrap ON irminsul.agents;
+        DROP POLICY bootstrap ON irminsul.versions;
+        UPDATE public.installation SET ready=true;",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| failed)?;
+    tx.commit().await.map_err(|_| failed)?;
     db.close()
         .await
         .map_err(|_| "migration disconnect failed")?;

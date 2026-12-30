@@ -59,6 +59,7 @@ struct World {
     attempts: HashMap<Operation, u64>,
     faults: HashMap<Operation, VecDeque<Fault>>,
     tasks: Vec<agent::Task>,
+    task_prefix: String,
     registrations: Vec<management::Registration>,
     smoke: HashMap<String, contracts::rollout::SmokeReceipt>,
     runtime_card: Option<Value>,
@@ -77,6 +78,15 @@ pub struct Fixture(Arc<Mutex<World>>);
 type Reply = Result<Value, StatusCode>;
 
 impl Fixture {
+    /// A replacement in-memory gateway must never recycle IDs against a
+    /// persistent runtime. Unit fixtures retain their deterministic sequence.
+    pub fn isolated(instance: [u8; 16]) -> Self {
+        Self(Arc::new(Mutex::new(World {
+            task_prefix: format!("{}-", hex::encode(instance)),
+            ..World::default()
+        })))
+    }
+
     pub fn agent(&self) -> Router {
         agent::routes().with_state(self.clone())
     }

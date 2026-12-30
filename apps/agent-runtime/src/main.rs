@@ -1,3 +1,4 @@
+mod transport;
 use agent_runtime::Runtime;
 use sqlx::PgPool;
 use std::{env, io::Write, net::SocketAddr, os::unix::fs::OpenOptionsExt};
@@ -94,6 +95,15 @@ async fn container() -> Result<(), &'static str> {
     let version = secret("version")?
         .parse()
         .map_err(|_| "invalid frozen version")?;
+    let worker: Uuid = sqlx::query_scalar("SELECT gen_random_uuid()")
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| "worker identity unavailable")?;
+    let token = secret("workload")?;
+    let runner = Runtime {
+        pool: pool.clone(),
+        security: runtime.security,
+    };
     let guard = pool.clone();
     let app = a2a::container_fixture(version, key, runtime)
         .layer(from_fn(move |request: Request, next: Next| {
@@ -118,10 +128,34 @@ async fn container() -> Result<(), &'static str> {
         );
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|_| "shutdown signal")?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            term.recv().await;
-        })
-        .await
-        .map_err(|_| "listener stopped")
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let listen = async move {
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                term.recv().await;
+                let _ = stop.send(());
+            })
+            .await;
+        result.map_err(|_| "listener stopped")
+    };
+    let drain = async {
+        let policy = definition::Policy::default();
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+            }
+            if ready(&runner.pool).await {
+                let wire = transport::Workload {
+                    pool: &runner.pool,
+                    token: &token,
+                };
+                if runner.run_fixture(worker, wire, &policy).await.is_err() {
+                    eprintln!("runtime worker storage unavailable");
+                }
+            }
+        }
+    };
+    tokio::join!(listen, drain).0
 }

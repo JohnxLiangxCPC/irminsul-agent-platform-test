@@ -1,5 +1,7 @@
 //! Four private fixture listeners. Do not expose world controls or enable
 //! deployment outside the development profile.
+#[path = "mock-gateway/tasks.rs"]
+mod tasks;
 use axum::{
     Json, Router,
     extract::Request,
@@ -18,17 +20,20 @@ async fn main() -> Result<(), &'static str> {
     {
         return Err("development only");
     }
-    let world = Fixture::default();
-    // The website uses the published directory schema. Keep the legacy
-    // gateway-v1 routing and task control methods private to their harness.
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut instance = [0; 16];
+    SystemRandom::new()
+        .fill(&mut instance)
+        .map_err(|_| "instance identifier unavailable")?;
+    let world = Fixture::isolated(instance);
     let directory=Router::new().route("/api/v1/agents",get(||async{
-        ([("x-fixture-revision","agent-directory-v1")],Json(json!({"data":[{
+        Json(json!({"data":[{
             "name":"pr-summarizer","displayName":"PR Summarizer","description":"Review a synthetic change",
             "defaultInputModes":["text/plain"],"supportedInterfaces":[{
                 "protocolVersion":"1.0","protocolBinding":"JSONRPC","url":"https://hidden.invalid"
             }]
-        }]})))
-    })).fallback_service(world.agent());
+        }]}))
+    })).merge(tasks::routes(&world)?);
     let mut listeners = tokio::task::JoinSet::new();
     for (port, scope, app) in [
         (8401, "agent", directory),
@@ -59,7 +64,13 @@ async fn main() -> Result<(), &'static str> {
                             .parse()
                             .unwrap(),
                     );
-                    Ok(next.run(req).await)
+                    let mut reply = next.run(req).await;
+                    if port == 8401 {
+                        reply
+                            .headers_mut()
+                            .insert("x-fixture-revision", tasks::REVISION.parse().unwrap());
+                    }
+                    Ok(reply)
                 }
             }))
             .route("/readyz", get(|| async { StatusCode::OK }));
