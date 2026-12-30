@@ -49,12 +49,7 @@ summary::marker { color: var(--muted) }
 .evidence { margin: 8px 0; background: #f5f7f7; padding: 8px 12px; border-radius: 8px; font-size: 12px }
 .events { padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted) }
 .columns > .references { align-self: start }
-@media (max-width: 940px) {
-  nav a { padding: 8px; font-size: 13px }
-}
 @media (max-width: 790px) {
-  nav { width: 100%; display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px 8px }
-  nav a { justify-content: center }
   .playground { grid-template-columns: minmax(0, 1fr); gap: 16px }
   .playground .notice { min-height: 160px; padding: 32px 16px }
   .sandbox { font-size: 12px; padding: 10px }

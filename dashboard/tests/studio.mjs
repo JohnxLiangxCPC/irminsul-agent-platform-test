@@ -310,6 +310,10 @@ async function verifyReleases(mode, version) {
     assert.equal(requests.filter(r => r.method === "POST").length, 0);
   } else {
     await page.setViewportSize({ width: 375, height: 812 });
+    const links = await page.getByRole("navigation").getByRole("link").all();
+    assert.equal(links.length, 5);
+    const boxes = await Promise.all(links.map(link => link.boundingBox()));
+    assert.equal(new Set(boxes.map(box => box.y)).size, 1);
     await shot("release-mobile");
     await consent.check();
     await approve.click();

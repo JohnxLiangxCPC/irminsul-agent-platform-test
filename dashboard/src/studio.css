@@ -181,7 +181,7 @@ dd { margin-top: 4px; font-size: 13px }
 @media (max-width: 940px) {
   aside { position: static; width: auto; padding: 13px 3.5%; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 12px }
   nav { display: flex; margin: 0 0 0 auto; flex-wrap: wrap }
-  nav a { padding: 8px 12px; gap: 7px }
+  nav a { padding: 8px; gap: 7px; font-size: 13px }
   .account { display: none }
   main { margin: 0 }
   .bar { height: 49px }
@@ -198,10 +198,12 @@ dd { margin-top: 4px; font-size: 13px }
   h1 { font-size: 26px }
   .actions, .actions button { flex: 1 0 auto }
 }
-@media (max-width: 560px) {
+@media (max-width: 790px) {
   nav { width: 100%; display: grid; grid-template-columns: 1fr 1.28fr 1.17fr 1fr .76fr; gap: 2px }
   nav a { flex-direction: column; gap: 4px; font-size: clamp(9px, 2.85vw, 12px); padding: 8px 0 }
   .agent-prefix { display: none }
+}
+@media (max-width: 560px) {
   .bar { gap: 7px; font-size: 12px }
   .bar strong, .bar svg:nth-of-type(2) { display: none }
   .hint .push { flex: none }
