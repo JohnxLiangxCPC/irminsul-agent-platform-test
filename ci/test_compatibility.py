@@ -2,7 +2,7 @@
 
 import unittest
 
-from compatibility import check_matrix, check_review_chain, operation, revision_probes
+from compatibility import check_draft_history, check_matrix, check_review_chain, operation, revision_probes
 
 
 def body(*fields):
@@ -104,6 +104,53 @@ class RevisionProbes(unittest.TestCase):
         for agents in ([], [self.original, self.original], [self.original | dict(extra=True)]):
             with self.subTest(agents=agents), self.assertRaises(ValueError):
                 revision_probes(dict(revision=8, draft=self.draft | dict(agents=agents)), **self.inputs)
+
+
+class DraftHistory(unittest.TestCase):
+    def setUp(self):
+        self.receipts = [dict(id="draft", version=n) for n in (1, 2)]
+        self.row = dict(self.receipts[-1], name="test", settings={"version": "a"}, enabled=False)
+        self.create = dict(id="one", resource="draft", actor="owner", action="agents.create",
+                           changes={"version": 1}, reason="prepare")
+        self.update = self.create | dict(id="two", action="agents.update",
+                                         changes={"version": 2}, reason="change")
+
+    def check(self, *, events=None, receipts=None, listing=None, cursor=None):
+        check_draft_history(
+            self.receipts if receipts is None else receipts, actor="owner", name="test",
+            settings={"version": "a"}, reasons=["prepare", "change"],
+            listing=dict(data=[self.row] if listing is None else listing, next_cursor=None),
+            audit=dict(data=[self.update, self.create] if events is None else events, next_cursor=cursor),
+        )
+
+    def test_disabled_state_and_stable_resource(self):
+        check_draft_history(
+            self.receipts[:1], actor="owner", name="test", settings={"version": "a"}, reasons=["prepare"],
+            listing=dict(data=[dict(self.row, version=1)], next_cursor=None),
+            audit=dict(data=[self.create], next_cursor=None),
+        )
+        self.check(events=[self.update, dict(id="three", resource="other", action="key.create"), self.create])
+        for change in (dict(enabled=True), dict(enabled=0), dict(settings={}), dict(id="other"),
+                       dict(name="other"), dict(version=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(listing=[self.row | change])
+        for change in (dict(id="other"), dict(version=1), dict(version=2.0)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(receipts=[self.receipts[0], self.receipts[1] | change])
+        with self.assertRaises(ValueError):
+            self.check(listing=[self.row, self.row])
+
+    def test_require_one_matching_event_per_version(self):
+        for change in (dict(id="one"), dict(resource="other"), dict(actor="other"), dict(reason="other"),
+                       dict(action="agents.create"), dict(changes={"version": 1}), dict(changes=None),
+                       dict(changes={"version": 2, "payload": "should not appear"})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(events=[self.create, self.update | change])
+        for events in ([self.create], [self.create, self.update, self.update]):
+            with self.assertRaises(ValueError):
+                self.check(events=events)
+        with self.assertRaises(ValueError):
+            self.check(cursor=2)
 
 
 class ReviewEvidence(unittest.TestCase):

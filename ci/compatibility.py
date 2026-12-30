@@ -96,6 +96,38 @@ def revision_probes(current, *, scope, revision, name, backend, digest):
     ]
 
 
+def check_draft_history(receipts, *, actor, name, settings, reasons, listing, audit):
+    """Match an isolated disabled draft to its write receipts and project audit events."""
+    if not actor or not receipts or len(receipts) != len(reasons):
+        raise ValueError("incomplete draft history")
+    resource = receipts[0]["id"]
+    if not resource or listing["next_cursor"] is not None or audit["next_cursor"] is not None:
+        raise ValueError("missing resource or incomplete page")
+    item, = listing["data"]
+    if (item["id"] != resource or item["name"] != name or item["settings"] != settings
+            or item["enabled"] is not False or type(item["version"]) is not int
+            or item["version"] != len(receipts)):
+        raise ValueError("unexpected draft state")
+
+    events = [row for row in audit["data"]
+              if row["resource"] == resource or row["action"].startswith("agents.")]
+    if len(events) != len(receipts):
+        raise ValueError("missing or extra draft event")
+    ids = [row["id"] for row in audit["data"]]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate audit event ID")
+    for version, (receipt, reason) in enumerate(zip(receipts, reasons, strict=True), 1):
+        if (receipt["id"] != resource or type(receipt["version"]) is not int
+                or receipt["version"] != version):
+            raise ValueError("inconsistent draft receipt")
+        event, = (row for row in events if (row["changes"] or {}).get("version") == version)
+        action = "agents.create" if version == 1 else "agents.update"
+        if (not event["id"] or event["resource"] != resource
+                or event["action"] != action or event["actor"] != actor or event["reason"] != reason
+                or set(event["changes"]) != {"version"} or type(event["changes"]["version"]) is not int):
+            raise ValueError("inconsistent draft event")
+
+
 def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency, posted):
     """Check one completed fixture task with one posted attempt and a single trace."""
     def identifier(row, name):
