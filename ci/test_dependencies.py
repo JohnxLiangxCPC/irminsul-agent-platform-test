@@ -50,6 +50,11 @@ class Boundaries(unittest.TestCase):
         crate(self.root / "storage", "storage")
         self.check("skills -> storage: forbidden internal dependency")
 
+    def test_workflow_compiler_cannot_call_gateways(self):
+        crate(self.root, "workflow", '[dependencies]\nwire = { package = "celestia-client", path = "client" }')
+        crate(self.root / "client", "celestia-client")
+        self.check("workflow -> celestia-client: forbidden internal dependency")
+
     def test_sibling_with_common_prefix(self):
         crate(self.root, "api", '[dependencies]\nshared = { path = "../repo-other" }')
         crate(self.root.parent / "repo-other", "shared")

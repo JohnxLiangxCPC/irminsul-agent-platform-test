@@ -1,0 +1,275 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Fields = BTreeMap<String, Field>;
+pub type Input = BTreeMap<String, Source>;
+pub type Record = BTreeMap<String, Value>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Document {
+    pub api_version: String,
+    pub kind: String,
+    pub metadata: Metadata,
+    pub spec: Graph,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Metadata {
+    pub name: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Graph {
+    pub entry: String,
+    pub output: Fields,
+    pub nodes: BTreeMap<String, Node>,
+    #[serde(default)]
+    pub gates: BTreeSet<String>,
+    #[serde(default)]
+    pub loops: BTreeMap<String, Region>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Limits {
+    pub max_attempts: u32,
+    pub max_seconds: u32,
+    pub max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cost_units: Option<u32>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_attempts: 100,
+            max_seconds: 600,
+            max_tokens: 100_000,
+            max_cost_units: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retry {
+    pub max_attempts: u32,
+    pub backoff_ms: u32,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            max_attempts: 1,
+            backoff_ms: 1000,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Field {
+    Text { max_bytes: usize },
+    Integer { min: i32, max: i32 },
+    Boolean,
+    Choice { values: BTreeSet<String> },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    From(String),
+    Value(Value),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Node {
+    Input {
+        fields: Fields,
+        next: String,
+    },
+    Map {
+        input: Input,
+        next: String,
+    },
+    Model {
+        alias: String,
+        instructions: String,
+        input: Input,
+        fields: Fields,
+        next: String,
+        #[serde(default = "output_tokens")]
+        max_output_tokens: u32,
+        #[serde(default)]
+        retry: Retry,
+    },
+    McpRead {
+        namespace: String,
+        tool: String,
+        input: Input,
+        next: String,
+        #[serde(default = "read_bytes")]
+        max_bytes: usize,
+        #[serde(default)]
+        retry: Retry,
+    },
+    Condition {
+        source: String,
+        equals: Value,
+        then: Edge,
+        otherwise: Edge,
+    },
+    Switch {
+        source: String,
+        rules: Vec<Rule>,
+        default: Edge,
+    },
+    Output {
+        input: Input,
+    },
+}
+
+fn output_tokens() -> u32 {
+    512
+}
+fn read_bytes() -> usize {
+    32768
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Rule {
+    pub id: String,
+    pub test: Predicate,
+    pub action: Edge,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Predicate {
+    Equals(Value),
+    Range { min: i32, max: i32 },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    Next(String),
+    Reenter(String),
+    Outcome(Hold),
+}
+
+#[derive(Deserialize, Serialize)]
+pub enum Hold {
+    #[serde(rename = "review_required")]
+    ReviewRequired,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Region {
+    pub entry: String,
+    pub members: BTreeSet<String>,
+    pub exit: String,
+    pub returns: BTreeMap<String, Return>,
+    pub on_limit: Hold,
+    #[serde(default = "iterations")]
+    pub max_iterations: u32,
+    #[serde(default = "stalled")]
+    pub max_stalled: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<String>,
+    #[serde(default)]
+    pub context: Context,
+}
+
+fn iterations() -> u32 {
+    5
+}
+fn stalled() -> u32 {
+    3
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Return {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub carry: BTreeMap<String, String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(
+    tag = "mode",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Context {
+    #[default]
+    Feedback,
+    Reset,
+    Replace,
+    Append {
+        max_entries: usize,
+        max_bytes: usize,
+        overflow: Overflow,
+    },
+    Summarize {
+        alias: String,
+        max_output_tokens: u32,
+        max_bytes: usize,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overflow {
+    DropOldest,
+    ReviewRequired,
+}
+
+impl Node {
+    pub fn next(&self) -> Option<&str> {
+        match self {
+            Self::Input { next, .. }
+            | Self::Map { next, .. }
+            | Self::Model { next, .. }
+            | Self::McpRead { next, .. } => Some(next),
+            _ => None,
+        }
+    }
+
+    pub fn input(&self) -> Option<&Input> {
+        match self {
+            Self::Map { input, .. }
+            | Self::Model { input, .. }
+            | Self::McpRead { input, .. }
+            | Self::Output { input } => Some(input),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn edges(&self) -> Vec<&Edge> {
+        match self {
+            Self::Condition {
+                then, otherwise, ..
+            } => vec![then, otherwise],
+            Self::Switch { rules, default, .. } => {
+                rules.iter().map(|r| &r.action).chain([default]).collect()
+            }
+            _ => vec![],
+        }
+    }
+}
