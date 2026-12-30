@@ -165,7 +165,7 @@ export async function readRelease(candidate: sdk.ReleaseCandidate, id: string) {
   return data;
 }
 
-export type { SkillComparison, SkillPackage, SkillRevision, SkillReview, SkillSubmission } from "@irminsul/sdk/studio";
+export type { SkillComparison, SkillPackage, SkillRevision, SkillReview, SkillSubmission, SkillRelease, SkillReleaseDetail } from "@irminsul/sdk/studio";
 
 export async function skillHistory(name: string, before?: number) {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
@@ -240,6 +240,25 @@ export async function skillReview(row: sdk.SkillSubmission, full = false) {
 export type SkillDecision = sdk.DecideSkillData["body"]["decision"];
 export async function decideSkill({ id, revision, digest }: sdk.SkillSubmission, decision: SkillDecision,
   reason: string, operation: string) {
-  return (await sdk.decideSkill({ ...request, path: { id }, headers: key(operation),
-    body: { revision, digest, decision, reason } })).data;
+  const body: sdk.DecideSkillData["body"] = decision === "approve"
+    ? { revision, digest, decision } : { revision, digest, decision, reason };
+  const { data } = await sdk.decideSkill({ ...request, path: { id }, headers: key(operation), body });
+  if (data.submissionId !== id || (decision === "approve" && !data.releaseId)) throw new Failure(502);
+  return data;
+}
+
+export async function skillVersions(name: string, before?: number) {
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
+  return (await sdk.skillVersions({ ...request, path: { name }, query: { before } })).data;
+}
+
+export async function skillVersion(row: sdk.SkillRelease, full = false) {
+  const path = { name: row.name, version: row.version };
+  const { data } = await sdk.readSkillVersion({ ...request, path, query: { full } });
+  for (const revision of [data.release, data.comparison.target]) {
+    if (revision.name !== row.name || revision.version !== row.version ||
+        revision.digest !== row.digest || revision.revision !== row.revision) throw new Failure(409);
+  }
+  if (data.release.id !== row.id) throw new Failure(409);
+  return data;
 }

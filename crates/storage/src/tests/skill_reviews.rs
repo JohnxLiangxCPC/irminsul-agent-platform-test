@@ -38,6 +38,11 @@ fn store<'a>(pool: &'a PgPool, identity: &'a Identity) -> SkillStore<'a> {
 fn pin(r: &Revision) -> Vec<u8> {
     serde_json::to_vec(&json!({"revision":r.revision,"digest":r.digest})).unwrap()
 }
+fn approve(r: &Revision) -> Vec<u8> {
+    serde_json::to_vec(&json!({"revision":r.revision,"digest":r.digest,"decision":"approve"}))
+        .unwrap()
+}
+
 fn decision(r: &Revision, choice: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({"revision":r.revision,"digest":r.digest,"decision":choice,"reason":"Check the private limits."})).unwrap()
 }
@@ -83,7 +88,7 @@ async fn independent_review_requires_current_grant_and_excludes_every_contributo
         c.submit(NAME, key(4), &pin(&v2)).await,
         Err(Error::Conflict)
     ));
-    let approve = decision(&v2, "approve");
+    let approve = approve(&v2);
     for author in [&a, &b, &c] {
         assert!(!author.review(id, false).await?.submission.eligible);
         assert!(matches!(
@@ -95,9 +100,10 @@ async fn independent_review_requires_current_grant_and_excludes_every_contributo
             Err(Error::SelfReview)
         ));
     }
+    // Approval does not accept private feedback intended for a return.
     assert!(matches!(
-        r.decide(id, key(5), &approve).await,
-        Err(Error::ApprovalUnavailable)
+        r.decide(id, key(5), &decision(&v2, "approve")).await,
+        Err(Error::Skill(_))
     ));
     assert!(matches!(
         r.submit(NAME, key(5), &pin(&v2)).await,
@@ -222,7 +228,7 @@ async fn supersession_and_competing_decisions_close_exactly_once(
     assert_ne!(initial.digest, v2.digest);
     assert_eq!(r.review(old, false).await?.submission.status, "superseded");
     assert!(matches!(
-        r.decide(old, key(4), &decision(&initial, "approve")).await,
+        r.decide(old, key(4), &approve(&initial)).await,
         Err(Error::StaleRevision)
     ));
     let id = a.submit(NAME, key(5), &pin(&v2)).await?.submission_id;
@@ -348,3 +354,5 @@ async fn submission_and_decision_require_evidence_and_sql_independence(
     }
     Ok(())
 }
+
+mod admission;

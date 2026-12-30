@@ -1,14 +1,15 @@
 import { useState } from "preact/hooks";
-import { BookOpen, Inbox, Send, FileJson, GitBranch, Pencil, Plus, Save, Upload } from "lucide-preact";
+import { BookOpen, Library, Inbox, Send, FileJson, GitBranch, Pencil, Plus, Save, Upload } from "lucide-preact";
 import { Failure, saveSkill, skillDiff, skillDocument, skillHistory, submissions, submitSkill,
   type SkillComparison, type SkillInput, type SkillPackage, type SkillRevision } from "../api/studio";
 import { Changes, ReviewHistory, ReviewQueue, useSubmissions } from "./skill-review";
+import { Registry } from "./skill-registry";
 import "./skills.css";
 
 const errors: Record<number, string> = {
   401: "登入已失效，請重新登入。", 403: "需要這個專案的作者權限。",
   404: "找不到草稿或 Git 來源，請確認專案和名稱。",
-  409: "草稿已存在或名稱不符，請開啟同名草稿後再匯入。",
+  409: "草稿名稱或版本衝突。請確認名稱，已登錄的版本號無法重用。",
   412: "草稿已有新修訂。請先保留自己的修改，再重新開啟草稿比對。",
   413: "套件必須小於或等於 128 KiB。",
   422: "套件未通過驗證。請確認版本、參照檔、工具宣告和檔案內容。",
@@ -27,6 +28,7 @@ export function Skills() {
   const [error, setError] = useState("");
   const [operation, setOperation] = useState("");
   const [reviewing, setReviewing] = useState(false);
+  const [registry, setRegistry] = useState<string>();
   const reviews = useSubmissions();
   const [submitKey, setSubmitKey] = useState("");
   const [stale, setStale] = useState(false);
@@ -95,11 +97,15 @@ export function Skills() {
     setEdit(value);
     setOperation("");
   }
-  if (reviewing) return <ReviewQueue back={() => setReviewing(false)}/>;
+  if (registry !== undefined) return <Registry initial={registry} back={() => setRegistry(undefined)}/>;
+  if (reviewing) return <ReviewQueue back={() => setReviewing(false)}
+    registry={skill => { setReviewing(false); setRegistry(skill); }}/>;
   return <div class="skills">
     <header>
       <div><h1>Skill 草稿</h1><p>匯入、編輯與比較專案內的私有修訂。</p></div>
-      <div class="row">
+      <div class="row skill-buttons">
+        {!edit && <button disabled={busy} onClick={() => { setRegistry(head?.name ?? name.trim()); reset(); }}>
+          <Library/>版本登錄庫</button>}
         {!edit && <button disabled={busy} onClick={() => { reset(); setReviewing(true); }}><Inbox/>審核佇列</button>}
         {head && <button disabled={busy} onClick={reset}><Plus/>新增草稿</button>}
       </div>
@@ -160,6 +166,7 @@ export function Skills() {
       </div>
       {edit ? <section class="card">
         <h2>編輯 {head.name} · #{head.revision}</h2>
+        {reviews.rows[0]?.status === "approve" && <p>已登錄的版本無法覆寫，請為本次變更新增版本號。</p>}
         <label>版本<input value={edit.metadata.version} onInput={e =>
           modify({ ...edit, metadata: { ...edit.metadata, version: e.currentTarget.value } })}/></label>
         <label>變更說明<textarea rows={2} value={edit.metadata.changeSummary} onInput={e =>

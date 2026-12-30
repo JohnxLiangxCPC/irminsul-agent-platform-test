@@ -1,6 +1,7 @@
 //! Private Skill staging. Only the head moves. Every successful save adds
 //! immutable validated bytes, their author and a delivery-backed audit event.
 mod git;
+pub mod registry;
 pub mod review;
 
 use crate::{Error, Identity, Role, ScopedTx, audit::Admission};
@@ -11,7 +12,7 @@ use skills::Package;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Revision {
     pub name: String,
@@ -121,6 +122,7 @@ impl SkillStore<'_> {
                 Error::SourceUnavailable => "source_unavailable",
                 Error::StaleRevision => "stale_revision",
                 Error::Conflict => "conflict",
+                Error::VersionReserved => "version_reserved",
                 Error::NotFound => "not_found",
                 Error::InvalidKey => "invalid_key",
                 _ => return result,
@@ -290,6 +292,20 @@ impl ScopedTx {
             ).bind(&scope.tenant).bind(&scope.project).bind(name)
                 .fetch_optional(&mut *self.tx).await?.ok_or(Error::Conflict)?
         };
+        // The head is locked above. Check after any concurrent approval commits.
+        let reserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM irminsul.skill_releases
+             WHERE tenant_id=$1 AND project_id=$2 AND name=$3 AND version=$4)",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(name)
+        .bind(package.version())
+        .fetch_one(&mut *self.tx)
+        .await?;
+        if reserved {
+            return Err(Error::VersionReserved);
+        }
         sqlx::query_as(
             "INSERT INTO irminsul.skill_candidates
                 (tenant_id,project_id,name,revision,version,content,digest,author,event_id,source)

@@ -1,4 +1,4 @@
-//! Private review. The only release writes here are explicit refusals.
+//! Releases may originate only from an independent decision on a pinned submission.
 use super::{Caller, cursor, request_key, status, store};
 use axum::{
     Json, Router,
@@ -9,7 +9,10 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::PgPool;
-use storage::skill_drafts::review::{Receipt, Review, Submission};
+use storage::skill_drafts::{
+    registry::{Release, ReleaseDetail},
+    review::{Receipt, Review, Submission},
+};
 use uuid::Uuid;
 
 pub(super) fn routes() -> Router<PgPool> {
@@ -21,10 +24,13 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/api/v1/skill-submissions", get(queue))
         .route("/api/v1/skill-submissions/{id}", get(detail))
         .route("/api/v1/skill-submissions/{id}/decisions", post(decide))
-        .route("/api/v1/skills/{name}/versions", post(refuse).put(refuse))
+        .route(
+            "/api/v1/skills/{name}/versions",
+            get(versions).post(refuse).put(refuse),
+        )
         .route(
             "/api/v1/skills/{name}/versions/{version}",
-            post(refuse).put(refuse).patch(refuse),
+            get(version).post(refuse).put(refuse).patch(refuse),
         )
 }
 
@@ -95,14 +101,44 @@ struct Selection {
     full: bool,
 }
 
+async fn versions(
+    caller: Caller,
+    State(pool): State<PgPool>,
+    Path(name): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Vec<Release>>, StatusCode> {
+    store(&pool, &caller)
+        .releases(&name, cursor(query)?)
+        .await
+        .map(Json)
+        .map_err(status)
+}
+
+fn selection(query: Option<String>) -> Result<Selection, StatusCode> {
+    serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn version(
+    caller: Caller,
+    State(pool): State<PgPool>,
+    Path((name, version)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<ReleaseDetail>, StatusCode> {
+    store(&pool, &caller)
+        .release(&name, &version, selection(query)?.full)
+        .await
+        .map(Json)
+        .map_err(status)
+}
+
 async fn detail(
     caller: Caller,
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Review>, StatusCode> {
-    let mode: Selection = serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mode = selection(query)?;
     store(&pool, &caller)
         .review(id, mode.full)
         .await

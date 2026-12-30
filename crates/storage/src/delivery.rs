@@ -38,6 +38,8 @@ pub struct Event {
     pub skill_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_validation: Option<String>,
 }
 
 pub enum Receipt {

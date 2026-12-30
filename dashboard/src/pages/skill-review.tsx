@@ -39,7 +39,7 @@ export function Changes({ view }: { view: SkillComparison }) {
 }
 
 const labels = {
-  pending: "待審核", request_changes: "要求修改", reject: "已拒絕", superseded: "已有新修訂",
+  approve: "已核准並登錄", pending: "待審核", request_changes: "要求修改", reject: "已拒絕", superseded: "已有新修訂",
 };
 const date = (micros: number) => new Date(micros / 1000).toLocaleString("zh-TW");
 
@@ -89,12 +89,14 @@ const errors: Record<number, string> = {
   422: "請填寫審核理由，避免包含密碼或其他敏感資料。",
 };
 
-export function ReviewQueue({ back }: { back: () => void }) {
+export function ReviewQueue({ back, registry }: { back: () => void, registry: (name: string) => void }) {
   const queue = useSubmissions();
   const history = useSubmissions();
   const [view, setView] = useState<SkillReview>();
   const [full, setFull] = useState(false);
   const [reason, setReason] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [baseline, setBaseline] = useState<SkillReview["baseline"]>(null);
   const [operation, setOperation] = useState<{ decision: SkillDecision, key: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -106,6 +108,7 @@ export function ReviewQueue({ back }: { back: () => void }) {
     setReason("");
     setOperation(undefined);
     setFull(false);
+    setConfirming(false);
   }
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -128,6 +131,7 @@ export function ReviewQueue({ back }: { back: () => void }) {
     clear();
     history.replace(rows);
     setView(next);
+    setBaseline(next.baseline);
   }
   function refresh() {
     void run(async () => {
@@ -140,7 +144,7 @@ export function ReviewQueue({ back }: { back: () => void }) {
   useEffect(refresh, []);
 
   function decide(decision: SkillDecision) {
-    if (!current?.eligible || !reason.trim()) return;
+    if (!current?.eligible || (decision === "approve" ? !confirming : !reason.trim())) return;
     void run(async () => {
       const key = operation?.decision === decision ? operation.key : crypto.randomUUID();
       setOperation({ decision, key });
@@ -177,24 +181,39 @@ export function ReviewQueue({ back }: { back: () => void }) {
       </div>
       {view && current && <div class="stack">
         <div class="row skill-review-status">
-          <span class="badge">{labels[current.status]}</span>
+          <span class="badge" role="status">{labels[current.status]}</span>
+          {current.status === "approve" && <button onClick={() => registry(current.name)}>查看登錄版本</button>}
           <span>{current.submittedBy} 送審 · {date(current.submittedAtMicros)}</span>
+          {view.comparison.base && baseline === "release" && <strong>比較基準 · 已登錄 {view.comparison.base.version}</strong>}
           {(view.comparison.base || full) && <button class="push" onClick={() => run(async () => {
             setView(await skillReview(current, !full));
             setFull(!full);
-          })}>{full ? "與上次送審比較" : "顯示全部內容"}</button>}
+          })}>{!full ? "顯示全部內容" : baseline === "release" ? "與前一登錄版本比較" : "與上次送審比較"}</button>}
         </div>
         <Changes view={view.comparison}/>
         {current.status === "pending" && <section class="card">
           <h2>審核決定</h2>
           {!current.eligible && <p role="status">作者、修改者與送審人無法審核自己的內容。</p>}
-          <label>審核理由<textarea disabled={!current.eligible} maxLength={1024} required
-            value={reason} onInput={e => { setReason(e.currentTarget.value); setOperation(undefined); }}/></label>
-          <div class="row skill-buttons">
-            <button disabled={!current.eligible || !reason.trim()} onClick={() => decide("reject")}>拒絕</button>
-            <button class="primary" disabled={!current.eligible || !reason.trim()}
-              onClick={() => decide("request_changes")}>要求修改</button>
-          </div>
+          {confirming ? <div class="skill-confirm">
+            <p>確認登錄 <strong>{current.name} · {current.version}</strong>（修訂 #{current.revision}）</p>
+            <p>此版本號將永久保留。每次變更都需要新版本與獨立審核。</p>
+            <code>{current.digest}</code>
+            <div class="row skill-buttons">
+              <button onClick={() => setConfirming(false)}>返回審核</button>
+              <button class="primary" disabled={!current.eligible} onClick={() => decide("approve")}>
+                <CheckCircle2/>確認登錄</button>
+            </div>
+          </div> : <>
+            <label>審核理由<textarea disabled={!current.eligible} maxLength={1024}
+              placeholder="要求修改或拒絕時，請說明理由。"
+              value={reason} onInput={e => { setReason(e.currentTarget.value); setOperation(undefined); }}/></label>
+            <div class="row skill-buttons">
+              <button disabled={!current.eligible || !reason.trim()} onClick={() => decide("reject")}>拒絕</button>
+              <button disabled={!current.eligible || !reason.trim()} onClick={() => decide("request_changes")}>要求修改</button>
+              <button class="primary" disabled={!current.eligible || !!reason.trim()}
+                onClick={() => setConfirming(true)}><CheckCircle2/>核准並登錄</button>
+            </div>
+          </>}
         </section>}
       </div>}
     </fieldset>

@@ -56,15 +56,30 @@ async fn v17_separate_sites(owner: PgPool) {
     assert_eq!(
         review,
         [
+            ("reviewer-17".into(), "approve".into()),
+            ("reviewer-17".into(), "approve".into()),
             ("reviewer-17".into(), "reject".into()),
             ("reviewer-17".into(), "request_changes".into()),
             ("reviewer-17".into(), "stale_review".into()),
             ("author-17".into(), "submitted".into()),
             ("author-17".into(), "submitted".into()),
             ("author-17".into(), "submitted".into()),
+            ("author-17".into(), "submitted".into()),
+            ("author-17".into(), "submitted".into()),
             ("author-17".into(), "superseded".into()),
         ]
     );
+    let revisions: Vec<i64> = sqlx::query_scalar(
+        "SELECT r.revision FROM irminsul.skill_releases r
+        JOIN irminsul.audit_events a ON a.event_id=r.id AND a.event_type='skill_release_admitted'
+        JOIN irminsul.outbox o ON o.event_id=a.event_id
+        WHERE r.reviewer='reviewer-17' AND r.author='author-17' AND r.digest=a.skill_digest
+        ORDER BY r.revision",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    assert_eq!(revisions, [5, 6]);
     let safe:bool=sqlx::query_scalar("SELECT NOT EXISTS (
         SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback'
         UNION ALL SELECT FROM irminsul.sign_in_failures f WHERE row_to_json(f)::text ~ 'fixture-secret|user-portal|user-studio|user-peer|@example|Summarize|Private feedback')")

@@ -40,3 +40,7 @@
 .review-entry { margin: 14px 0; padding: 12px 0 0; border-top: 1px solid var(--line); overflow-wrap: anywhere }
 .review-entry small { display: block; margin-top: 6px }
 .review-entry p { white-space: pre-wrap; margin-top: 8px; color: inherit }
+.release-row, .release-meta, .skill-confirm { text-align: left; overflow-wrap: anywhere }
+.release-row span { flex: 0 0 100%; font-size: 13px; font-weight: 420; line-height: 1.6 }
+.release-meta small, .skill-confirm code { display: block; margin-top: 14px }
+.skill-confirm p { margin: 12px 0 }

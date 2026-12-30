@@ -71,8 +71,8 @@ pub enum Error {
     InvalidKey,
     #[error("independent Skill reviewer required")]
     SelfReview,
-    #[error("Skill admission unavailable")]
-    ApprovalUnavailable,
+    #[error("Skill version already admitted")]
+    VersionReserved,
     #[error("configured Skill source unavailable")]
     SourceUnavailable,
     #[error("frozen content failed verification")]

@@ -174,7 +174,7 @@ paths:
   /api/v1/skill-submissions/{id}:
     get:
       operationId: readSkillSubmission
-      summary: Compare against the previous submission or show all files and tools
+      summary: Compare to the previous release, falling back to the previous submission, or read all files and tools
       parameters:
         - $ref: '#/components/parameters/Id'
         - { name: full, in: query, schema: { type: boolean, default: false } }
@@ -190,7 +190,7 @@ paths:
   /api/v1/skill-submissions/{id}/decisions:
     post:
       operationId: decideSkill
-      summary: Record an independent decision on a pending submission
+      summary: Record an independent decision and admit an approved package in the same transaction
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/Key'
@@ -199,14 +199,22 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [revision, digest, decision, reason]
-              properties:
-                revision: { type: integer, format: int64, minimum: 1 }
-                digest: { type: string }
-                decision: { type: string, enum: [request_changes, reject] }
-                reason: { type: string, minLength: 1, maxLength: 1024 }
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [revision, digest, decision]
+                  properties:
+                    revision: { type: integer, format: int64, minimum: 1 }
+                    digest: { type: string }
+                    decision: { type: string, const: approve }
+                - type: object
+                  additionalProperties: false
+                  required: [revision, digest, decision, reason]
+                  properties:
+                    revision: { type: integer, format: int64, minimum: 1 }
+                    digest: { type: string }
+                    decision: { type: string, enum: [request_changes, reject] }
+                    reason: { type: string, minLength: 1, maxLength: 1024 }
       responses:
         '200': { $ref: '#/components/responses/SkillReviewReceipt' }
         '403': { description: Independent project Skill reviewer required }
@@ -214,6 +222,40 @@ paths:
         '409': { description: Conflicting key }
         '412': { description: Stale or closed submission }
         '422': { description: Invalid decision or missing reason }
+        '503': { description: Package integrity or required evidence unavailable }
+  /api/v1/skills/{name}/versions:
+    get:
+      operationId: skillVersions
+      summary: List active releases in descending admission order for this project and Skill
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - { name: before, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Exclusive revision cursor }
+      responses:
+        '200':
+          description: Up to 50 active releases with their change summaries
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SkillRelease' } }
+        '400': { description: Invalid cursor }
+        '403': { description: Project author, reviewer or publisher required }
+  /api/v1/skills/{name}/versions/{version}:
+    get:
+      operationId: readSkillVersion
+      summary: Inspect an exact immutable release and compare to the preceding release
+      parameters:
+        - $ref: '#/components/parameters/SkillName'
+        - { name: version, in: path, required: true, schema: { type: string }, description: Exact semantic version }
+        - { name: full, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Verified release and file and permission changes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillReleaseDetail' }
+        '400': { description: Invalid selection }
+        '403': { description: Project author, reviewer or publisher required }
+        '404': { description: Unknown release }
+        '503': { description: Integrity or storage failure }
   /api/v1/skills/{name}/revisions/{revision}/diff:
     get:
       operationId: compareSkill
@@ -715,6 +757,7 @@ components:
             properties:
               submissionId: { type: string, format: uuid }
               eventId: { type: string, format: uuid }
+              releaseId: { type: string, format: uuid, description: Present only on committed approval }
     Saved:
       description: Stored draft revision
       headers:
@@ -746,16 +789,35 @@ components:
             ordinal: { type: integer, format: int64, minimum: 1 }
             submittedBy: { type: string }
             submittedAtMicros: { type: integer, format: int64 }
-            status: { type: string, enum: [pending, request_changes, reject, superseded] }
+            status: { type: string, enum: [pending, request_changes, reject, superseded, approve] }
             eligible: { type: boolean }
             reviewer: { type: [string, 'null'] }
             decidedAtMicros: { type: [integer, 'null'], format: int64 }
             reason: { type: [string, 'null'] }
     SkillReview:
       type: object
-      required: [submission, comparison]
+      required: [submission, comparison, baseline]
       properties:
+        baseline: { type: [string, 'null'], enum: [submission, release, null] }
         submission: { $ref: '#/components/schemas/SkillSubmission' }
+        comparison: { $ref: '#/components/schemas/SkillComparison' }
+    SkillRelease:
+      allOf:
+        - $ref: '#/components/schemas/SkillRevision'
+        - type: object
+          required: [id, submissionId, approvalEventId, reviewer, admittedAtMicros, changeSummary]
+          properties:
+            id: { type: string, format: uuid }
+            submissionId: { type: string, format: uuid }
+            approvalEventId: { type: string, format: uuid }
+            reviewer: { type: string }
+            admittedAtMicros: { type: integer, format: int64 }
+            changeSummary: { type: string }
+    SkillReleaseDetail:
+      type: object
+      required: [release, comparison]
+      properties:
+        release: { $ref: '#/components/schemas/SkillRelease' }
         comparison: { $ref: '#/components/schemas/SkillComparison' }
     SkillTool:
       type: object

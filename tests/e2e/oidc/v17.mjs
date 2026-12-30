@@ -224,7 +224,13 @@ async function checkBrowser(browser) {
   assert.equal((await direct(portal, queue, user)).status, 404);
   assert.equal((await direct(studio, queue, { ...reviewer, "x-csrf-token": "stale" })).status, 401);
   assert.equal((await direct(studio, draftPath, reviewer)).status, 403);
+  const versions = "/api/v1/skills/code-review/versions";
+  assert.equal((await direct(portal, versions, user)).status, 404);
+  assert.deepEqual(JSON.parse((await direct(studio, versions, reviewer)).body), []);
   await skillReviews(s, peer);
+  const admitted = await direct(studio, versions, reviewer);
+  assert.equal(admitted.headers["cache-control"], "no-store");
+  assert.deepEqual(JSON.parse(admitted.body).map(row => row.revision), [6, 5]);
   await peer.getByRole("button", { name: "登出" }).click();
   await peer.getByRole("link", { name: "使用 測試組織 登入" }).waitFor();
   assert.equal((await direct(studio, queue, reviewer)).status, 401);

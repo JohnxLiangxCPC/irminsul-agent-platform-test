@@ -7,21 +7,18 @@ const HISTORY: &str = "/api/v1/skills/code-review/submissions";
 const KEY: Option<&str> = Some("00000000-0000-4000-8000-000000000001");
 const RETRY: Option<&str> = Some("00000000-0000-4000-8000-000000000002");
 
-#[sqlx::test(migrator = "storage::MIGRATOR")]
-async fn review_routes_enforce_project_identity_and_exact_snapshot(
-    owner: PgPool,
-) -> Result<(), sqlx::Error> {
+async fn setup(owner: &PgPool) -> Result<Router, sqlx::Error> {
     sqlx::raw_sql(include_str!(
         "../../../../crates/storage/src/tests/identities.sql"
     ))
-    .execute(&owner)
+    .execute(owner)
     .await?;
     sqlx::raw_sql(
         "INSERT INTO irminsul.project_roles VALUES
         ('north','review','alice','skill_reviewer'), ('north','review','peer','skill_reviewer'),
         ('north','other','peer','skill_reviewer')",
     )
-    .execute(&owner)
+    .execute(owner)
     .await?;
     let options = owner
         .connect_options()
@@ -29,20 +26,28 @@ async fn review_routes_enforce_project_identity_and_exact_snapshot(
         .clone()
         .username("irminsul_app")
         .password(&std::env::var("IRMINSUL_TEST_PASSWORD").unwrap());
-    let routes = router(PgPool::connect_with(options).await?);
-    let actor = |name: &str, project: &str| {
-        routes.clone().layer(Extension(Identity {
-            actor: name.into(),
-            scope: ProjectScope {
-                tenant: "north".into(),
-                project: project.into(),
-            },
-        }))
-    };
-    let author = actor("alice", "review");
-    let peer = actor("peer", "review");
-    let viewer = actor("bob", "review");
-    let foreign = actor("peer", "other");
+    Ok(router(PgPool::connect_with(options).await?))
+}
+
+fn actor(routes: &Router, name: &str, project: &str) -> Router {
+    routes.clone().layer(Extension(Identity {
+        actor: name.into(),
+        scope: ProjectScope {
+            tenant: "north".into(),
+            project: project.into(),
+        },
+    }))
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn review_routes_enforce_project_identity_and_exact_snapshot(
+    owner: PgPool,
+) -> Result<(), sqlx::Error> {
+    let routes = setup(&owner).await?;
+    let author = actor(&routes, "alice", "review");
+    let peer = actor(&routes, "peer", "review");
+    let viewer = actor(&routes, "bob", "review");
+    let foreign = actor(&routes, "peer", "other");
     let saved = call(&author, "POST", "/api/v1/skills", None, KEY, SAMPLE).await;
     assert_eq!(saved.0, 201);
     let digest = &saved.2["digest"];
@@ -116,7 +121,7 @@ async fn review_routes_enforce_project_identity_and_exact_snapshot(
     assert_eq!(snapshot["comparison"]["target"], saved.2);
 
     let mut input = json!({"revision":1,"digest":digest,"decision":"approve"});
-    for app in [&author, &peer, &viewer] {
+    for app in [&author, &viewer] {
         assert_eq!(
             call(app, "POST", &path, None, KEY, &input.to_string())
                 .await
@@ -171,7 +176,6 @@ async fn review_routes_enforce_project_identity_and_exact_snapshot(
         .fetch_all(&owner).await?;
     for denial in [
         "independence_required",
-        "admission_disabled",
         "direct_release_denied",
         "unknown_submission",
         "invalid_review",
@@ -189,5 +193,130 @@ async fn review_routes_enforce_project_identity_and_exact_snapshot(
     .fetch_one(&owner)
     .await?;
     assert_eq!(count, 2);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn admission_returns_stable_release_and_only_exact_versions(
+    owner: PgPool,
+) -> Result<(), sqlx::Error> {
+    let routes = setup(&owner).await?;
+    let author = actor(&routes, "alice", "review");
+    let peer = actor(&routes, "peer", "review");
+    let other = actor(&routes, "peer", "other");
+    let viewer = actor(&routes, "bob", "review");
+    let versions = "/api/v1/skills/code-review/versions";
+    let draft = "/api/v1/skills/code-review/draft";
+    let path = format!("{versions}/1.2.0");
+    let saved = call(
+        &author,
+        "POST",
+        "/api/v1/skills/imports/api",
+        None,
+        KEY,
+        SAMPLE,
+    )
+    .await;
+    assert_eq!(saved.0, 201);
+    let mut input = json!({"revision":1,"digest":saved.2["digest"]});
+    let sent = call(&author, "POST", HISTORY, None, KEY, &input.to_string()).await;
+    let detail = format!("{QUEUE}/{}", sent.2["submissionId"].as_str().unwrap());
+    let decide = format!("{detail}/decisions");
+    input["decision"] = json!("approve");
+    let body = input.to_string();
+    for (caller, code) in [(&author, 403), (&other, 404), (&viewer, 403)] {
+        assert_eq!(
+            call(caller, "POST", &decide, None, KEY, &body).await.0,
+            code
+        );
+    }
+    assert_eq!(
+        call(&peer, "GET", versions, None, None, "").await.2,
+        json!([])
+    );
+    let approved = call(&peer, "POST", &decide, None, KEY, &body).await;
+    assert_eq!(approved.0, 200);
+    assert!(approved.2["releaseId"].is_string());
+    assert_ne!(approved.2["releaseId"], approved.2["eventId"]);
+    assert_eq!(
+        approved,
+        call(&peer, "POST", &decide, None, KEY, &body).await
+    );
+    assert_eq!(
+        call(&peer, "POST", &decide, None, RETRY, &body).await.0,
+        412
+    );
+    assert_eq!(call(&viewer, "GET", versions, None, None, "").await.0, 403);
+    assert_eq!(
+        call(&other, "GET", versions, None, None, "").await.2,
+        json!([])
+    );
+    assert_eq!(call(&other, "GET", &path, None, None, "").await.0, 404);
+    assert_eq!(
+        call(
+            &author,
+            "GET",
+            &format!("{versions}/latest"),
+            None,
+            None,
+            ""
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(
+            &author,
+            "GET",
+            &format!("{versions}?before=1"),
+            None,
+            None,
+            ""
+        )
+        .await
+        .2,
+        json!([])
+    );
+    let list = call(&author, "GET", versions, None, None, "").await.2;
+    assert_eq!(list[0]["id"], approved.2["releaseId"]);
+    assert_eq!(list[0]["approvalEventId"], approved.2["eventId"]);
+    assert_eq!(list[0]["submissionId"], sent.2["submissionId"]);
+    assert_eq!(list[0]["reviewer"], "peer");
+    assert_eq!(list[0]["source"], "api");
+    assert_eq!(
+        list[0]["changeSummary"],
+        serde_json::from_str::<Value>(SAMPLE).unwrap()["metadata"]["changeSummary"]
+    );
+    assert!(!list.to_string().contains("SKILL.md"));
+    let release = call(&peer, "GET", &path, None, None, "").await;
+    assert_eq!(release.2["release"], list[0]);
+    assert_eq!(release.2["comparison"]["target"], saved.2);
+    assert_eq!(
+        release.2["comparison"]["changes"]["files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call(&author, "PUT", &path, None, RETRY, SAMPLE).await.0,
+        403
+    );
+    let first = Some("\"1\"");
+    assert_eq!(
+        call(&author, "PUT", draft, first, RETRY, SAMPLE).await.0,
+        409
+    );
+    let next = SAMPLE.replace("1.2.0", "1.3.0-rc.1+build.1");
+    assert_eq!(
+        call(&author, "PUT", draft, first, RETRY, &next).await.0,
+        200
+    );
+    assert_eq!(release, call(&peer, "GET", &path, None, None, "").await);
+    assert_eq!(
+        call(&peer, "GET", &detail, None, None, "").await.2["submission"]["status"],
+        "approve"
+    );
     Ok(())
 }

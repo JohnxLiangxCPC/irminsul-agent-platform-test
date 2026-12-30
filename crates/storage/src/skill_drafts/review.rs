@@ -27,6 +27,14 @@ pub struct Submission {
 pub struct Review {
     pub submission: Submission,
     pub comparison: Comparison,
+    pub baseline: Option<Baseline>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Baseline {
+    Release,
+    Submission,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -34,6 +42,8 @@ pub struct Review {
 pub struct Receipt {
     pub submission_id: Uuid,
     pub event_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -101,7 +111,12 @@ impl SkillStore<'_> {
             let reason = match failure {
                 Error::Forbidden => "role_denied",
                 Error::SelfReview => "independence_required",
-                Error::ApprovalUnavailable => "admission_disabled",
+                Error::VersionReserved => "version_reserved",
+                Error::CorruptVersion => "invalid_snapshot",
+                Error::IncompleteWrite => "missing_evidence",
+                Error::Database(_) if matches!(action, Action::Decide(_)) => {
+                    "decision_write_failed"
+                }
                 Error::NotFound => "unknown_submission",
                 Error::Skill(_) => "invalid_review",
                 Error::InvalidKey => "invalid_key",
@@ -164,10 +179,12 @@ impl SkillStore<'_> {
         };
         let target = tx.submitted_snapshot(id).await?;
         let scope = &self.identity.scope;
-        let previous: Option<Uuid> = if full {
-            None
+        let (base, baseline) = if full {
+            (None, None)
+        } else if let Some(release) = tx.previous_release(&target.head).await? {
+            (Some(release), Some(Baseline::Release))
         } else {
-            sqlx::query_scalar(
+            let prior: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM irminsul.skill_submissions
                  WHERE tenant_id=$1 AND project_id=$2 AND name=$3 AND revision<$4
                  ORDER BY revision DESC LIMIT 1",
@@ -177,23 +194,27 @@ impl SkillStore<'_> {
             .bind(&target.head.name)
             .bind(target.head.revision)
             .fetch_optional(&mut *tx.tx)
-            .await?
-        };
-        let base = match previous {
-            Some(id) => Some(tx.submitted_snapshot(id).await?),
-            None => None,
+            .await?;
+            match prior {
+                Some(id) => (
+                    Some(tx.submitted_snapshot(id).await?),
+                    Some(Baseline::Submission),
+                ),
+                None => (None, None),
+            }
         };
         let comparison = target.compare(base)?;
         tx.commit().await?;
         Ok(Review {
             submission,
             comparison,
+            baseline,
         })
     }
 }
 
 impl ScopedTx {
-    async fn review_reader(&mut self, reviewer_only: bool) -> Result<(), Error> {
+    pub(super) async fn review_reader(&mut self, reviewer_only: bool) -> Result<(), Error> {
         match self.require_role(Role::SkillReviewer).await {
             Err(Error::Forbidden) if !reviewer_only => self.require_role(Role::Author).await,
             result => result,
@@ -277,27 +298,32 @@ impl ScopedTx {
                     Action::Submit(_) => original,
                     Action::Decide(id) => id,
                 };
-                self.submission(submission_id).await?;
+                let current = self.submission(submission_id).await?;
+                let release_id =
+                    if matches!(action, Action::Decide(_)) && current.status == "approve" {
+                        Some(self.released(original).await?)
+                    } else {
+                        None
+                    };
                 return Ok(Receipt {
                     submission_id,
                     event_id: original,
+                    release_id,
                 });
             }
             Admission::New => {}
         }
-        let submission_id = match action {
+        let (submission_id, release_id) = match action {
             Action::Submit(name) => {
                 self.submit_skill(name, event_id, decode(input)?).await?;
-                event_id
+                (event_id, None)
             }
-            Action::Decide(id) => {
-                self.decide_skill(id, event_id, decode(input)?).await?;
-                id
-            }
+            Action::Decide(id) => (id, self.decide_skill(id, event_id, decode(input)?).await?),
         };
         Ok(Receipt {
             submission_id,
             event_id,
+            release_id,
         })
     }
 
@@ -341,7 +367,12 @@ impl ScopedTx {
         Ok(())
     }
 
-    async fn decide_skill(&mut self, id: Uuid, event: Uuid, request: Decide) -> Result<(), Error> {
+    async fn decide_skill(
+        &mut self,
+        id: Uuid,
+        event: Uuid,
+        request: Decide,
+    ) -> Result<Option<Uuid>, Error> {
         let s = self.submission(id).await?;
         if s.status != "pending"
             || s.head.revision != request.revision
@@ -355,7 +386,15 @@ impl ScopedTx {
         let decision = match request.decision {
             Decision::RequestChanges => "request_changes",
             Decision::Reject => "reject",
-            Decision::Approve => return Err(Error::ApprovalUnavailable),
+            Decision::Approve => {
+                if request.reason.is_some() {
+                    return Err(invalid());
+                }
+                // Restore canonical bytes and rerun policy before the database
+                // locks the same immutable revision and checks both evidence chains.
+                self.submitted_snapshot(id).await?.checked()?;
+                return self.admit_skill(id, &s.head, event).await.map(Some);
+            }
         };
         let reason = request.reason.as_deref().unwrap_or_default().trim();
         if reason.is_empty()
@@ -386,6 +425,6 @@ impl ScopedTx {
         if result.rows_affected() != 1 {
             return Err(Error::StaleRevision);
         }
-        Ok(())
+        Ok(None)
     }
 }
