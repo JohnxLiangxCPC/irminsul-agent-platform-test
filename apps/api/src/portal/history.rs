@@ -142,7 +142,14 @@ async fn read(
 ) -> Result<Response, S> {
     let (task, scope, name) = lookup(&web, &account, &reference).await?;
     if task.platform_task_id.is_none() {
-        return Ok(detail(&task, &name, None));
+        // The catalog lookup also crosses a revocation boundary for
+        // unconfirmed submissions, even though there is no remote task ID.
+        let current = web
+            .sessions
+            .owned_task(&account, task.reference, &scope)
+            .await
+            .map_err(storage_status)?;
+        return Ok(detail(&current, &name, None));
     }
     let report = query(&web, &account, &task).await?;
     // A role, session or grant can change while the upstream read is running.

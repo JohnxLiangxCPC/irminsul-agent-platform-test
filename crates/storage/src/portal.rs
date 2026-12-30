@@ -292,7 +292,10 @@ impl Sessions {
     // Recheck the server session after the remote lookup. Do not hold a
     // transaction or a connection while waiting for the Agent Gateway.
     async fn owner(&self, account: &Account) -> Result<Tx, Error> {
-        if self.site != Site::Portal || self.scope != account.identity.scope {
+        if self.site != Site::Portal
+            || self.scope != account.identity.scope
+            || account.identity.actor != account.subject.to_string()
+        {
             return Err(Error::Forbidden);
         }
         let mut tx = self.begin(&account.session_hash).await?;
@@ -305,6 +308,32 @@ impl Sessions {
         self.account(&mut tx, account.subject, &account.session_hash)
             .await?;
         Ok(tx)
+    }
+
+    /// A refusal belongs to the caller. Do not resolve a foreign reference
+    /// or retain any request data in this decision.
+    pub async fn denied(&self, account: &Account, operation: &'static str) -> Result<(), Error> {
+        let mut tx = match self.owner(account).await {
+            Ok(tx) => tx,
+            // The browser may have logged out while the gateway was replying.
+            Err(Error::Forbidden) => return self.reject("session").await,
+            Err(e) => return Err(e),
+        };
+        self.record(
+            &mut tx,
+            account,
+            Evidence {
+                action: "portal_denied",
+                reason: operation,
+                outcome: "denied",
+                reference: None,
+                platform: None,
+                attempt: None,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn favorites(

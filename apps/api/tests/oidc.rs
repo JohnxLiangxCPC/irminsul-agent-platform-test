@@ -188,3 +188,82 @@ async fn v20_task_tracking(owner: PgPool) {
     )").fetch_one(&owner).await.unwrap();
     assert!(clean);
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires built Portal, OpenSSL and local Chrome"]
+async fn v21_portal_scope(owner: PgPool) {
+    sqlx::raw_sql(
+        "INSERT INTO irminsul.portal_subjects (id,issuer,external_subject) VALUES
+        ('00000000-0000-4000-8000-000000000021','https://idp.test','user-portal'),
+        ('00000000-0000-4000-8000-000000000022','https://idp.test','user-peer');
+        INSERT INTO irminsul.portal_memberships (tenant_id,project_id,site,subject_id,display_name)
+        SELECT 'north',p,'portal',id,CASE WHEN external_subject='user-peer' THEN '林同事' ELSE '張小安' END
+        FROM irminsul.portal_subjects CROSS JOIN unnest(ARRAY['review','other']) p;",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    browser(&owner, "v21").await;
+    // The requester gets the rejection. Even the audit row must not contain
+    // the foreign owner's reference, task ID or supplied request data.
+    let decisions: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.external_subject,e.project_id,e.reason_code
+        FROM irminsul.audit_events e JOIN irminsul.outbox USING(tenant_id,project_id,event_id)
+        JOIN irminsul.portal_subjects s ON s.id::text=e.actor_id
+        WHERE e.service='portal' AND e.tenant_id='north' AND e.event_type='portal_denied'
+        AND e.outcome='denied' AND e.task_id IS NULL AND e.operation_id=e.event_id::text",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    for (subject, project, reasons) in [
+        (
+            "user-peer",
+            "review",
+            &["task_read", "task_cancel", "memory", "export"][..],
+        ),
+        (
+            "user-portal",
+            "other",
+            &["task_read", "task_cancel", "export"],
+        ),
+        (
+            "user-portal",
+            "review",
+            &[
+                "task_history",
+                "task_read",
+                "task_cancel",
+                "task_submit",
+                "catalog",
+                "memory",
+                "export",
+            ],
+        ),
+    ] {
+        for reason in reasons {
+            assert!(
+                decisions.contains(&(subject.into(), project.into(), (*reason).into())),
+                "missing {project} {reason}"
+            );
+        }
+    }
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM irminsul.portal_tasks),
+            (SELECT count(*) FROM irminsul.portal_tasks WHERE cancel_key IS NOT NULL),
+            (SELECT count(*) FROM irminsul.memory_sessions),
+            (SELECT count(*) FROM irminsul.memory_turns)",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 0, 0, 0));
+    let safe:bool=sqlx::query_scalar("SELECT NOT EXISTS (
+        SELECT FROM irminsul.audit_events e WHERE row_to_json(e)::text ~ 'owner-only|private-memory|user-peer|user-portal'
+        UNION ALL SELECT FROM irminsul.outbox o WHERE row_to_json(o)::text ~ 'owner-only|private-memory'
+        UNION ALL SELECT FROM irminsul.sign_in_failures f WHERE row_to_json(f)::text ~ 'owner-only|private-memory'
+        UNION ALL SELECT FROM irminsul.audit_events e WHERE e.actor_id='00000000-0000-4000-8000-000000000022'
+        AND (e.task_id IS NOT NULL OR e.operation_id IN (SELECT ref::text FROM irminsul.portal_tasks)))")
+        .fetch_one(&owner).await.unwrap();
+    assert!(safe);
+}

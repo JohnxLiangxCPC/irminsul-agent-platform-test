@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 celestia-client = { path = "../../crates/celestia-client" }
 serde = { version = "1", features = ["derive"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "time"] }
 contracts = { path = "../../crates/contracts" }

@@ -7,7 +7,7 @@ import { Answer } from "../components/answer";
 import { messages as t } from "../locales/zh-Hant";
 import "./history.css";
 
-type Props = { go: (path: string) => void; expired: () => void; revision: number };
+type Props = { session: Session; go: (path: string) => void; expired: () => void; revision: number };
 type Report<T> = { data: T; after: number; repeat: boolean };
 type Issue = "loading" | "recovering" | "readDenied";
 
@@ -80,12 +80,12 @@ function Badge({ status }: { status: Status }) {
   return <span class={"status " + status}><Icon aria-hidden="true"/>{t.statuses[status]}</span>;
 }
 
-export function History({ go, expired, revision, recent = false }: Props & { recent?: boolean }) {
+export function History({ session, go, expired, revision, recent = false }: Props & { recent?: boolean }) {
   const [status, filter] = useState<Status>();
   const [pages, change] = useState<string[]>([]);
   const cursor = pages.at(-1);
   const { data, issue, retry } = usePoll(JSON.stringify([status, cursor, revision]), expired,
-    (signal, passive) => history(status, cursor, signal, passive));
+    (signal, passive) => history(session, status, cursor, signal, passive));
   return <section class={recent ? "history recent" : "history"}>
     <header>
       {recent ? <h2><Past aria-hidden="true"/>{t.recent}</h2> : <div><h1>{t.myTasks}</h1><p>{t.taskHint}</p></div>}
@@ -117,9 +117,9 @@ export function History({ go, expired, revision, recent = false }: Props & { rec
   </section>;
 }
 
-type Detail = Props & { session: Session; reference: string; start: (agent: string) => void };
+type Detail = Props & { reference: string; start: (agent: string) => void };
 export function TaskDetail({ reference, session, go, expired, revision, start }: Detail) {
-  const { data, issue, retry } = usePoll(reference + ":" + revision, expired, (signal, passive) => read(reference, signal, passive));
+  const { data, issue, retry } = usePoll(reference + ":" + revision, expired, (signal, passive) => read(session, reference, signal, passive));
   const [sending, busy] = useState(false);
   const [notice, announce] = useState("");
   const [copy, label] = useState(t.copy as string);

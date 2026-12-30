@@ -19,7 +19,8 @@ const listen = async server => {
   return server.address().port;
 };
 
-const tracking = process.argv[3] === "v20";
+const scope = process.argv[3] === "v21";
+const tracking = scope || process.argv[3] === "v20";
 const tasks = tracking || process.argv[3] === "v19";
 const catalog = tasks || process.argv[3] === "v18";
 const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
@@ -207,7 +208,8 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const verify = tracking ? (await import("./v20.mjs")).verifyTracking :
+    const verify = scope ? (await import("./v21.mjs")).verifyScope :
+      tracking ? (await import("./v20.mjs")).verifyTracking :
       tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
     await verify(browser, {
       portal, issuer, listen, direct,

@@ -31,6 +31,12 @@ export async function access(): Promise<Access> {
   return { state: "unavailable" };
 }
 
+// Bind each read to the session that rendered this tab. A different tab
+// can replace the shared cookie while this page still has an open task.
+export function readHeaders(session: Session, poll: boolean) {
+  return { "X-CSRF-Token": session.csrfToken, ...(poll ? { "X-Portal-Poll": "1" as const } : {}) };
+}
+
 export async function signOut(session: Session) {
   const { response } = await logout({ headers: { "X-CSRF-Token": session.csrfToken } });
   if (response?.status !== 204) throw new Error("Logout failed");

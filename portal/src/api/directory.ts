@@ -1,8 +1,9 @@
 import { addFavorite, listAgents, removeFavorite, type Agent, type ListAgentsData,
   type Session } from "@irminsul/sdk/portal";
+import { readHeaders } from "./session";
 
-export async function directory(query: ListAgentsData["query"], signal: AbortSignal, poll: boolean) {
-  const { data, response } = await listAgents({ query, signal, headers: poll ? { "X-Portal-Poll": "1" } : {} });
+export async function directory(session: Session, query: ListAgentsData["query"], signal: AbortSignal, poll: boolean) {
+  const { data, response } = await listAgents({ query, signal, headers: readHeaders(session, poll) });
   if (!data || !Array.isArray(data.agents)) throw response?.status;
   return data;
 }

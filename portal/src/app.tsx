@@ -30,7 +30,7 @@ function App() {
     }
   }
 
-  if (view.state === "account") return <Directory session={view.session} leave={leave} expired={refresh}/>;
+  if (view.state === "account") return <Directory key={view.session.csrfToken} session={view.session} leave={leave} expired={refresh}/>;
 
   return <main class="welcome">
     <div class="identity">

@@ -52,6 +52,7 @@ export async function exchange(req, res) {
   if (fault === "issuer") claims.iss = "https://other.test";
   if (fault === "audience") claims.aud = "irminsul-studio";
   if (fault === "subject") claims.sub = "unknown";
+  if (fault === "peer") claims.sub = "user-peer";
   if (fault === "pairwise") claims.sub = "user-studio";
   const header = { alg: "EdDSA", typ: "JWT" };
   const signed = b64(header) + "." + b64(claims);

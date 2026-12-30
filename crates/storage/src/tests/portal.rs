@@ -14,6 +14,20 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
         .connect_with(options)
         .await
         .unwrap();
+    // The Portal cannot read, export, append, reset or erase sandbox memory,
+    // even if given a valid runtime ID. It cannot read audit payloads either.
+    let exposed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM unnest(ARRAY['memory_sessions','memory_bindings',
+             'memory_turns','deletion_markers','audit_events','outbox']) r
+         WHERE has_any_column_privilege('irminsul.' || r,'SELECT')
+           OR (r NOT IN ('audit_events','outbox') AND
+              (has_any_column_privilege('irminsul.' || r,'INSERT,UPDATE')
+                OR has_table_privilege('irminsul.' || r,'DELETE'))))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!exposed);
     let scope = principal("north", "one", "unused").scope;
     for wrong in [owner.clone(), app_pool(&owner).await] {
         assert!(matches!(
@@ -98,14 +112,17 @@ async fn web_sessions_recheck_scope_on_one_connection(owner: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for (project, id, allowed, commit) in [
-        ("one", alice, true, true),
-        ("one", bob, false, false),
-        ("two", alice, false, true),
+    for (project, id, digest, allowed, commit) in [
+        ("one", alice, 1u8, true, true),
+        ("one", bob, 2, false, false),
+        ("two", alice, 1, false, true),
+        ("one", alice, 2, false, true),
+        ("one", alice, 0, false, false),
     ] {
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("SELECT set_config('irminsul.tenant','north',true),set_config('irminsul.project',$1,true),
-           set_config('irminsul.actor',$2,true)").bind(project).bind(id.to_string()).execute(&mut *tx).await.unwrap();
+           set_config('irminsul.actor',$2,true),set_config('irminsul.session_hash',encode($3,'hex'),true)")
+            .bind(project).bind(id.to_string()).bind([digest;32].as_slice()).execute(&mut *tx).await.unwrap();
         if allowed {
             sqlx::query(
                 "INSERT INTO irminsul.portal_favorites (tenant_id,project_id,subject_id,agent_id)
@@ -345,6 +362,13 @@ async fn submission_requires_durable_evidence_and_a_current_lease(owner: PgPool)
         .finish_submission(&account, recovered, Outcome::Accepted("original"))
         .await
         .unwrap();
+    assert!(matches!(
+        sessions
+            .reserve_submission(&account, "key", "test", "text", &[8; 32])
+            .await
+            .unwrap(),
+        Admission::Unknown
+    ));
     for n in 1..10 {
         assert!(matches!(
             sessions
@@ -512,4 +536,40 @@ async fn portal_tracking_fences_cancellation_and_stale_reads(owner: PgPool) {
         "completed"
     );
     assert!(matches!(reserve().await.unwrap(), Cancellation::Reconcile));
+
+    // Membership changes while a lookup is in flight. Reinstating the grant
+    // must not revive the session or admit a delayed reply.
+    sqlx::query("UPDATE irminsul.portal_memberships SET active=false WHERE subject_id=$1")
+        .bind(account.subject)
+        .execute(&owner)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE irminsul.portal_memberships SET active=true WHERE subject_id=$1")
+        .bind(account.subject)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        observed(6, "completed").await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        sessions
+            .history(&account, binding, &allowed, None, None)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        sessions
+            .request_cancel(&account, &history[1], binding, "late")
+            .await,
+        Err(Error::Forbidden)
+    ));
+    sessions.denied(&account, "task_read").await.unwrap();
+    let failures: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM irminsul.sign_in_failures WHERE reason='session'")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(failures, 1);
 }

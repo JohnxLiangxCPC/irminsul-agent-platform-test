@@ -56,7 +56,8 @@ paths:
     get:
       operationId: listAgents
       parameters:
-        - { name: X-Portal-Poll, in: header, description: Revalidate without extending idle time, schema: { type: string, enum: ['1'] } }
+        - { $ref: '#/components/parameters/ReadProof' }
+        - { $ref: '#/components/parameters/Poll' }
         - { name: id, in: query, schema: { $ref: '#/components/schemas/AgentId' } }
         - { name: q, in: query, schema: { type: string, maxLength: 256 } }
         - { name: favorites, in: query, schema: { type: boolean } }
@@ -123,6 +124,7 @@ paths:
     get:
       operationId: listTasks
       parameters:
+        - { $ref: '#/components/parameters/ReadProof' }
         - { $ref: '#/components/parameters/Poll' }
         - { name: status, in: query, schema: { $ref: '#/components/schemas/Status' } }
         - { $ref: '#/components/parameters/Cursor' }
@@ -144,7 +146,7 @@ paths:
   /portal/v1/tasks/{ref}:
     get:
       operationId: readTask
-      parameters: [{ $ref: '#/components/parameters/Reference' }, { $ref: '#/components/parameters/Poll' }]
+      parameters: [{ $ref: '#/components/parameters/Reference' }, { $ref: '#/components/parameters/ReadProof' }, { $ref: '#/components/parameters/Poll' }]
       responses:
         '200':
           description: Latest verified state. Include the answer only after checking result access.
@@ -178,6 +180,11 @@ components:
       name: __Host-irminsul-portal
       description: Secure, HttpOnly, host-only session cookie issued by the Portal.
   parameters:
+    ReadProof:
+      name: X-CSRF-Token
+      in: header
+      description: The Portal sends its session proof to detect a sign-in change in another tab.
+      schema: { type: string, minLength: 1 }
     Poll:
       name: X-Portal-Poll
       in: header

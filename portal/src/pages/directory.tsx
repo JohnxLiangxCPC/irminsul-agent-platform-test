@@ -69,7 +69,7 @@ export function Directory({ session, leave, expired }: Props) {
       }
       controller = new AbortController();
       try {
-        const data = await directory({ id, favorites: favorite, q: view.search.trim() || undefined,
+        const data = await directory(session, { id, favorites: favorite, q: view.search.trim() || undefined,
           cursor: view.pages.at(-1) }, controller.signal, poll);
         if (request === sequence.current) setResult(data);
       } catch (code) {
@@ -150,7 +150,7 @@ export function Directory({ session, leave, expired }: Props) {
               if (submissions.entries.get(agent)?.phase === "accepted") submissions.reset(agent);
               go("/agents/" + agent);
             }}/> :
-          <History go={go} expired={expired} revision={revision}/> : <>
+          <History session={session} go={go} expired={expired} revision={revision}/> : <>
         {id ? <button class="back" onClick={() => go("/")}><ArrowLeft/>{t.back}</button> : <>
           <h1>{title}</h1>
           <p class="hint">{favorite ? t.favoriteHint : t.directoryHint}</p>
@@ -189,7 +189,7 @@ export function Directory({ session, leave, expired }: Props) {
               {t.next}<ChevronRight/></button>
           </div>}
         </>}
-        {tracking && !favorite && <History recent go={go} expired={expired} revision={revision}
+        {tracking && !favorite && <History recent session={session} go={go} expired={expired} revision={revision}
           key={[...submissions.entries.values()].map(v => v.phase === "accepted" ? v.ref : "").join()}/>}
         </>}
       </div>

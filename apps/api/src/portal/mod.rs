@@ -1,5 +1,6 @@
 //! Fixture-only authentication. Portal never mounts a Studio router.
 //! Login and the optional test Agent Gateway grant are independent.
+mod access;
 mod directory;
 mod history;
 mod oidc;
@@ -119,6 +120,12 @@ pub async fn fixture_router(
             directory::routes()
                 .merge(tasks::routes())
                 .merge(history::routes())
+                // No Portal memory or export authority. Authenticate attempts
+                // at unregistered operations for scoped, content-free evidence.
+                .route(
+                    "/portal/v1/{*unavailable}",
+                    axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+                )
                 .with_state(state.clone()),
         );
     }
@@ -282,7 +289,10 @@ async fn authenticate(
     let token = cookie(headers, &web.cookie);
     let reading = request.method().is_safe();
     let logout = request.uri().path() == "/auth/logout" && request.method() == "POST";
-    if !reading {
+    // A second tab may have replaced the cookie since this view was opened.
+    // Reject its stale proof without removing the new session's cookie.
+    let bound_read = reading && web.site == Site::Portal && headers.contains_key("x-csrf-token");
+    if !reading || bound_read {
         let valid = token
             .zip(single(headers, "x-csrf-token"))
             .is_some_and(|(token, csrf)| {
@@ -290,7 +300,12 @@ async fn authenticate(
                     hmac::verify(&web.key, format!("csrf:{token}").as_bytes(), &bytes).is_ok()
                 })
             });
-        if !valid || single(headers, "origin") != Some(web.registration.origin.as_str()) {
+        if bound_read && !valid {
+            return Ok(web.deny(StatusCode::UNAUTHORIZED, "session").await);
+        }
+        if !reading
+            && (!valid || single(headers, "origin") != Some(web.registration.origin.as_str()))
+        {
             return Ok(web.deny(StatusCode::FORBIDDEN, "csrf").await);
         }
     }
@@ -327,6 +342,9 @@ async fn authenticate(
         }
         return Ok(response);
     };
+    if web.site == Site::Portal && !logout {
+        return access::serve(&web, Arc::new(account), request, next).await;
+    }
     if web.site == Site::Studio {
         request.extensions_mut().insert(account.identity.clone());
     }

@@ -258,13 +258,7 @@ impl Web {
         };
         match result {
             Ok(agents) => Ok(agents),
-            Err(Error::Denied | Error::Revoked) => {
-                self.sessions
-                    .reject("access")
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                Err(StatusCode::FORBIDDEN)
-            }
+            Err(Error::Denied | Error::Revoked) => Err(StatusCode::FORBIDDEN),
             Err(_) => Err(UNAVAILABLE),
         }
     }
@@ -384,10 +378,6 @@ async fn change(
             .into_iter()
             .any(|agent| agent.id == id)
     {
-        web.sessions
-            .reject("access")
-            .await
-            .map_err(|_| UNAVAILABLE)?;
         return Err(StatusCode::NOT_FOUND);
     }
     web.sessions

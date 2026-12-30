@@ -116,6 +116,25 @@ impl Sessions {
                 tx.commit().await?;
                 return Ok(Admission::Conflict);
             }
+            // A confirmed reference is private to its original authority too.
+            // Never disclose it after an endpoint or credential replacement.
+            if row.same_gateway != Some(true) {
+                self.record(
+                    &mut tx,
+                    account,
+                    Evidence {
+                        action: "task_rejected",
+                        reason: "binding_changed",
+                        outcome: "denied",
+                        reference: None,
+                        platform: None,
+                        attempt: None,
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(Admission::Unknown);
+            }
             match row.submission.as_str() {
                 "accepted" => return Ok(Admission::Accepted(row.reference)),
                 "denied" => return Ok(Admission::Denied),
@@ -123,7 +142,6 @@ impl Sessions {
                 "pending" if row.leased == Some(true) => {
                     return Ok(Admission::Pending(row.reference));
                 }
-                _ if row.same_gateway != Some(true) => return Ok(Admission::Unknown),
                 _ => (),
             }
             sqlx::query_as(
