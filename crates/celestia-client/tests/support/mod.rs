@@ -1,6 +1,5 @@
 use axum::body::{Body, to_bytes};
-use celestia_client::catalog::exchange::Task;
-use celestia_client::{Access, Error, Gateway, Reply, Transport};
+use celestia_client::{Access, Audience, Error, Gateway, Grant, Reply, Transport};
 use contracts::catalog::ProjectScope;
 use http::{Request, Response};
 use mock_gateway::{Fixture, REVISION};
@@ -19,22 +18,35 @@ pub fn access() -> Access {
     }
 }
 
+pub fn user(access: Access) -> Grant {
+    Grant {
+        access,
+        audience: Audience::User,
+        task_id: None,
+        expires_at: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+    }
+}
+
 pub struct Offline(pub Fixture);
 
 impl Transport for Offline {
     async fn send(
         &self,
-        access: &Access,
+        grant: &Grant,
         gateway: Gateway,
         mut req: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
+        let access = &grant.access;
         assert!(req.uri().authority().is_none());
         let router = match gateway {
             Gateway::Llm => self.0.llm(),
             Gateway::Mcp => self.0.mcp(),
+            Gateway::Agent => self.0.agent(),
+            #[cfg(feature = "publisher")]
+            Gateway::Management => self.0.management(),
         };
-        if let Some(task) = req.extensions().get::<Task>() {
-            let id = task.id().parse().unwrap();
+        if let Some(task) = &grant.task_id {
+            let id = task.parse().unwrap();
             req.headers_mut().insert("x-fixture-task", id);
         }
         for (name, value) in [

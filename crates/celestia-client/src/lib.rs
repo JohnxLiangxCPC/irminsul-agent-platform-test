@@ -6,6 +6,13 @@ use http::{Request, Response};
 use thiserror::Error;
 
 pub mod catalog;
+mod clients;
+mod session;
+
+#[cfg(feature = "publisher")]
+pub use clients::{PublisherClient, Registration, RegistrationState};
+pub use clients::{RuntimeClient, TaskState, TaskView, UserClient};
+pub use session::{Audience, Grant};
 
 /// Verified by the caller. No address or credential may come from an agent definition.
 #[derive(Clone, PartialEq, Eq)]
@@ -19,6 +26,9 @@ pub struct Access {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gateway {
+    Agent,
+    #[cfg(feature = "publisher")]
+    Management,
     Llm,
     Mcp,
 }
@@ -29,11 +39,12 @@ pub struct Reply {
 }
 
 /// Resolve only the selected gateway for this access scope. Requests have relative paths.
-/// Implementations must bound reads and never forward credentials across gateways.
+/// Resolve credentials using the trusted grant and the exact target. Bound reads,
+/// apply network deadlines and never follow redirects or retry a different route.
 pub trait Transport {
     fn send(
         &self,
-        access: &Access,
+        grant: &Grant,
         gateway: Gateway,
         request: Request<Vec<u8>>,
     ) -> impl Future<Output = Result<Reply, Error>> + Send;
@@ -45,6 +56,10 @@ pub enum Error {
     Binding,
     #[error("gateway access denied")]
     Denied,
+    #[error("gateway resource not found")]
+    NotFound,
+    #[error("gateway request conflict")]
+    Conflict,
     #[error("gateway unavailable")]
     Unavailable,
     #[error("gateway timed out")]

@@ -1,19 +1,17 @@
 mod support;
 
-use axum::body::{Body, to_bytes};
 use celestia_client::{
-    Access, Error, Gateway, Reply, Transport,
+    Audience, Error, Gateway, Grant, Reply, RuntimeClient, Transport, UserClient,
     catalog::{
-        CatalogClient, Tool,
-        exchange::{Config, Exchange, Operation, Task},
+        Tool,
+        exchange::{Config, Exchange, Operation},
     },
 };
 use contracts::compatibility::{InferenceEvidence, Status};
 use http::Request;
 use mock_gateway::{AGENT, Fault, Fixture, MODEL, Operation::*, READ_TOOL};
 use serde_json::{Value, json};
-use support::{Offline, access};
-use tower::ServiceExt;
+use support::{Offline, access, user};
 
 const INPUT: &str = "Summarize PR 123.";
 const ID: &str = "call-task-1-1";
@@ -24,17 +22,16 @@ struct Inspect(Offline, Box<InspectReply>);
 impl Transport for Inspect {
     async fn send(
         &self,
-        access: &Access,
+        grant: &Grant,
         gateway: Gateway,
         req: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
-        let Some(task) = req.extensions().get::<Task>() else {
-            return self.0.send(access, gateway, req).await;
-        };
-        assert_eq!(task.id(), "task-1");
-        let body: Value = serde_json::from_slice(req.body()).unwrap();
-        let mut reply = self.0.send(access, gateway, req).await?;
-        if reply.response.status().is_success() {
+        assert_eq!(grant.audience, Audience::Runtime);
+        assert_eq!(grant.task_id.as_deref(), Some("task-1"));
+        let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+        let dispatch = req.uri() == "/v1/chat/completions" || body["method"] == "tools/call";
+        let mut reply = self.0.send(grant, gateway, req).await?;
+        if dispatch && reply.response.status().is_success() {
             let mut response: Value = serde_json::from_slice(reply.response.body()).unwrap();
             (self.1)(&body, &mut response);
             *reply.response.body_mut() = serde_json::to_vec(&response).unwrap();
@@ -45,20 +42,17 @@ impl Transport for Inspect {
 
 async fn setup(
     inspect: impl Fn(&Value, &mut Value) + Send + Sync + 'static,
-) -> (Fixture, CatalogClient<Inspect>, Tool) {
+) -> (Fixture, RuntimeClient<Inspect>, Tool) {
     let f = Fixture::default();
-    let request = Request::post("/api/v1/tasks")
-        .header("x-fixture-actor", "alice")
-        .header("idempotency-key", "request-1")
-        .header("content-type", "application/json")
-        .body(Body::from(json!({"agent":AGENT,"input":INPUT}).to_string()))
-        .unwrap();
-    let reply = f.agent().oneshot(request).await.unwrap();
-    let task: Value =
-        serde_json::from_slice(&to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
-    assert_eq!(task["id"], "task-1");
+    let tasks = UserClient::fixture(user(access()), Offline(f.clone())).unwrap();
+    let task = tasks.submit(AGENT, INPUT, "request-1").await.unwrap();
+    let grant = Grant {
+        audience: Audience::Runtime,
+        task_id: Some(task.id),
+        ..user(access())
+    };
     let mut client =
-        CatalogClient::fixture(access(), Inspect(Offline(f.clone()), Box::new(inspect))).unwrap();
+        RuntimeClient::fixture(grant, Inspect(Offline(f.clone()), Box::new(inspect))).unwrap();
     client.set_evidence(
         MODEL,
         &InferenceEvidence {
@@ -67,18 +61,24 @@ async fn setup(
             ..Default::default()
         },
     );
-    let tool = client.tools("engineering").await.unwrap().pop().unwrap();
+    let tool = client
+        .catalog()
+        .tools("engineering")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
     (f, client, tool)
 }
 
-fn start<'a>(client: &'a CatalogClient<Inspect>, tools: Vec<&'a Tool>) -> Exchange<'a, Inspect> {
+fn start<'a>(client: &'a RuntimeClient<Inspect>, tools: Vec<&'a Tool>) -> Exchange<'a, Inspect> {
     let config = Config {
         alias: MODEL,
         max_output_tokens: 512,
         max_tool_result_bytes: 1024,
         tools,
     };
-    Exchange::new(client, "task-1", config, "Read only.", INPUT).unwrap()
+    Exchange::new(client, config, "Read only.", INPUT).unwrap()
 }
 
 #[tokio::test]

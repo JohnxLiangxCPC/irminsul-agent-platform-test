@@ -1,12 +1,12 @@
 //! Fresh discovery for one immutable principal and connection. Pagination tokens
 //! never leave the request that obtained them or cross catalog endpoints.
 
-use crate::{Access, Error, Gateway, Transport};
+use crate::{Access, Audience, Error, Gateway, Grant, Transport, session::Session};
 use contracts::{
     catalog::{Catalog, CatalogTool, Effect, ModelCapability},
     compatibility::{Environment, InferenceEvidence, Workload},
 };
-use http::{Request, StatusCode, header::CONTENT_TYPE};
+use http::{Request, header::CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,11 +19,9 @@ pub use stateless::{Inspection, ObservedTool, StatelessCatalog};
 const PROTOCOL: &str = "2025-06-18";
 const MAX_PAGES: usize = 32;
 const MAX_ITEMS: usize = 1024;
-const MAX_BYTES: usize = 256 * 1024;
 
 pub struct CatalogClient<T> {
-    access: Access,
-    transport: T,
+    session: Session<T>,
     verified_tools: HashSet<String>,
     verified_text: HashSet<String>,
 }
@@ -83,7 +81,7 @@ struct ListedTool {
     input_schema: Value,
 }
 
-fn identifier(text: &str) -> bool {
+pub(crate) fn identifier(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 128
         && !text.starts_with(['.', '-'])
@@ -144,34 +142,21 @@ fn schema_pin(schema: &mut Value) -> Result<[u8; 32], Error> {
 }
 
 impl<T: Transport> CatalogClient<T> {
-    /// The offline binding has no live transport or implicit capability grants.
-    pub fn fixture(access: Access, transport: T) -> Result<Self, Error> {
-        if access.revision != "gateway-v1" {
-            return Err(Error::Binding);
-        }
-        Self::scoped(access, transport)
+    /// User-scope discovery only. Inference requires a task-bound runtime client.
+    pub fn fixture(grant: Grant, transport: T) -> Result<Self, Error> {
+        Ok(Self::scoped(Session::fixture(
+            grant,
+            Audience::User,
+            transport,
+        )?))
     }
 
-    fn scoped(access: Access, transport: T) -> Result<Self, Error> {
-        if [
-            &access.revision,
-            &access.actor,
-            &access.environment,
-            &access.connection_ref,
-            &access.scope.tenant,
-            &access.scope.project,
-        ]
-        .iter()
-        .any(|field| field.trim().is_empty())
-        {
-            return Err(Error::Binding);
-        }
-        Ok(Self {
-            access,
-            transport,
+    pub(crate) fn scoped(session: Session<T>) -> Self {
+        Self {
+            session,
             verified_tools: HashSet::new(),
             verified_text: HashSet::new(),
-        })
+        }
     }
 
     /// Pass only current probe evidence for this client binding and alias.
@@ -189,37 +174,6 @@ impl<T: Transport> CatalogClient<T> {
         }
     }
 
-    async fn exchange(
-        &self,
-        gateway: Gateway,
-        request: Request<Vec<u8>>,
-    ) -> Result<Vec<u8>, Error> {
-        let reply = self.transport.send(&self.access, gateway, request).await?;
-        if reply.revision != self.access.revision {
-            return Err(Error::Binding);
-        }
-        let response = reply.response;
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Error::Denied),
-            StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => {
-                return Err(Error::Timeout);
-            }
-            _ => return Err(Error::Unavailable),
-        }
-        if response.body().len() > MAX_BYTES
-            || response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                != Some("application/json")
-        {
-            return Err(Error::Malformed);
-        }
-        Ok(response.into_body())
-    }
-
     pub async fn models(&self) -> Result<Vec<ModelCapability>, Error> {
         let mut models = Vec::new();
         let mut names = HashSet::new();
@@ -232,7 +186,7 @@ impl<T: Transport> CatalogClient<T> {
             let request = Request::get(path)
                 .body(Vec::new())
                 .map_err(|_| Error::Binding)?;
-            let body = self.exchange(Gateway::Llm, request).await?;
+            let body = self.session.send(Gateway::Llm, request).await?;
             let page: Models = serde_json::from_slice(&body).map_err(|_| Error::Malformed)?;
             if page.object != "list" || models.len() + page.data.len() > MAX_ITEMS {
                 return Err(Error::Malformed);
@@ -271,7 +225,7 @@ impl<T: Transport> CatalogClient<T> {
                     .into_bytes(),
             )
             .map_err(|_| Error::Binding)?;
-        let body = self.exchange(Gateway::Mcp, request).await?;
+        let body = self.session.send(Gateway::Mcp, request).await?;
         let mut reply: Value = serde_json::from_slice(&body).map_err(|_| Error::Malformed)?;
         if reply["jsonrpc"] != "2.0"
             || reply["id"] != id
@@ -300,7 +254,7 @@ impl<T: Transport> CatalogClient<T> {
             .await?;
         if init["protocolVersion"] != PROTOCOL
             || !init["capabilities"]["tools"].is_object()
-            || init["serverInfo"]["version"] != self.access.revision
+            || init["serverInfo"]["version"] != self.session.grant.access.revision
         {
             return Err(Error::Binding);
         }
@@ -331,7 +285,7 @@ impl<T: Transport> CatalogClient<T> {
                 }
                 let pin = schema_pin(&mut tool.input_schema)?;
                 tools.push(Tool {
-                    access: self.access.clone(),
+                    access: self.session.grant.access.clone(),
                     descriptor: CatalogTool {
                         namespace: namespace.into(),
                         name: tool.name,
@@ -353,8 +307,8 @@ impl<T: Transport> CatalogClient<T> {
         let tools = self.tools(namespace).await?;
         Ok(Discovery {
             catalog: Catalog {
-                scope: self.access.scope.clone(),
-                connection_ref: self.access.connection_ref.clone(),
+                scope: self.session.grant.access.scope.clone(),
+                connection_ref: self.session.grant.access.connection_ref.clone(),
                 models,
                 tools: tools.iter().map(|t| t.descriptor.clone()).collect(),
             },
@@ -365,7 +319,7 @@ impl<T: Transport> CatalogClient<T> {
     /// Re-list immediately before an operation. The gateway still enforces its own
     /// grant on execution if permissions change between this check and the call.
     pub async fn revalidate(&self, pin: &Tool) -> Result<(), Error> {
-        if pin.access != self.access {
+        if pin.access != self.session.grant.access {
             return Err(Error::Binding);
         }
         let expected = pin.descriptor();

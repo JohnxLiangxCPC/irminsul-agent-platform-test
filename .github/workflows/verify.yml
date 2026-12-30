@@ -21,6 +21,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test the workspace with disposable PostgreSQL
         run: ci/with-postgres.sh cargo test --workspace --locked
+      - name: Verify opt-in publisher and gateway role isolation
+        run: |
+          cargo clippy --locked -p celestia-client --features publisher --all-targets -- -D warnings
+          cargo test --locked -p celestia-client --features publisher --test clients
       - name: Verify HTTP probes, shutdown and absence of outbound calls
         run: |
           if ! command -v strace >/dev/null; then

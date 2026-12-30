@@ -1,0 +1,164 @@
+//! Distinct fixture capabilities. A caller cannot change the audience, task,
+//! tenant or project on an individual request.
+
+use crate::{
+    Audience, Error, Gateway, Grant, Transport,
+    catalog::{CatalogClient, identifier},
+    session::Session,
+};
+use contracts::compatibility::InferenceEvidence;
+use http::{Request, header::CONTENT_TYPE};
+use serde::Deserialize;
+use serde_json::json;
+
+pub struct RuntimeClient<T>(CatalogClient<T>);
+
+impl<T: Transport> RuntimeClient<T> {
+    pub fn fixture(grant: Grant, transport: T) -> Result<Self, Error> {
+        let session = Session::fixture(grant, Audience::Runtime, transport)?;
+        Ok(Self(CatalogClient::scoped(session)))
+    }
+
+    pub fn catalog(&self) -> &CatalogClient<T> {
+        &self.0
+    }
+
+    pub fn set_evidence(&mut self, alias: &str, evidence: &InferenceEvidence) {
+        self.0.set_evidence(alias, evidence);
+    }
+}
+
+pub struct UserClient<T>(Session<T>);
+
+#[derive(Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskState {
+    Submitted,
+    Cancelled,
+}
+
+#[derive(Deserialize)]
+pub struct TaskView {
+    pub id: String,
+    pub agent: String,
+    pub status: TaskState,
+}
+
+impl<T: Transport> UserClient<T> {
+    pub fn fixture(grant: Grant, transport: T) -> Result<Self, Error> {
+        Ok(Self(Session::fixture(grant, Audience::User, transport)?))
+    }
+
+    pub async fn submit(&self, agent: &str, input: &str, key: &str) -> Result<TaskView, Error> {
+        if !identifier(agent) || input.trim().is_empty() || !identifier(key) {
+            return Err(Error::Binding);
+        }
+        let req = Request::post("/api/v1/tasks")
+            .header("idempotency-key", key)
+            .header(CONTENT_TYPE, "application/json")
+            .body(
+                json!({"agent":agent,"input":input})
+                    .to_string()
+                    .into_bytes(),
+            )
+            .map_err(|_| Error::Binding)?;
+        let view = self.task_request(req).await?;
+        if view.agent != agent {
+            return Err(Error::Malformed);
+        }
+        Ok(view)
+    }
+
+    pub async fn task(&self, id: &str) -> Result<TaskView, Error> {
+        self.lookup(id, false).await
+    }
+
+    pub async fn cancel(&self, id: &str) -> Result<TaskView, Error> {
+        self.lookup(id, true).await
+    }
+
+    async fn lookup(&self, id: &str, cancel: bool) -> Result<TaskView, Error> {
+        if !identifier(id) {
+            return Err(Error::Binding);
+        }
+        let path = format!("/api/v1/tasks/{id}");
+        let req = if cancel {
+            Request::post(format!("{path}/cancel"))
+        } else {
+            Request::get(path)
+        }
+        .body(vec![])
+        .map_err(|_| Error::Binding)?;
+        let view = self.task_request(req).await?;
+        if view.id != id || (cancel && view.status != TaskState::Cancelled) {
+            return Err(Error::Malformed);
+        }
+        Ok(view)
+    }
+
+    async fn task_request(&self, req: Request<Vec<u8>>) -> Result<TaskView, Error> {
+        let bytes = self.0.send(Gateway::Agent, req).await?;
+        let task: TaskView = serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
+        if !identifier(&task.id) || !identifier(&task.agent) {
+            return Err(Error::Malformed);
+        }
+        Ok(task)
+    }
+}
+
+#[cfg(feature = "publisher")]
+mod admin {
+    use super::*;
+
+    pub struct PublisherClient<T>(Session<T>);
+
+    #[derive(Deserialize, PartialEq, Eq, Debug)]
+    #[serde(rename_all = "lowercase")]
+    pub enum RegistrationState {
+        Registered,
+        Validated,
+        Pending,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Registration {
+        pub id: String,
+        pub name: String,
+        pub digest: String,
+        pub status: RegistrationState,
+    }
+
+    impl<T: Transport> PublisherClient<T> {
+        pub fn fixture(grant: Grant, transport: T) -> Result<Self, Error> {
+            Ok(Self(Session::fixture(
+                grant,
+                Audience::Publisher,
+                transport,
+            )?))
+        }
+
+        pub async fn registration(&self, id: &str) -> Result<Registration, Error> {
+            let scope = &self.0.grant.access.scope;
+            if !identifier(&scope.tenant) || !identifier(&scope.project) || !identifier(id) {
+                return Err(Error::Binding);
+            }
+            let path = format!(
+                "/admin/v1/orgs/{}/projects/{}/agents/{id}",
+                scope.tenant, scope.project
+            );
+            let req = Request::get(path)
+                .body(vec![])
+                .map_err(|_| Error::Binding)?;
+            let bytes = self.0.send(Gateway::Management, req).await?;
+            let result: Registration =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
+            if result.id != id || result.name.trim().is_empty() || result.digest.trim().is_empty() {
+                return Err(Error::Malformed);
+            }
+            Ok(result)
+        }
+    }
+}
+
+#[cfg(feature = "publisher")]
+pub use admin::{PublisherClient, Registration, RegistrationState};

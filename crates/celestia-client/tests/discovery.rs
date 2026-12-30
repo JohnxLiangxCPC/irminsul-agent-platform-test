@@ -1,18 +1,18 @@
 mod support;
 
-use celestia_client::{Access, Error, Gateway, Reply, Transport, catalog::CatalogClient};
+use celestia_client::{Access, Error, Gateway, Grant, Reply, Transport, catalog::CatalogClient};
 use contracts::compatibility::{InferenceEvidence, Status};
 use definition::{CompileError, Policy};
 use http::{Request, StatusCode};
 use mock_gateway::{Fault, Fixture, MODEL, Operation::*, READ_TOOL};
 use serde_json::{Value, json};
-use support::{Offline, access};
+use support::{Offline, access, user};
 
 const DRAFT: &str = include_str!("../../../spec/fixtures/pr-summarizer.yaml");
 const NS: &str = "engineering";
 
 fn client(f: &Fixture) -> CatalogClient<Offline> {
-    CatalogClient::fixture(access(), Offline(f.clone())).unwrap()
+    CatalogClient::fixture(user(access()), Offline(f.clone())).unwrap()
 }
 
 fn proof() -> InferenceEvidence {
@@ -51,10 +51,10 @@ async fn scoped_aliases_and_paged_tools_require_separate_model_evidence() {
         Err(CompileError::ModelUnavailable)
     ));
     let bob = CatalogClient::fixture(
-        Access {
+        user(Access {
             actor: "bob".into(),
             ..access()
-        },
+        }),
         Offline(f.clone()),
     )
     .unwrap();
@@ -122,7 +122,7 @@ async fn cursor_and_pin_cannot_cross_principal_project_environment_or_endpoint()
     let transport = Offline(f.clone());
     let pin = client(&f).tools(NS).await.unwrap().pop().unwrap();
     let first = transport
-        .send(&access(), Gateway::Mcp, listing(None))
+        .send(&user(access()), Gateway::Mcp, listing(None))
         .await
         .unwrap();
     let page: Value = serde_json::from_slice(first.response.body()).unwrap();
@@ -138,11 +138,11 @@ async fn cursor_and_pin_cannot_cross_principal_project_environment_or_endpoint()
             _ => foreign.revision = "other".into(),
         }
         let copied = transport
-            .send(&foreign, Gateway::Mcp, listing(Some(cursor)))
+            .send(&user(foreign.clone()), Gateway::Mcp, listing(Some(cursor)))
             .await
             .unwrap();
         assert_eq!(copied.response.status(), StatusCode::FORBIDDEN);
-        match CatalogClient::fixture(foreign, Offline(f.clone())) {
+        match CatalogClient::fixture(user(foreign), Offline(f.clone())) {
             Ok(client) => assert_eq!(client.revalidate(&pin).await, Err(Error::Binding)),
             Err(err) => assert_eq!(err, Error::Binding),
         }
@@ -152,7 +152,7 @@ async fn cursor_and_pin_cannot_cross_principal_project_environment_or_endpoint()
         .unwrap();
     assert_eq!(
         transport
-            .send(&access(), Gateway::Llm, swapped)
+            .send(&user(access()), Gateway::Llm, swapped)
             .await
             .unwrap()
             .response
@@ -161,7 +161,7 @@ async fn cursor_and_pin_cannot_cross_principal_project_environment_or_endpoint()
     );
     for expected in [StatusCode::OK, StatusCode::FORBIDDEN] {
         let own = transport
-            .send(&access(), Gateway::Mcp, listing(Some(cursor)))
+            .send(&user(access()), Gateway::Mcp, listing(Some(cursor)))
             .await
             .unwrap();
         assert_eq!(own.response.status(), expected);
@@ -173,11 +173,11 @@ struct Modified(Offline, fn(&mut Value));
 impl Transport for Modified {
     async fn send(
         &self,
-        access: &Access,
+        grant: &Grant,
         gateway: Gateway,
         req: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
-        let mut reply = self.0.send(access, gateway, req).await?;
+        let mut reply = self.0.send(grant, gateway, req).await?;
         let mut json: Value = serde_json::from_slice(reply.response.body()).unwrap();
         (self.1)(&mut json);
         *reply.response.body_mut() = serde_json::to_vec(&json).unwrap();
@@ -189,7 +189,7 @@ impl Transport for Modified {
 async fn malformed_catalogs_and_ambiguous_or_unsafe_tools_fail_closed() {
     let f = Fixture::default();
     let modified = |edit: fn(&mut Value)| {
-        CatalogClient::fixture(access(), Modified(Offline(f.clone()), edit)).unwrap()
+        CatalogClient::fixture(user(access()), Modified(Offline(f.clone()), edit)).unwrap()
     };
     for edit in [
         (|v: &mut Value| v["id"] = json!("wrong")) as fn(&mut Value),
@@ -246,7 +246,7 @@ async fn bound_pagination_and_propagate_gateway_failures_without_fallback() {
     }
     assert_eq!(f.attempts(ListModels), 4);
     let bad = CatalogClient::fixture(
-        access(),
+        user(access()),
         Modified(Offline(f.clone()), |v| {
             v["nextCursor"] = json!("x&next=bad")
         }),
@@ -256,7 +256,7 @@ async fn bound_pagination_and_propagate_gateway_failures_without_fallback() {
     assert_eq!(f.attempts(ListModels), 5);
     f.paginate_catalogs();
     let cycle = CatalogClient::fixture(
-        access(),
+        user(access()),
         Modified(Offline(f.clone()), |v| {
             if v["result"]["tools"].is_array() {
                 v["result"]["nextCursor"] = json!("page-1");

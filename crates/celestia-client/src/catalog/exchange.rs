@@ -1,8 +1,8 @@
 //! One inference or MCP read per step. The executor can check cancellation, reserve
 //! budget and persist an intent before each step. Errors close this exchange.
 
-use super::{CatalogClient, MAX_BYTES, Tool, identifier};
-use crate::{Error, Gateway, Transport};
+use super::{CatalogClient, Tool, identifier};
+use crate::{Error, Gateway, RuntimeClient, Transport};
 use contracts::catalog::Effect;
 use http::{Request, header::CONTENT_TYPE};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -10,16 +10,6 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
-
-/// Transport metadata for the verified task. An ID alone conveys no authority.
-#[derive(Clone)]
-pub struct Task(String);
-
-impl Task {
-    pub fn id(&self) -> &str {
-        &self.0
-    }
-}
 
 pub struct Config<'a> {
     pub alias: &'a str,
@@ -37,7 +27,6 @@ pub enum Operation<'a> {
 
 pub struct Exchange<'a, T> {
     client: &'a CatalogClient<T>,
-    task: Task,
     config: Config<'a>,
     messages: Vec<Value>,
     ids: HashSet<String>,
@@ -118,14 +107,13 @@ struct Text {
 
 impl<'a, T: Transport> Exchange<'a, T> {
     pub fn new(
-        client: &'a CatalogClient<T>,
-        task_id: &str,
+        runtime: &'a RuntimeClient<T>,
         config: Config<'a>,
         instructions: &str,
         input: &str,
     ) -> Result<Self, Error> {
-        if !identifier(task_id)
-            || !identifier(config.alias)
+        let client = runtime.catalog();
+        if !identifier(config.alias)
             || config.max_output_tokens == 0
             || config.max_tool_result_bytes == 0
         {
@@ -133,7 +121,7 @@ impl<'a, T: Transport> Exchange<'a, T> {
         }
         let mut names = HashSet::new();
         for tool in &config.tools {
-            if tool.access != client.access || !names.insert(&tool.descriptor.name) {
+            if tool.access != client.session.grant.access || !names.insert(&tool.descriptor.name) {
                 return Err(Error::Binding);
             }
             if tool.descriptor.effect != Some(Effect::Read) {
@@ -142,7 +130,6 @@ impl<'a, T: Transport> Exchange<'a, T> {
         }
         Ok(Self {
             client,
-            task: Task(task_id.into()),
             config,
             messages: vec![
                 json!({"role":"system","content":instructions}),
@@ -190,15 +177,11 @@ impl<'a, T: Transport> Exchange<'a, T> {
         data: Value,
     ) -> Result<R, Error> {
         let body = serde_json::to_vec(&data).map_err(|_| Error::Binding)?;
-        if body.len() > MAX_BYTES {
-            return Err(Error::Limit);
-        }
         let request = Request::post(path)
             .header(CONTENT_TYPE, "application/json")
-            .extension(self.task.clone())
             .body(body)
             .map_err(|_| Error::Binding)?;
-        let bytes = self.client.exchange(gateway, request).await?;
+        let bytes = self.client.session.send(gateway, request).await?;
         serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)
     }
 

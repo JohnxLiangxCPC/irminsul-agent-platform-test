@@ -1,7 +1,7 @@
 //! Stateless MCP does not report a trusted effect or routing target. Keep
 //! observations separate from executable tool pins and compiler capabilities.
 use super::{CatalogClient, MAX_ITEMS, identifier, schema_pin};
-use crate::{Access, Error, Gateway, Transport};
+use crate::{Audience, Error, Gateway, Grant, Transport, session::Session};
 use http::Request;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -21,8 +21,12 @@ pub struct ObservedTool {
 }
 
 impl<T: Transport> StatelessCatalog<T> {
-    pub fn new(access: Access, transport: T) -> Result<Self, Error> {
-        Ok(Self(CatalogClient::scoped(access, transport)?))
+    pub fn new(grant: Grant, transport: T) -> Result<Self, Error> {
+        Ok(Self(CatalogClient::scoped(Session::new(
+            grant,
+            Audience::User,
+            transport,
+        )?)))
     }
 
     async fn query(&self, namespace: &str, id: usize, method: &str) -> Result<Value, Error> {
@@ -55,7 +59,7 @@ impl<T: Transport> StatelessCatalog<T> {
         let request = Request::get("/v1/models")
             .body(Vec::new())
             .map_err(|_| Error::Binding)?;
-        let bytes = self.0.exchange(Gateway::Llm, request).await?;
+        let bytes = self.0.session.send(Gateway::Llm, request).await?;
         let models: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)?;
         if models["object"] != "list" || models.get("nextCursor").is_some() {
             return Err(Error::Binding);

@@ -1,4 +1,6 @@
-use celestia_client::{Access, Error, Gateway, Reply, Transport, catalog::StatelessCatalog};
+use celestia_client::{
+    Access, Audience, Error, Gateway, Grant, Reply, Transport, catalog::StatelessCatalog,
+};
 use contracts::catalog::ProjectScope;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -11,10 +13,11 @@ struct StatelessDouble {
 impl Transport for StatelessDouble {
     async fn send(
         &self,
-        access: &Access,
+        grant: &Grant,
         gateway: Gateway,
         request: Request<Vec<u8>>,
     ) -> Result<Reply, Error> {
+        assert_eq!(grant.audience, Audience::User);
         let reply = match gateway {
             Gateway::Llm => {
                 assert_eq!(request.uri(), "/v1/models");
@@ -49,9 +52,10 @@ impl Transport for StatelessDouble {
                 }
                 json!({"jsonrpc":"2.0","id":req["id"],"result":result})
             }
+            _ => panic!("unexpected gateway"),
         };
         Ok(Reply {
-            revision: access.revision.clone(),
+            revision: grant.access.revision.clone(),
             response: Response::builder()
                 .header("content-type", "application/json")
                 .body(reply.to_string().into_bytes())
@@ -62,15 +66,20 @@ impl Transport for StatelessDouble {
 
 fn client(version: &'static str, cursor: bool) -> StatelessCatalog<StatelessDouble> {
     StatelessCatalog::new(
-        Access {
-            scope: ProjectScope {
-                tenant: "demo".into(),
-                project: "review".into(),
+        Grant {
+            audience: Audience::User,
+            task_id: None,
+            expires_at: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            access: Access {
+                scope: ProjectScope {
+                    tenant: "demo".into(),
+                    project: "review".into(),
+                },
+                actor: "test".into(),
+                connection_ref: "test".into(),
+                environment: "local".into(),
+                revision: "stateless-test".into(),
             },
-            actor: "test".into(),
-            connection_ref: "test".into(),
-            environment: "local".into(),
-            revision: "stateless-test".into(),
         },
         StatelessDouble { version, cursor },
     )
