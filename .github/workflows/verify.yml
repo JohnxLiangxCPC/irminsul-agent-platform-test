@@ -1,0 +1,22 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check initial workspace
+        run: |
+          cargo metadata --format-version 1 --no-deps --locked |
+            jq -e '(.workspace_members | length) == 2 and ([.packages[].name] | sort) == ["api", "contracts"]'
+          cargo check --workspace --locked
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
