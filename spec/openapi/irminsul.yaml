@@ -308,6 +308,71 @@ paths:
               schema: { $ref: '#/components/schemas/RunReference' }
         '404': { description: "Unknown, foreign, revoked or expired task" }
         '409': { description: Key conflict or unconfirmed cancellation }
+  /api/v1/releases:
+    get:
+      operationId: listReleaseCandidates
+      responses:
+        '200':
+          description: The 50 most recent private candidates and any linked public fixture jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReleaseCandidate' }
+        '403': { description: Publisher role or connection grant missing }
+  /api/v1/versions/{id}/release-review:
+    get:
+      operationId: reviewRelease
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Server-derived redacted comparison and suggested approval expiry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReleaseReview' }
+        '403': { description: Publisher role or connection grant missing }
+        '404': { description: Candidate unavailable }
+        '409': { description: Missing or stale rollout evidence }
+  /api/v1/versions/{id}/releases:
+    post:
+      operationId: approveRelease
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewDigest, expiresAt]
+              properties:
+                reviewDigest: { type: string }
+                expiresAt: { type: integer, format: int64, description: Unix seconds within the next fifteen minutes }
+      responses:
+        '202':
+          description: Approved fixture job or replay of its receipt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '403': { description: Publisher role or connection grant missing }
+        '404': { description: Candidate unavailable }
+        '409': { description: Stale comparison or conflicting operation }
+  /api/v1/releases/{id}:
+    get:
+      operationId: readRelease
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Scoped public fixture job and confirmed node receipts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        '403': { description: Publisher role or connection grant missing }
+        '404': { description: Release unavailable }
 components:
   parameters:
     RunId:
@@ -334,6 +399,87 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Revision' }
   schemas:
+    ReleaseCandidate:
+      type: object
+      required: [previewId, versionId, version, definitionDigest, approvedBy, state, nodes, tested, releaseId]
+      properties:
+        previewId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        version: { type: integer }
+        definitionDigest: { type: string }
+        approvedBy: { type: string }
+        state: { $ref: '#/components/schemas/ReleaseState' }
+        nodes: { type: array, items: { type: string } }
+        tested: { type: boolean }
+        releaseId: { type: [string, 'null'], format: uuid }
+    ReleaseState:
+      type: string
+      enum: [queued, running, pending, completed, blocked, unknown]
+    ReleaseReview:
+      type: object
+      required: [reviewDigest, expiresAt, manifest]
+      properties:
+        reviewDigest: { type: string }
+        expiresAt: { type: integer, format: int64 }
+        manifest:
+          type: object
+          required: [format, action, tenant, project, visibility, target, alias, environment, versionId, definitionDigest, bindingDigest, sourcePreview, sourceReview, sourceRevision, testEvent, baseline, requiredNodes, eligible, checks]
+          properties:
+            format: { const: irminsul-promotion/v1 }
+            action: { const: promote_fixture }
+            tenant: { type: string }
+            project: { type: string }
+            visibility: { const: public }
+            target: { const: review-public }
+            alias: { const: pr-summarizer }
+            environment: { const: target-fixture }
+            versionId: { type: string, format: uuid }
+            definitionDigest: { type: string }
+            bindingDigest: { type: string }
+            sourcePreview: { type: string, format: uuid }
+            sourceReview: { type: string }
+            sourceRevision: { type: integer }
+            testEvent: { type: [string, 'null'], format: uuid }
+            baseline:
+              type: [object, 'null']
+              required: [deploymentId, versionId, definitionDigest, reviewDigest]
+              properties:
+                deploymentId: { type: string, format: uuid }
+                versionId: { type: string, format: uuid }
+                definitionDigest: { type: string }
+                reviewDigest: { type: string }
+            requiredNodes: { type: array, items: { type: string } }
+            eligible: { type: boolean }
+            checks:
+              type: array
+              items:
+                type: object
+                required: [field, sandbox, target, status]
+                properties:
+                  field: { type: string }
+                  sandbox: { $ref: '#/components/schemas/ComparisonValue' }
+                  target: { $ref: '#/components/schemas/ComparisonValue' }
+                  status: { type: string, enum: [same, changed, retest] }
+    ComparisonValue:
+      oneOf:
+        - { type: [string, integer, boolean, 'null'] }
+        - { type: object, additionalProperties: { type: integer } }
+    Release:
+      type: object
+      required: [releaseId, versionId, definitionDigest, reviewDigest, target, alias, environment, state, nodes, approvalId, approvedBy, expiresAt]
+      properties:
+        releaseId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        definitionDigest: { type: string }
+        reviewDigest: { type: string }
+        target: { type: string }
+        alias: { type: string }
+        environment: { type: string }
+        state: { $ref: '#/components/schemas/ReleaseState' }
+        nodes: { type: array, items: { type: string } }
+        approvalId: { type: string, format: uuid }
+        approvedBy: { type: string }
+        expiresAt: { type: integer, format: int64 }
     SessionHandle:
       type: object
       required: [sessionId, generation]

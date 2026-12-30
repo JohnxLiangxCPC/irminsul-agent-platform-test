@@ -1,0 +1,40 @@
+.release-select { display: flex; align-items: center; gap: 14px; margin: 0 0 18px; flex-wrap: wrap }
+.release-select select { width: min(350px, 100%); margin: 0; padding-left: 12px }
+.release-stages { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); gap: 14px; align-items: center }
+.release-stages > svg { color: var(--muted) }
+.release-stages .card { height: 100%; border-top: 3px solid #187b69 }
+.release-stages .card:last-child { border-top-color: #d29b43 }
+.release-stages .row, .release-diff .row { margin-bottom: 12px; flex-wrap: wrap }
+.releases code { font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere }
+.release-diff table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 22px; font-size: 13px }
+.release-diff th, .release-diff td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--line); font-weight: 450 }
+.release-diff th { font-weight: 610 }
+.release-diff thead { background: #f1f5f4; color: #405652 }
+.release-diff th:first-child { width: 19% }
+.release-diff thead th:last-child { width: 13% }
+.release-diff td:last-child { font-weight: 600; color: var(--muted) }
+.release-diff .changed { background: #f1faf6 }
+.release-diff .changed td:last-child { color: var(--accent) }
+.release-diff .retest, .release-warning { background: #fff6e6; color: #804d0d }
+.release-diff .retest td:last-child { color: #985100 }
+.release-warning { display: flex; align-items: center; gap: 10px; padding: 15px 18px; border-color: #ecdabb }
+.release-diff details { margin-top: 20px }
+.release-diff summary { color: var(--accent); cursor: pointer; font-weight: 550 }
+.releases dl { display: grid; gap: 10px; margin-top: 18px }
+.releases dl > div { display: grid; grid-template-columns: 115px 1fr; gap: 6px }
+.release-approval label { display: flex; align-items: center; gap: 8px; margin-bottom: 16px }
+.release-approval input { width: auto; margin: 0; accent-color: var(--accent) }
+@media (max-width: 830px) {
+  .release-stages { grid-template-columns: minmax(0, 1fr) }
+  .release-stages > svg { display: none }
+}
+@media (max-width: 640px) {
+  .release-diff thead { display: none }
+  .release-diff tbody { display: grid; gap: 9px }
+  .release-diff tr { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 12px; border-radius: 9px; border: 1px solid var(--line) }
+  .release-diff th:first-child, .release-diff td { width: auto; padding: 0; border: none }
+  .release-diff td:last-child { grid-row: 1; grid-column: 2 }
+  .release-diff td[data-side] { grid-column: 1 / -1 }
+  .release-diff td[data-side]::before { content: attr(data-side); color: var(--muted); display: block; font-size: 11px }
+  .releases dl > div { grid-template-columns: minmax(0, 1fr) }
+}

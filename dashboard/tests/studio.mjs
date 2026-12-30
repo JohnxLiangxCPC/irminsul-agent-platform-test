@@ -13,11 +13,14 @@ const page = await context.newPage();
 page.setDefaultTimeout(8000);
 const failures = [];
 const requests = [];
+const releases = process.argv[3] === "release";
 page.on("pageerror", error => failures.push(error.message));
 await context.route("**/*", async route => {
   const req = route.request();
   const url = new URL(req.url());
-  if (url.origin !== origin || /^\/(api\/v1\/(tasks|releases)|a2a|v1|mcp)\b/.test(url.pathname)) {
+  if (url.origin !== origin || /^\/(api\/v1\/tasks|a2a|v1|mcp|admin)\b/.test(url.pathname) ||
+      (!releases && /\/(releases|release-review)\b/.test(url.pathname) &&
+        !(url.pathname === "/api/v1/releases" && req.method() === "GET"))) {
     failures.push("unexpected destination");
     return route.abort();
   }
@@ -96,6 +99,14 @@ async function verifyEditing() {
   await peer.close();
   await button("儲存草稿").click();
   await page.getByText(/草稿已由其他人更新/).waitFor();
+  assert.equal(await page.getByLabel("代理指令").inputValue(), "Review the PR.");
+
+  // The author may navigate to Releases but cannot see publisher records.
+  await page.getByRole("link", { name: "Releases" }).click();
+  await shown("無法讀取發布紀錄");
+  assert.equal(await button("核准並排入佇列").count(), 0);
+  await page.goBack();
+  await shown("代理設定");
   assert.equal(await page.getByLabel("代理指令").inputValue(), "Review the PR.");
 
   // Approval of PR Summarizer must not extend to this second agent.
@@ -281,9 +292,57 @@ async function verifySessions(version) {
   console.error("Session opt-in, follow-up, reset, deletion and cleanup passed");
 }
 
+async function verifyReleases(mode, version) {
+  await page.goto(origin + "/#releases");
+  await shown("測試通過");
+  await shown("工具結構摘要");
+  await shown("記憶模式");
+  await shown("版本摘要");
+  await shown("部署識別");
+  await shown("執行映像摘要");
+  const approve = button("核准並排入佇列");
+  const consent = page.getByRole("checkbox", { name: "我已核對目標環境與版本摘要" });
+  assert.ok(await approve.isDisabled());
+  await shot("release-" + mode);
+  if (mode === "retest") {
+    await shown("需重測");
+    assert.ok(await consent.isDisabled());
+    assert.equal(requests.filter(r => r.method === "POST").length, 0);
+  } else {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await shot("release-mobile");
+    await consent.check();
+    await approve.click();
+    await shown("發布工作已建立");
+    await shown("等待註冊");
+    await shot("release-queued");
+    const write = requests.filter(r => r.method === "POST");
+    assert.equal(write.length, 1);
+    assert.equal(write[0].path, "/api/v1/versions/" + version + "/releases");
+    assert.match(write[0].headers["idempotency-key"], /^[0-9a-f-]{36}$/);
+    const approval = JSON.parse(write[0].body);
+    assert.deepEqual(Object.keys(approval).sort(), ["expiresAt", "reviewDigest"]);
+    assert.match(approval.reviewDigest, /^sha256:[a-f0-9]{64}$/);
+    await page.reload();
+    await shown("發布工作已建立");
+    await shown("等待註冊");
+    await shown(approval.reviewDigest);
+    assert.equal(await approve.count(), 0);
+    assert.equal(requests.filter(r => r.method === "POST").length, 1);
+    assert.equal(requests.filter(r => r.path.startsWith("/api/v1/releases/")).length, 1);
+  }
+  for (const r of requests) {
+    assert.match(r.path, /^\/api\/v1\/(releases(\/[a-f0-9-]{36})?|versions\/[a-f0-9-]{36}\/(release-review|releases))$/);
+    assert.ok(!r.headers.authorization);
+  }
+  assert.deepEqual(failures, []);
+  console.error("Publisher review passed", mode);
+}
+
 try {
   console.error("Studio browser", browser.version());
-  if (process.argv[3]) await verifySessions(process.argv[3]);
+  if (releases) await verifyReleases(process.argv[4], process.argv[5]);
+  else if (process.argv[3]) await verifySessions(process.argv[3]);
   else await verifyStudio();
 } finally {
   await browser.close();

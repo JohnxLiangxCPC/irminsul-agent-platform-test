@@ -191,8 +191,15 @@ impl ReleaseStore<'_> {
                 e,
                 Error::Forbidden | Error::Conflict | Error::Definition(_) | Error::CorruptVersion
             ) {
-                tx.publication_event(id, "rollout_denied", Some(job), None, "stale_or_denied")
-                    .await?;
+                tx.publication_event(
+                    id,
+                    "rollout_denied",
+                    Some(job),
+                    None,
+                    "stale_or_denied",
+                    publication::ENVIRONMENT,
+                )
+                .await?;
                 tx.commit().await?;
             }
             return Err(e);

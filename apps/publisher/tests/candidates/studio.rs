@@ -129,8 +129,8 @@ async fn studio_discovery_checks_binding_and_refreshes_grants_before_freeze(owne
     );
 }
 
-// Only the test operator can run this sequence. The browser has no approval
-// endpoint and the definition must match the reviewed sample byte for byte.
+// Only the test operator can run this private approval sequence. The author
+// has no publisher rights. Require the reviewed sample byte for byte.
 async fn publish_sample(pool: &PgPool, version: Uuid, digest: &str) -> Uuid {
     let catalog = pr::fixture_catalog();
     let (sample, _) =
@@ -292,7 +292,11 @@ async fn studio_browser(owner: PgPool) {
         .await
         .unwrap();
     assert_eq!(existing, 0);
-    let app = editor(&pool, &f, alice.clone()).merge(previews);
+    let releases = api::releases::fixture(pool.clone(), BIND.parse().unwrap(), promotion::target())
+        .layer(Extension(alice.clone()));
+    let app = editor(&pool, &f, alice.clone())
+        .merge(previews)
+        .merge(releases);
     let (browser, version, digest) = freeze_in_browser(app).await;
     assert_eq!(counts(&owner).await, (0, 0, 0));
     assert_eq!(f.attempts(SubmitTask), 0);
@@ -392,5 +396,37 @@ async fn studio_browser_session(owner: PgPool) {
     .await
     .unwrap();
     assert_eq!(counts, (0, 0, 2));
+    t.pool.close().await;
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_release(owner: PgPool) {
+    let t = promotion::tested(&owner).await;
+    for mode in ["retest", "approve"] {
+        let mut target = promotion::target();
+        if mode == "retest" {
+            target.catalog.tools[0].schema_digest = Some([5; 32]);
+        }
+        let app = promotion::routes(&t, actor("publisher"), target);
+        let mut command = browser_command(app).await;
+        let status = tokio::time::timeout(
+            Duration::from_secs(50),
+            command
+                .args(["release", mode, &t.version.to_string()])
+                .status(),
+        )
+        .await
+        .expect("release browser timed out")
+        .unwrap();
+        assert!(status.success());
+        let count:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM irminsul.release_jobs WHERE action='promote_fixture' AND state='queued'")
+          .fetch_one(&owner).await.unwrap();
+        assert_eq!(count, i64::from(mode == "approve"));
+    }
+    assert_eq!(t.f.attempts(Chat), 2);
+    assert_eq!(t.f.attempts(CallTool), 1);
+    public_denied(&t.f, t.version).await;
     t.pool.close().await;
 }

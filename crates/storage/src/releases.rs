@@ -1,5 +1,6 @@
 //! Publisher-only preparation. A queued job is durable intent, never evidence
 //! of registration, readiness or rollout.
+pub mod promotion;
 pub mod rollout;
 use crate::{Error, Identity, Role, ScopedTx, audit::Admission};
 use contracts::pr;
@@ -60,8 +61,15 @@ impl ReleaseStore<'_> {
         match tx.prepare(self.runtime, version, request, event).await {
             Ok((receipt, fresh)) => {
                 if fresh {
-                    tx.publication_event(event, action, key, Some(version), "authorized")
-                        .await?;
+                    tx.publication_event(
+                        event,
+                        action,
+                        key,
+                        Some(version),
+                        "authorized",
+                        ENVIRONMENT,
+                    )
+                    .await?;
                 }
                 tx.commit().await?;
                 Ok(receipt)
@@ -78,7 +86,8 @@ impl ReleaseStore<'_> {
                 sqlx::query("ROLLBACK TO SAVEPOINT publication")
                     .execute(&mut *tx.tx)
                     .await?;
-                tx.publication_event(event, action, key, None, code).await?;
+                tx.publication_event(event, action, key, None, code, ENVIRONMENT)
+                    .await?;
                 tx.commit().await?;
                 Err(error)
             }
@@ -271,6 +280,7 @@ impl ScopedTx {
         key: Option<Uuid>,
         version: Option<Uuid>,
         reason: &str,
+        environment: &str,
     ) -> Result<(), Error> {
         let scope = &self.identity.scope;
         let result = sqlx::query(
@@ -285,11 +295,11 @@ impl ScopedTx {
         .bind(&self.identity.actor)
         .bind(kind)
         .bind(version)
-        .bind(ENVIRONMENT)
+        .bind(environment)
         .bind(version.map(|_| event.to_string()))
         .bind(key.unwrap_or(event).to_string())
         .bind(reason)
-        .bind(if version.is_some() {
+        .bind(if reason == "authorized" {
             "accepted"
         } else {
             "denied"

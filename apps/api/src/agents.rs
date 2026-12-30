@@ -52,10 +52,10 @@ pub(super) fn routes(pool: PgPool, versions: MethodRouter<PgPool>) -> Router {
 
 pub(crate) struct Caller(pub Identity);
 
-impl FromRequestParts<PgPool> for Caller {
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, _: &PgPool) -> Result<Self, StatusCode> {
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
         parts
             .extensions
             .get::<Identity>()

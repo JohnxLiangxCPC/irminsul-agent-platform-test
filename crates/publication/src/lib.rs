@@ -1,5 +1,6 @@
 //! Build redacted, deterministic review material. This crate has no transport,
 //! database, task executor or authority to approve or publish a deployment.
+pub mod promotion;
 pub mod rollout;
 use contracts::{catalog::ProjectScope, pr};
 use definition::{CompileError, Policy, Snapshot, content_digest};
@@ -108,6 +109,7 @@ pub fn review_fixture(
         "requiredNodes":contracts::rollout::NODES,
         "versionId":version.id,"definitionDigest":snapshot.digest(),
         "bindingDigest":binding_digest,
+        "sandboxInputs":promotion::sandbox_inputs(),
         "diff":{"baseline":base,"changedDefinitionFields":changed},
         "agentCard":pr::fixture_card(address,version.id),
         "registration":{"name":format!("{ALIAS}-{}",version.id),"digest":snapshot.digest()}

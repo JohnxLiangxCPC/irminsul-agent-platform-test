@@ -100,3 +100,35 @@ export async function invalidate(session: sdk.SessionHandle, forget: boolean, op
     body: { generation: session.generation } };
   return (forget ? await sdk.forgetSession(args) : await sdk.resetSession(args)).data;
 }
+
+export type { ReleaseCandidate, ReleaseReview, Release, ComparisonValue } from "./generated";
+
+export async function candidates() {
+  return (await sdk.listReleaseCandidates(request)).data;
+}
+
+export async function reviewRelease(candidate: sdk.ReleaseCandidate) {
+  const path = { id: candidate.versionId };
+  const { data } = await sdk.reviewRelease({ ...request, path });
+  const m = data.manifest;
+  if (m.versionId !== path.id || m.sourcePreview !== candidate.previewId ||
+      m.definitionDigest !== candidate.definitionDigest || m.action !== "promote_fixture" ||
+      m.environment !== "target-fixture" || m.target !== "review-public") throw new Failure(409);
+  return data;
+}
+
+export async function approveRelease(review: sdk.ReleaseReview, operation: string) {
+  const path = { id: review.manifest.versionId };
+  const body = { reviewDigest: review.reviewDigest, expiresAt: review.expiresAt };
+  const { data } = await sdk.approveRelease({ ...request, path, headers: key(operation), body });
+  if (data.reviewDigest !== review.reviewDigest || data.versionId !== path.id ||
+      data.definitionDigest !== review.manifest.definitionDigest || data.expiresAt !== body.expiresAt) throw new Failure(409);
+  return data;
+}
+
+export async function readRelease(candidate: sdk.ReleaseCandidate, id: string) {
+  const { data } = await sdk.readRelease({ ...request, path: { id } });
+  if (data.releaseId !== id || data.versionId !== candidate.versionId ||
+      data.definitionDigest !== candidate.definitionDigest) throw new Failure(409);
+  return data;
+}

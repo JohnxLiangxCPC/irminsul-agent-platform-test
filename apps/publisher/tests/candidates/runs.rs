@@ -41,7 +41,7 @@ async fn start(owner: &PgPool) -> (Test, Router, Uuid) {
     (t, api, id)
 }
 
-async fn execute(t: &Test, success: bool) {
+pub(super) async fn execute(t: &Test, success: bool) {
     let outcome = Runtime {
         pool: t.pool.clone(),
         security: |_| {},

@@ -1,10 +1,11 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
+import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, Layers3, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
 import { discover, Failure, type Catalog } from "./api/studio";
 import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
 import { Playground } from "./pages/playground";
+import { Releases } from "./pages/releases";
 import { Runs } from "./pages/runs";
 import "./studio.css";
 import "./activity.css";
@@ -31,6 +32,7 @@ const pages = {
   builder: [Bot, "Agent Builder"],
   connections: [Cable, "Connections"],
   playground: [FlaskConical, "Playground"],
+  releases: [Layers3, "Releases"],
   runs: [History, "Runs"],
 } as const;
 
@@ -60,9 +62,13 @@ function App() {
   useEffect(() => {
     const navigate = () => setPage(currentPage());
     window.addEventListener("hashchange", navigate);
-    void refresh();
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
+  // Publisher-only identities can open Releases without author catalog grants.
+  const releases = page === "releases";
+  useEffect(() => {
+    if (!releases && !catalog) void refresh();
+  }, [releases]);
   const info = catalog?.report;
   const builder = page === "builder";
   const unavailable = catalog && (!catalog.models.length || !catalog.tools.length ? "empty" :
@@ -78,7 +84,9 @@ function App() {
       </div>
       <nav aria-label="工作區">
         {Object.entries(pages).map(([key, [Icon, label]]) =>
-          <a key={key} href={"#" + key} aria-current={page === key ? "page" : undefined}><Icon/>{label}</a>
+          <a key={key} href={"#" + key} aria-label={label} aria-current={page === key ? "page" : undefined}>
+            <Icon/><span>{key === "builder" ? <><span class="agent-prefix">Agent </span>Builder</> : label}</span>
+          </a>
         )}
       </nav>
       {info && <div class="account">
@@ -92,7 +100,8 @@ function App() {
         <span class="badge push"><i/>Sandbox · 模擬環境</span>
       </div>
       <div class="workspace">
-        {status && <Notice status={status} retry={refresh}/>}
+        {releases && <Releases/>}
+        {!releases && status && <Notice status={status} retry={refresh}/>}
         {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
         {!status && catalog && page === "runs" && <Runs id={id} key={id} sessions={catalog.report.sessions}/>}
         {!status && catalog && page === "connections" && <Connections catalog={catalog} refresh={refresh}/>}
