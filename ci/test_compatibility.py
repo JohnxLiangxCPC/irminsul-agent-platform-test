@@ -2,7 +2,7 @@
 
 import unittest
 
-from compatibility import check_matrix, operation
+from compatibility import check_matrix, check_review_chain, operation
 
 
 def body(*fields):
@@ -71,6 +71,48 @@ class Comparison(unittest.TestCase):
                        dict(tested_at=self.observed["tested_at"]), dict(contract_digest="abc")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check(self.observed, self.blocked | change)
+
+
+class ReviewEvidence(unittest.TestCase):
+    def setUp(self):
+        self.task = dict(task_id="t", state="completed", agent_id="agent", version=2)
+        self.charge = dict(id="charge", task_id="t", request_id="request", attempt_id="attempt",
+                           state="posted", currency="USD", posted="0.01")
+        outcomes = {"read": "completed", "model": "completed", "write": "denied"}
+        self.events = [dict(id=str(i), task_id="t", trace_id="trace", action=a, outcome=o)
+                       for i, (a, o) in enumerate(outcomes.items())]
+        self.record = dict(tasks=[dict(id="t", state="completed", agent_id="agent", version=2)],
+                           usage=[self.charge, dict(task_id=None)], outcomes=outcomes,
+                           traces=self.events, detail=self.events[::-1], currency="USD", posted="0.01")
+
+    def test_unordered_detail_and_unrelated_records(self):
+        foreign = dict(id="other", task_id="other", trace_id="other")
+        check_review_chain(self.task, **(self.record | dict(traces=[foreign, *self.events])))
+
+    def test_missing_conflicting_or_repeated_bindings(self):
+        task = self.record["tasks"][0]
+        for change in (dict(tasks=[]), dict(tasks=[task, task]), dict(tasks=[task | dict(version=3)]),
+                       dict(usage=[]), dict(usage=[self.charge, self.charge]),
+                       dict(usage=[self.charge, self.charge | dict(task_id="other", id="other")])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_review_chain(self.task, **(self.record | change))
+        for change in (dict(task_id=None), dict(request_id=""), dict(attempt_id=None),
+                       dict(currency="EUR"), dict(posted="0.00"), dict(state="pending")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_review_chain(self.task, **(self.record | dict(usage=[self.charge | change])))
+
+    def test_trace_must_explain_the_exact_task_once(self):
+        read, model, denied = self.events
+        for change in (dict(id=read["id"]), dict(task_id="other"), dict(trace_id="other"),
+                       dict(action="read"), dict(outcome="completed")):
+            rows = [read, model, denied | change]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_review_chain(self.task, **(self.record | dict(traces=rows, detail=rows)))
+        extra = read | dict(task_id="other", id="other")
+        for change in (dict(traces=[read, model]), dict(traces=[*self.events, extra]),
+                       dict(detail=[read, model]), dict(detail=[read, model, denied | dict(outcome="other")])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_review_chain(self.task, **(self.record | change))
 
 
 if __name__ == "__main__":

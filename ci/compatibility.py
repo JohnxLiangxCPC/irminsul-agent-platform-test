@@ -60,3 +60,46 @@ def check_matrix(rows, environment, expected, *, release=None, profile=None):
             raise ValueError(f"ambiguous timestamp for {capability}")
     if expected.keys() != seen:
         raise ValueError(f"missing capabilities {sorted(expected.keys() - seen)}")
+
+
+def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency, posted):
+    """Check one completed fixture task with one posted attempt and a single trace."""
+    def identifier(row, name):
+        value = row.get(name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"missing {name}")
+        return value
+
+    def unique(rows, key, value):
+        matches = [row for row in rows if row.get(key) == value]
+        if len(matches) != 1:
+            raise ValueError(f"expected one record by {key}")
+        return matches[0]
+
+    target = identifier(task, "task_id")
+    project = unique(tasks, "id", target)
+    if (task["state"] != "completed"
+            or any(project.get(k) != task[k] for k in ("agent_id", "version", "state"))):
+        raise ValueError("task projection mismatch")
+
+    charge = unique(usage, "task_id", target)
+    for key in ("id", "attempt_id", "request_id"):
+        unique(usage, key, identifier(charge, key))
+    if (charge.get("state"), charge.get("currency"), charge.get("posted")) != ("posted", currency, posted):
+        raise ValueError("unexpected settlement")
+
+    events = [row for row in traces if row.get("task_id") == target]
+    if not outcomes or len(events) != len(outcomes):
+        raise ValueError("incomplete or repeated task events")
+    trace = identifier(events[0], "trace_id")
+    if any((row.get("task_id") == target) != (row.get("trace_id") == trace) for row in traces):
+        raise ValueError("ambiguous trace binding")
+    if len(detail) != len(events):
+        raise ValueError("trace detail count mismatch")
+    for event in events:
+        event_id = identifier(event, "id")
+        unique(traces, "id", event_id)
+        if unique(detail, "id", event_id) != event:
+            raise ValueError("trace detail mismatch")
+    if {row["action"]: row["outcome"] for row in events} != outcomes:
+        raise ValueError("task action or outcome mismatch")
