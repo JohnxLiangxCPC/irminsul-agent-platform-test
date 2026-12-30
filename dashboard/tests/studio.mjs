@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { build } from "esbuild";
 import { chromium } from "playwright-core";
 
 const [, , origin, versionId] = process.argv;
@@ -97,22 +96,58 @@ try {
   await page.getByText(/草稿已由其他人更新/).waitFor();
   assert.equal(await page.getByLabel("代理指令").inputValue(), "Review the PR.");
 
-  // Exercise the generated preview operations against a separately approved
-  // version. Only the test injects this module, outside the production build.
-  const bundle = await build({ entryPoints: ["src/api/studio.ts"], format: "esm", bundle: true, write: false });
-  await page.route(origin + "/sdk-test.js", route =>
-    route.fulfill({ contentType: "text/javascript", body: bundle.outputFiles[0].text }));
-  const task = await page.evaluate(async id => {
-    const sdk = await import("/sdk-test.js");
-    const handle = await sdk.openPreview(id, crypto.randomUUID());
-    return sdk.submitTask(handle.previewId, "Summarize PR 123.", crypto.randomUUID());
-  }, versionId);
-  assert.equal(task.versionId, versionId);
-  assert.equal(task.platformTaskId, "task-1");
-  const submissions = requests.filter(r => r.path.endsWith("/tasks"));
-  assert.equal(submissions.length, 1);
-  assert.equal(submissions[0].path, "/api/v1/previews/" + task.previewId + "/tasks");
-  assert.deepEqual(JSON.parse(submissions[0].body), { input: "Summarize PR 123." });
+  // A new draft cannot grant itself a preview. Switch to the approved fixture.
+  await page.getByRole("link", { name: "在 Playground 開啟" }).click();
+  await button("執行任務").click();
+  await page.getByText(/找不到可用的任務或預覽/).waitFor();
+  assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
+  await page.getByRole("link", { name: "切換版本" }).click();
+  await page.getByLabel("版本 ID", { exact: true }).fill(versionId);
+  await button("載入版本").click();
+  await page.getByLabel("任務內容").fill("Summarize PR 123.");
+  await page.setViewportSize({ width: 1360, height: 940 });
+  await shot("playground");
+  await button("執行任務").click();
+  await page.getByText(/src\/retry.rs.*five to three/).waitFor();
+  await shown("費用待結算");
+  await shown("已允許唯讀 · 已完成");
+  assert.equal(await page.locator(".timeline li").count(), 3);
+  await shot("answer");
+  const first = requests.filter(r => r.path.endsWith("/tasks"));
+  assert.equal(first.length, 1);
+  assert.match(first[0].path, /^\/api\/v1\/previews\/[a-f0-9-]{36}\/tasks$/);
+  assert.deepEqual(JSON.parse(first[0].body), { input: "Summarize PR 123." });
+  await page.getByRole("link", { name: "查看 Runs" }).click();
+  await shown("task-1");
+  await shown(versionId);
+  await page.locator("summary").filter({ hasText: "github__read_pr" }).click();
+  await page.locator("details[open]").getByText(/Operation ID/).waitFor();
+  await shot("runs");
+  await page.reload();
+  await page.getByText(/src\/retry.rs/).waitFor();
+  await page.getByLabel("平台任務 ID 或 Run ID").fill("task-1");
+  await button("查詢").click();
+  await page.waitForURL(url => url.hash === "#runs/task-1");
+  await page.getByText(/src\/retry.rs/).waitFor();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("runs-mobile");
+
+  await page.getByRole("link", { name: "Playground", exact: true }).click();
+  await page.getByLabel("版本 ID", { exact: true }).fill(versionId);
+  await button("載入版本").click();
+  await button("執行任務").click();
+  await shown("未授權工具已拒絕");
+  assert.equal(await page.getByText(/src\/retry.rs/).count(), 0);
+  await shot("refusal");
+  await page.getByRole("link", { name: "新增任務" }).click();
+  await button("執行任務").click();
+  await shown("排隊中");
+  await button("取消任務").click();
+  await shown("已取消");
+  assert.equal(await button("取消任務").count(), 0);
+  assert.equal(requests.filter(r => r.path.endsWith("/cancel")).length, 1);
+  assert.equal(requests.filter(r => r.path.endsWith("/tasks")).length, 3);
+  await shot("cancelled");
   for (const request of requests) {
     assert.ok(!request.headers.authorization);
     if (request.method === "POST" && !request.path.endsWith("/test")) {
@@ -154,7 +189,7 @@ try {
   await button("重新檢查").click();
   await shown("沒有可用資源");
   assert.deepEqual(failures, []);
-  console.log("Connections, Builder, conditional edits, version diff, routing and error states passed");
+  console.log("Connections, Builder, Playground, Runs, cancellation, tool refusal and routing passed");
 } finally {
   await browser.close();
 }

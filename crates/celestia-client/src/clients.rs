@@ -30,7 +30,7 @@ impl<T: Transport> RuntimeClient<T> {
 
 pub struct UserClient<T>(Session<T>);
 
-#[derive(Deserialize, PartialEq, Eq, Debug)]
+#[derive(Deserialize, serde::Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskState {
     Submitted,
@@ -49,6 +49,16 @@ pub struct TaskView {
     pub agent: String,
     pub status: TaskState,
     pub answer: Option<String>,
+    preview: Option<contracts::rollout::PreviewPin>,
+    operation: Option<String>,
+}
+
+impl TaskView {
+    pub fn matches_preview(&self, pin: &contracts::rollout::PreviewPin, operation: &str) -> bool {
+        self.agent == pin.name()
+            && self.preview.as_ref() == Some(pin)
+            && self.operation.as_deref() == Some(operation)
+    }
 }
 
 impl<T: Transport> UserClient<T> {

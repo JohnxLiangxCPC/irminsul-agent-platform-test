@@ -186,7 +186,8 @@ export function Builder({ catalog }: { catalog: Catalog }) {
         </section>
         <section class="card version">
           <div class="row"><Box/><h2>最新版本</h2></div>
-          {version ? <><strong>v{version.version}</strong><code>{version.digest}</code></> :
+          {version ? <><strong>v{version.version}</strong><code>{version.digest}</code>
+            <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a></> :
             <p>尚未建立版本。儲存草稿後即可比較並凍結。</p>}
         </section>
       </div>

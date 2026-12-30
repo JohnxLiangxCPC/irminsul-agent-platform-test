@@ -145,6 +145,33 @@ async fn studio_browser(owner: PgPool) {
         );
     }
     let addr = serve(app).await;
+    // Drain the first two submissions independently of the HTTP listener.
+    // The third stays queued so the browser can cancel it deterministically.
+    let worker = Runtime {
+        pool: t.pool.clone(),
+        security: |_| {},
+    };
+    let gateway = t.f.clone();
+    let drain = tokio::spawn(async move {
+        for (n, task) in ["task-1", "task-2"].into_iter().enumerate() {
+            while gateway.runtime_id(task).is_none() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            if n == 1 {
+                gateway.request_merge();
+            }
+            let result = worker
+                .run_fixture(
+                    key(200 + n as u128),
+                    Wire::Worker(gateway.clone()),
+                    &Policy::default(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.is_ok(), n == 0);
+        }
+    });
     let status = tokio::process::Command::new("node")
         .current_dir(dashboard)
         .env_remove("DATABASE_URL")
@@ -157,6 +184,14 @@ async fn studio_browser(owner: PgPool) {
         .status()
         .await
         .unwrap();
+    if status.success() {
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .unwrap()
+            .unwrap();
+    } else {
+        drain.abort();
+    }
     // The HTTP server holds a pool clone until the runtime shuts down.
     t.pool.close().await;
     assert!(status.success());
@@ -168,7 +203,10 @@ async fn studio_browser(owner: PgPool) {
     .await
     .unwrap();
     assert_eq!(saved, 1);
-    assert_eq!(t.f.attempts(SubmitTask), 1);
+    assert_eq!(t.f.attempts(SubmitTask), 3);
+    assert_eq!(t.f.attempts(CancelTask), 1);
     assert!(t.f.runtime_id("task-1").is_some());
-    assert_eq!(t.f.attempts(Chat) + t.f.attempts(CallTool), 0);
+    assert_eq!(t.f.attempts(Chat), 3);
+    assert_eq!(t.f.attempts(CallTool), 1);
+    assert_eq!(t.f.upstream_reads(), 1);
 }

@@ -1,5 +1,6 @@
 //! The server injects an authenticated identity and a verified user client.
 //! Preview input cannot select a destination, deployment, actor or credential.
+mod runs;
 use crate::agents::{Caller, key, status};
 use axum::{
     Json, Router,
@@ -8,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::map_response,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use celestia_client::{Error, Transport, UserClient};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub fn router<T: Transport + Send + Sync + 'static>(pool: PgPool) -> Router {
     Router::new()
         .route("/api/v1/versions/{id}/previews", post(open))
         .route("/api/v1/previews/{id}/tasks", post(submit::<T>))
+        .route("/api/v1/runs/{id}", get(runs::read::<T>))
+        .route("/api/v1/runs/{id}/cancel", post(runs::cancel::<T>))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .layer(map_response(|mut response: Response| async move {
             response.headers_mut().insert(
@@ -71,6 +74,21 @@ struct Receipt {
     preview_id: Uuid,
 }
 
+fn authorize<T: Transport>(
+    client: &UserClient<T>,
+    identity: &storage::Identity,
+) -> Result<(), StatusCode> {
+    let access = client.access();
+    if access.scope != identity.scope
+        || access.actor != identity.actor
+        || access.environment != "sandbox"
+        || access.connection_ref != "sandbox"
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
 async fn submit<T: Transport + Send + Sync + 'static>(
     Caller(identity): Caller,
     State(pool): State<PgPool>,
@@ -81,14 +99,7 @@ async fn submit<T: Transport + Send + Sync + 'static>(
 ) -> Result<Response, StatusCode> {
     let Extension(client) = client.ok_or(StatusCode::UNAUTHORIZED)?;
     let Json(body) = body.map_err(|error| error.status())?;
-    let access = client.access();
-    if access.scope != identity.scope
-        || access.actor != identity.actor
-        || access.environment != "sandbox"
-        || access.connection_ref != "sandbox"
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    authorize(&client, &identity)?;
     if body.input.trim().is_empty() || body.input.len() > 65536 || body.input.contains('\0') {
         return Err(StatusCode::BAD_REQUEST);
     }

@@ -65,3 +65,22 @@ export async function submitTask(id: string, input: string, operation: string) {
     ...request, path: { id }, headers: key(operation), body: { input },
   })).data;
 }
+
+export function validReference(id: string) {
+  return /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(id);
+}
+
+export async function readRun(id: string) {
+  if (!validReference(id)) throw new Failure(404);
+  const { data } = await sdk.readRun({ ...request, path: { id } });
+  if ((data.runId !== id && data.platformTaskId !== id) || data.activity.length > 16 ||
+      data.activity[0]?.kind !== "task_admitted" || (data.status === "completed") !== !!data.answer) throw new Failure(502);
+  return data;
+}
+
+export async function cancelRun(run: sdk.Run, operation: string) {
+  const { data } = await sdk.cancelRun({
+    ...request, path: { id: run.runId }, headers: key(operation),
+  });
+  if (data.runId !== run.runId || data.platformTaskId !== run.platformTaskId) throw new Failure(502);
+}

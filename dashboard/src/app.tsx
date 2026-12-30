@@ -1,10 +1,13 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Bot, Cable, ChevronRight, Folder, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
+import { Bot, Cable, ChevronRight, FlaskConical, Folder, History, LoaderCircle, RefreshCw, ShieldAlert } from "lucide-preact";
 import { discover, Failure, type Catalog } from "./api/studio";
 import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
+import { Playground } from "./pages/playground";
+import { Runs } from "./pages/runs";
 import "./studio.css";
+import "./activity.css";
 
 type Status = "loading" | "denied" | "incompatible" | "empty" | "offline";
 const messages = {
@@ -24,12 +27,21 @@ function Notice({ status, retry }: { status: Status; retry: () => void }) {
   </section>;
 }
 
+const pages = {
+  builder: [Bot, "Agent Builder"],
+  connections: [Cable, "Connections"],
+  playground: [FlaskConical, "Playground"],
+  runs: [History, "Runs"],
+} as const;
+
 function currentPage() {
-  return location.hash === "#connections" ? "connections" : "builder";
+  const [name, id, task] = location.hash.slice(1).split("/");
+  const page = Object.hasOwn(pages, name) ? name as keyof typeof pages : "builder";
+  return { page, id, task };
 }
 
 function App() {
-  const [page, setPage] = useState(currentPage);
+  const [{ page, id, task }, setPage] = useState(currentPage);
   const [catalog, setCatalog] = useState<Catalog>();
   const [status, setStatus] = useState<Status>();
   const refresh = async () => {
@@ -65,8 +77,9 @@ function App() {
         Irminsul <small>Studio</small>
       </div>
       <nav aria-label="工作區">
-        <a href="#builder" aria-current={builder ? "page" : undefined}><Bot/>Agent Builder</a>
-        <a href="#connections" aria-current={!builder ? "page" : undefined}><Cable/>Connections</a>
+        {Object.entries(pages).map(([key, [Icon, label]]) =>
+          <a key={key} href={"#" + key} aria-current={page === key ? "page" : undefined}><Icon/>{label}</a>
+        )}
       </nav>
       {info && <div class="account">
         <span>{info.actor[0].toUpperCase()}</span>
@@ -75,12 +88,14 @@ function App() {
     </aside>
     <main>
       <div class="bar"><Folder/>{info?.project ?? "Studio"}<ChevronRight/>
-        <strong>{builder ? "Agent Builder" : "Connections"}</strong>
+        <strong>{pages[page][1]}</strong>
         <span class="badge push"><i/>Sandbox · 模擬環境</span>
       </div>
       <div class="workspace">
         {status && <Notice status={status} retry={refresh}/>}
-        {!status && catalog && !builder && <Connections catalog={catalog} refresh={refresh}/>}
+        {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
+        {!status && catalog && page === "runs" && <Runs id={id} key={id}/>}
+        {!status && catalog && page === "connections" && <Connections catalog={catalog} refresh={refresh}/>}
         {!status && builder && unavailable && <Notice status={unavailable} retry={refresh}/>}
         {catalog && !unavailable && <div hidden={!builder || !!status}>
           <Builder key={[info?.connectionId, info?.actor].join("/")} catalog={catalog}/>
