@@ -4,6 +4,7 @@ use axum::{
     http::{Request, StatusCode},
     response::Response,
 };
+use contracts::compatibility::{Blocker, Environment, InferenceEvidence, Status, Workload};
 use mock_gateway::{AGENT, Fault, Fixture, MODEL, Operation::*, READ_TOOL, REVISION};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -355,4 +356,88 @@ async fn timeout_before_submission_does_not_commit_or_authorize_a_read() {
     assert_eq!(rejected.status(), 400);
     assert_eq!(f.attempts(CallTool), 2);
     assert_eq!(f.upstream_reads(), 0);
+}
+
+#[tokio::test]
+async fn unsupported_tool_calling_allows_only_text_tests() {
+    let f = Fixture::default();
+    f.disable_tool_calling();
+    let task = submit(&f).await;
+    let id = task["id"].as_str();
+    let listing = ok(send(f.llm(), "alice", MODELS, Value::Null, None).await).await;
+    assert_eq!(listing["data"][0]["id"], MODEL);
+    assert_eq!(listing["data"][0]["toolCalling"], false);
+
+    let mut text = prompt();
+    text.as_object_mut().unwrap().remove("tools");
+    let reply = ok(send(f.llm(), "alice", CHAT, text, id).await).await;
+    assert_eq!(reply["choices"][0]["finish_reason"], "stop");
+    let message = &reply["choices"][0]["message"];
+    assert!(message["content"].is_string());
+    assert!(message.get("tool_calls").is_none());
+
+    let mut evidence = InferenceEvidence {
+        delegated_access: Status::FixturePass,
+        text_inference: Status::FixturePass,
+        ..Default::default()
+    };
+    assert_eq!(
+        evidence.check(Environment::Fixture, Workload::ToolAgent),
+        Err(Blocker::ToolCalling(Status::Untested))
+    );
+
+    let response = send(f.llm(), "alice", CHAT, prompt(), id).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    evidence.tool_calling = Status::Unsupported;
+    assert_eq!(
+        evidence.check(Environment::Fixture, Workload::TextOnly),
+        Ok(())
+    );
+    assert_eq!(
+        evidence.check(Environment::Fixture, Workload::ToolAgent),
+        Err(Blocker::ToolCalling(Status::Unsupported))
+    );
+    assert_eq!(f.attempts(Chat), 2);
+    assert_eq!(f.attempts(CallTool), 0);
+    assert_eq!(f.attempts(Publish), 0);
+}
+
+#[tokio::test]
+async fn missing_delegation_blocks_both_data_paths() {
+    let f = Fixture::default();
+    let task = submit(&f).await;
+    let id = task["id"].as_str();
+    // The catalog and task exist, but the gateway cannot verify a delegated identity.
+    let listing = ok(send(f.llm(), "alice", MODELS, Value::Null, None).await).await;
+    assert_eq!(listing["data"][0]["toolCalling"], true);
+    assert!(id.is_some());
+    for task_header in [None, id] {
+        if task_header.is_some() {
+            f.disable_delegation();
+        }
+        let model = send(f.llm(), "alice", CHAT, prompt(), task_header).await;
+        let tool = send(f.mcp(), "alice", MCP, tool_call(READ_TOOL), task_header).await;
+        assert_eq!(model.status(), StatusCode::FORBIDDEN);
+        assert_eq!(tool.status(), StatusCode::FORBIDDEN);
+    }
+    let mut text = prompt();
+    text.as_object_mut().unwrap().remove("tools");
+    let response = send(f.llm(), "alice", CHAT, text, id).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let evidence = InferenceEvidence {
+        delegated_access: Status::Blocked,
+        ..Default::default()
+    };
+    for workload in [Workload::TextOnly, Workload::ToolAgent] {
+        assert_eq!(
+            evidence.check(Environment::Fixture, workload),
+            Err(Blocker::DelegatedAccess(Status::Blocked))
+        );
+    }
+    assert_eq!(f.attempts(Chat), 3);
+    assert_eq!(f.attempts(CallTool), 2);
+    assert_eq!(f.upstream_reads(), 0);
+    assert_eq!(f.attempts(Register), 0);
+    assert_eq!(f.attempts(Publish), 0);
 }
