@@ -1,5 +1,7 @@
 #[path = "control.rs"]
 mod control;
+#[path = "evidence.rs"]
+mod evidence;
 
 use super::*;
 use axum::http::Response;

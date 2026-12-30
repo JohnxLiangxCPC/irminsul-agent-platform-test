@@ -1,8 +1,93 @@
-//! Reserve an operation and commit its audit decision before calling a gateway.
+//! Commit audit decisions before gateway dispatch or disclosure of runtime evidence.
 //! The caller supplies trusted identifiers and performs all other policy checks.
 
 use crate::{Error, Identity, Role, ScopedTx};
 use sqlx::{PgPool, types::Uuid};
+
+/// One source-ordered page of local runtime evidence. A page says nothing
+/// about gateway charges or the completeness of external records.
+/// Re-read from the beginning after task completion to verify a final history.
+pub struct RuntimePage {
+    pub events: Vec<crate::delivery::Event>,
+    pub next_after: Option<i64>,
+}
+
+/// Read by the verified project, environment and platform task identity.
+/// Each page checks the current auditor grant. Return nothing before the
+/// access decision and its outbox row commit. Never log raw lookup strings.
+pub async fn review_runtime(
+    pool: &PgPool,
+    reviewer: &Identity,
+    environment: &str,
+    task: &str,
+    after: Option<i64>,
+    limit: std::num::NonZeroU8,
+) -> Result<RuntimePage, Error> {
+    let mut tx = ScopedTx::begin(pool, reviewer).await?;
+    let allowed = match tx.require_role(Role::Auditor).await {
+        Ok(()) => true,
+        Err(Error::Forbidden) => false,
+        Err(error) => return Err(error),
+    };
+    let scope = &reviewer.scope;
+    let limit = usize::from(limit.get());
+    let mut events = if allowed {
+        sqlx::query_as::<_, crate::delivery::Event>(
+            "SELECT e.*, (extract(epoch FROM e.recorded_at) * 1000000)::bigint AS recorded_at_micros
+             FROM irminsul.audit_events e
+             WHERE tenant_id=$1 AND project_id=$2 AND environment=$3 AND task_id=$4
+               AND service='agent-runtime' AND source_sequence>$5 AND irminsul.has_role('auditor')
+             ORDER BY source_sequence LIMIT $6",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(environment)
+        .bind(task)
+        .bind(after.unwrap_or(0))
+        .bind((limit + 1) as i64)
+        .fetch_all(&mut *tx.tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+    let next_after = (events.len() > limit).then(|| events[limit - 1].source_sequence);
+    events.truncate(limit);
+    let first = events.first();
+    let (reason, outcome) = match (allowed, first) {
+        (false, _) => ("missing_role", "denied"),
+        (true, None) => ("no_matching_events", "empty"),
+        (true, Some(_)) => ("authorized", "read"),
+    };
+    let id = tx.new_event_id().await?;
+    let result = sqlx::query(
+        "INSERT INTO irminsul.audit_events
+            (tenant_id,project_id,event_id,actor_id,service,event_type,environment,task_id,run_id,
+             reason_code,outcome)
+         SELECT $1,$2,$3,$4,'audit','runtime_evidence_read',$5,$6,$7,$8,$9
+         WHERE NOT $10 OR irminsul.has_role('auditor')",
+    )
+    .bind(&scope.tenant)
+    .bind(&scope.project)
+    .bind(id)
+    .bind(&reviewer.actor)
+    .bind(first.and_then(|e| e.environment.as_deref()))
+    .bind(first.and_then(|e| e.task_id.as_deref()))
+    .bind(first.and_then(|e| e.run_id.as_deref()))
+    .bind(reason)
+    .bind(outcome)
+    .bind(allowed)
+    .execute(&mut *tx.tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(Error::IncompleteWrite);
+    }
+    tx.enqueue(id).await?;
+    tx.commit().await?;
+    if !allowed {
+        return Err(Error::Forbidden);
+    }
+    Ok(RuntimePage { events, next_after })
+}
 
 #[derive(Clone, Copy)]
 pub enum Action {
