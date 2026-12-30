@@ -207,7 +207,9 @@ pub fn compare(
     let eligible = evidence.test_event.is_some()
         && evidence.revision.is_some()
         && rows.iter().all(|r| r["status"] != "retest")
-        && snapshot.rebind(scope, catalog, &target.policy).is_ok();
+        && snapshot
+            .rebind_with_skills(scope, catalog, &target.policy, &evidence.review.skills)
+            .is_ok();
     let mut manifest = json!({
         "format":"irminsul-promotion/v1","action":PROMOTE,"visibility":"public",
         "tenant":scope.tenant,"project":scope.project,"environment":ENV,"target":TARGET,"alias":pr::AGENT,
@@ -228,6 +230,7 @@ pub fn compare(
     }
     manifest.sort_all_objects();
     Ok(Review {
+        skills: Vec::new(),
         digest: digest(&manifest),
         manifest,
     })

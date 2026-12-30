@@ -2,12 +2,14 @@
 mod control;
 pub use control::TaskRef;
 mod execution;
+mod skills;
 use crate::{Error, Identity, Role, ScopedTx};
 use contracts::rollout::ReleasePin;
 use execution::Attempt;
 pub use execution::Execution;
 use publication::promotion::ENV;
 use sha2::{Digest, Sha256};
+pub use skills::RunSkills;
 use sqlx::{PgPool, types::Uuid};
 
 pub struct Submission {
@@ -78,7 +80,8 @@ impl Queue<'_> {
         let scope = &self.service.scope;
         let row: Option<(Uuid, Uuid, String, i64, String)> = sqlx::query_as(
             "SELECT job_id,version_id,registration_id,revision,definition_digest
-               FROM irminsul.fixture_routes WHERE tenant_id=$1 AND project_id=$2 AND active",
+               FROM irminsul.fixture_routes WHERE tenant_id=$1 AND project_id=$2 AND active
+                 AND irminsul.agent_skills_current(version_id,definition_digest)",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
@@ -182,9 +185,9 @@ impl Queue<'_> {
         };
 
         // The new scoped task pin makes this one frozen definition visible via RLS.
-        let (content, expected, limit): (String, String, i32) = sqlx::query_as(
+        let (content, expected, limit, private): (String, String, i32, bool) = sqlx::query_as(
             "SELECT content::text, digest,
-                    (content #>> '{agent,spec,limits,maxWallSeconds}')::integer
+                    (content #>> '{agent,spec,limits,maxWallSeconds}')::integer, content->'skillPins' IS NOT NULL
              FROM irminsul.versions WHERE tenant_id=$1 AND project_id=$2 AND id=$3
                AND content #>> '{agent,metadata,name}' = $4
                AND ($5::text IS NULL OR (digest=$5 AND content #>> '{agent,spec,memory,mode}'='task'))",
@@ -199,6 +202,12 @@ impl Queue<'_> {
         .ok_or(Error::Forbidden)?;
         if limit <= 0 || definition::content_digest(content.as_bytes()) != expected {
             return Err(Error::CorruptVersion);
+        }
+        // Hold the shared release locks until the run is visible to the
+        // withdrawal trigger. An exact existing receipt above stays usable.
+        if private {
+            tx.require_active_skills(request.version_id, &expected)
+                .await?;
         }
         let run_id: Uuid = sqlx::query_scalar(
             "INSERT INTO irminsul.runs (tenant_id,project_id,runtime_task_id,deadline)

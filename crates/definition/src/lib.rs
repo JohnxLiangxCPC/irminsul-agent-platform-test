@@ -145,12 +145,22 @@ impl Snapshot {
         catalog: &Catalog,
         policy: &Policy,
     ) -> Result<Binding, CompileError> {
+        self.rebind_with_skills(scope, catalog, policy, &[])
+    }
+
+    /// Re-evaluate an exact set of current releases without changing the
+    /// frozen definition. The caller supplies verified registry records.
+    pub fn rebind_with_skills(
+        &self,
+        scope: &ProjectScope,
+        catalog: &Catalog,
+        policy: &Policy,
+        releases: &[ResolvedSkill],
+    ) -> Result<Binding, CompileError> {
         if scope != &self.scope {
             return Err(CompileError::InvalidScope);
         }
-        // A V1 publisher or worker cannot safely ignore private instructions.
-        // A Skill-aware rebind must verify every pin again before use.
-        if !self.definition.skill_pins.is_empty() {
+        if self.definition.agent.spec.check_skills(scope, releases)? != self.definition.skill_pins {
             return Err(CompileError::SkillUnavailable);
         }
         let (pins, binding) = resolve(&self.definition.agent.spec, scope, catalog, policy)?;

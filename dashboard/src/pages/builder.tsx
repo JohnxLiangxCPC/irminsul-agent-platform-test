@@ -204,14 +204,15 @@ export function Builder({ catalog }: { catalog: Catalog }) {
         <section class="card version">
           <div class="row"><Box/><h2>最新版本</h2></div>
           {version ? <><strong>v{version.version}</strong><code>{version.digest}</code>
-            {version.content.skillPins?.length ? <>
+            {!!version.content.skillPins?.length && <>
               {version.content.skillPins.map(pin => <div key={pin.name} class="review-entry">
                 <strong>{pin.name} · {pin.version}</strong>
                 <small>登錄識別碼</small><code>{pin.releaseId}</code>
                 <small>套件摘要</small><code>{pin.digest}</code>
               </div>)}
-              <p>此版本已凍結。私有 Skill 執行功能尚未開放。</p>
-            </> : <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a>}</> :
+              <p>執行前須通過預覽審核，並再次確認每個 Skill 版本仍可使用。</p>
+            </>}
+            <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a></> :
             <p>尚未建立版本。儲存草稿後即可比較並凍結。</p>}
         </section>
       </div>

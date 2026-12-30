@@ -172,8 +172,15 @@ impl ScopedTx {
                 content: &old.content,
             },
         });
-        let review = publication::review_fixture(
-            scope,
+        let snapshot = definition::Snapshot::restore(scope, &content, &digest)?;
+        if !snapshot.definition().skill_pins.is_empty() {
+            self.require_active_skills(version, &digest).await?;
+        }
+        let skills = self
+            .resolve_skills(&snapshot.definition().agent.spec)
+            .await?;
+        let review = publication::review_with_skills(
+            &self.identity.scope,
             runtime,
             connection,
             Frozen {
@@ -182,7 +189,9 @@ impl ScopedTx {
                 content: &content,
             },
             previous,
+            skills,
         )?;
+        let scope = &self.identity.scope;
         let receipt = match request {
             Request::Review => Receipt::Review(review),
             Request::Approve {

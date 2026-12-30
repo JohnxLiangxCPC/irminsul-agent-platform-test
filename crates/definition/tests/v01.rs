@@ -454,6 +454,14 @@ mod private_skills {
                 .err(),
             Some(CompileError::SkillUnavailable)
         );
+        let rebind = |records: &[ResolvedSkill]| {
+            restored.rebind_with_skills(&scope(), &catalog(), &Policy::default(), records)
+        };
+        assert!(rebind(&[release("review", 1), release("check", 2)]).is_ok());
+        assert!(rebind(&[release("review", 3), release("check", 2)]).is_err());
+        let mut wrong = release("review", 1);
+        wrong.pin.digest = content_digest(b"changed");
+        assert!(rebind(&[wrong, release("check", 2)]).is_err());
         for bad in [
             raw.replace("runtime/v1.1", "runtime/v1"),
             raw.replace("skillPins", "releasePins"),

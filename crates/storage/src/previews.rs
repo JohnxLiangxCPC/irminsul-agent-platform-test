@@ -160,6 +160,8 @@ impl PreviewStore<'_> {
                 return Err(Error::InvalidKey);
             }
             let mut binding = tx.preview_binding(None, Some(version)).await?;
+            tx.require_active_skills(version, &binding.definition_digest)
+                .await?;
             let fingerprint = Sha256::digest(version.as_bytes()).into();
             match tx
                 .reserve("preview_open", &key.to_string(), &fingerprint, binding.id)
@@ -219,7 +221,11 @@ impl PreviewStore<'_> {
                 .reserve("preview_task", &key.to_string(), &fingerprint, event)
                 .await?
             {
-                Admission::New => (event, false),
+                Admission::New => {
+                    tx.require_active_skills(binding.version_id, &binding.definition_digest)
+                        .await?;
+                    (event, false)
+                }
                 Admission::Existing(id) => (id, true),
                 Admission::Conflict => return Err(Error::Conflict),
             };

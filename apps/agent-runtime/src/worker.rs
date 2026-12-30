@@ -12,7 +12,7 @@ use contracts::compatibility::{InferenceEvidence, Status};
 use definition::{Limits, Policy, Snapshot};
 use executor::{Action, Clock, Conversation, Journal, Outcome, Stop};
 use std::time::Duration;
-use storage::runtime::{Execution, Lease, Queue};
+use storage::runtime::{Execution, Lease, Queue, RunSkills};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ struct Guard<'a, T> {
     owner: Uuid,
     epoch: i64,
     history: Option<&'a crate::history::History<'a>>,
+    skills: Option<&'a RunSkills>,
     transport: T,
 }
 
@@ -45,7 +46,11 @@ impl<T: Transport + Sync> Transport for Guard<'_, T> {
         {
             history.enrich(request.body_mut()).await?;
         }
-        match self.queue.active(self.run, self.owner, self.epoch).await {
+        match self
+            .queue
+            .active_with_skills(self.run, self.owner, self.epoch, self.skills)
+            .await
+        {
             Ok(true) if Instant::now() < grant.expires_at => {
                 self.transport.send(grant, gateway, request).await
             }
@@ -155,21 +160,25 @@ async fn discover<T: Transport>(
     Ok((client, discovery))
 }
 
-fn prepare<'a, T: Transport>(
+async fn prepare<'a, T: Transport>(
     snapshot: &'a Snapshot,
     client: &'a RuntimeClient<T>,
     discovery: &'a Discovery,
     input: &str,
     project: &Policy,
+    skills: Option<&RunSkills>,
+    queue: &Queue<'_>,
 ) -> Result<(Turn<'a, T>, Limits), Stop> {
+    let fixture = Policy {
+        allow_session: project.allow_session,
+        ..Policy::default()
+    };
     let binding = snapshot
-        .rebind(
+        .rebind_with_skills(
             &service().scope,
             &discovery.catalog,
-            &Policy {
-                allow_session: project.allow_session,
-                ..Policy::default()
-            },
+            if skills.is_some() { project } else { &fixture },
+            skills.map_or(&[], RunSkills::releases),
         )
         .map_err(|e| match e {
             definition::CompileError::SchemaChanged => Stop::BindingChanged,
@@ -212,9 +221,24 @@ fn prepare<'a, T: Transport>(
     if config.max_output_tokens == 0 || config.max_tool_result_bytes == 0 {
         return Err(Stop::PayloadLimit);
     }
-    let exchange = Exchange::new(client, config, &spec.instructions, input)
-        .and_then(|e| e.bounded(CONTEXT_BYTES, OUTPUT_RESERVE))
-        .map_err(classify)?;
+    let instructions =
+        match skills {
+            Some(cache) => Some(cache.instructions(queue, snapshot).await.map_err(
+                |e| match e {
+                    storage::Error::Forbidden => Stop::AccessDenied,
+                    _ => Stop::GatewayUnavailable,
+                },
+            )?),
+            None => None,
+        };
+    let exchange = Exchange::new(
+        client,
+        config,
+        instructions.as_deref().unwrap_or(&spec.instructions),
+        input,
+    )
+    .and_then(|e| e.bounded(CONTEXT_BYTES, OUTPUT_RESERVE))
+    .map_err(classify)?;
     Ok((Turn(exchange), limits))
 }
 
@@ -361,7 +385,18 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         } else {
             None
         };
+        let skills = match queue.load_skills(&lease, &snapshot).await {
+            Ok(skills) => skills,
+            Err(storage::Error::Forbidden) => {
+                Execution::new(&queue, &mut lease)
+                    .finish(&Err(Stop::AccessDenied))
+                    .await?;
+                return Ok(Some(Err(Stop::AccessDenied)));
+            }
+            Err(err) => return Err(err),
+        };
         let transport = Guard {
+            skills: skills.as_ref(),
             history: history.as_ref(),
             queue: &queue,
             alarm: &self.security,
@@ -372,10 +407,21 @@ impl<S: Fn(a2a::Failure) + Sync> Runtime<S> {
         };
         let resources = discover(&lease, transport, &deadline).await;
         let prepared = match &resources {
-            Ok((client, discovery)) => prepare(&snapshot, client, discovery, &lease.input, project),
+            Ok((client, discovery)) => {
+                prepare(
+                    &snapshot,
+                    client,
+                    discovery,
+                    &lease.input,
+                    project,
+                    skills.as_ref(),
+                    &queue,
+                )
+                .await
+            }
             Err(reason) => Err(*reason),
         };
-        let mut journal = Execution::new(&queue, &mut lease);
+        let mut journal = Execution::new(&queue, &mut lease).with_skills(skills.as_ref());
         let result = match prepared {
             Ok((mut turn, limits)) => {
                 executor::execute(&mut turn, &mut journal, &deadline, limits).await?

@@ -5,7 +5,7 @@ use definition::{CompileError, ResolvedSkill, SkillPin, Spec, Tool};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
-struct ReleasedPackage {
+pub(crate) struct ReleasedPackage {
     id: Uuid,
     name: String,
     version: String,
@@ -13,7 +13,57 @@ struct ReleasedPackage {
     content: Vec<u8>,
 }
 
+impl ReleasedPackage {
+    pub(crate) fn verified(
+        self,
+        scope: &contracts::catalog::ProjectScope,
+    ) -> Result<(ResolvedSkill, skills::Package), Error> {
+        let package = skills::Package::restore(&self.content, &self.digest)
+            .map_err(|_| Error::CorruptVersion)?;
+        if package.name() != self.name || package.version() != self.version {
+            return Err(Error::CorruptVersion);
+        }
+        let release = ResolvedSkill {
+            scope: scope.clone(),
+            pin: SkillPin {
+                name: self.name,
+                version: self.version,
+                release_id: self.id,
+                digest: self.digest,
+            },
+            required_tools: package
+                .tools()
+                .iter()
+                .map(|t| Tool {
+                    namespace: t.namespace.clone(),
+                    name: t.name.clone(),
+                    effect: t.effect.clone(),
+                })
+                .collect(),
+        };
+        Ok((release, package))
+    }
+}
+
 impl ScopedTx {
+    /// Take shared release locks in the same order used at freeze. The
+    /// caller commits this decision before any external operation.
+    pub(crate) async fn require_active_skills(
+        &mut self,
+        version: Uuid,
+        digest: &str,
+    ) -> Result<(), Error> {
+        let ready: bool = sqlx::query_scalar("SELECT irminsul.agent_skills_current($1,$2)")
+            .bind(version)
+            .bind(digest)
+            .fetch_one(&mut *self.tx)
+            .await?;
+        if !ready {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn resolve_skills(
         &mut self,
         spec: &Spec,
@@ -31,7 +81,7 @@ impl ScopedTx {
             "SELECT r.id,r.name,r.version,r.digest,r.content
              FROM irminsul.skill_release_history r
              JOIN unnest($3::text[],$4::text[]) AS requested(name,version) USING (name,version)
-             WHERE tenant_id=$1 AND project_id=$2 AND irminsul.has_role('author')",
+             WHERE tenant_id=$1 AND project_id=$2 AND (irminsul.has_role('author') OR irminsul.has_role('publisher'))",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
@@ -43,31 +93,7 @@ impl ScopedTx {
             return Err(CompileError::SkillUnavailable.into());
         }
         rows.into_iter()
-            .map(|row| {
-                let package = skills::Package::restore(&row.content, &row.digest)
-                    .map_err(|_| Error::CorruptVersion)?;
-                if package.name() != row.name || package.version() != row.version {
-                    return Err(Error::CorruptVersion);
-                }
-                Ok(ResolvedSkill {
-                    scope: scope.clone(),
-                    pin: SkillPin {
-                        name: row.name,
-                        version: row.version,
-                        release_id: row.id,
-                        digest: row.digest,
-                    },
-                    required_tools: package
-                        .tools()
-                        .iter()
-                        .map(|t| Tool {
-                            namespace: t.namespace.clone(),
-                            name: t.name.clone(),
-                            effect: t.effect.clone(),
-                        })
-                        .collect(),
-                })
-            })
+            .map(|row| row.verified(scope).map(|(release, _)| release))
             .collect()
     }
 

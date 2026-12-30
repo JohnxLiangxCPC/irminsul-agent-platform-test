@@ -72,6 +72,7 @@ function Candidate({ id, task }: { id: string; task?: string }) {
           {!task && <button disabled={busy} onClick={toggle}>{session ? "改用單次任務" : "啟用工作階段記憶"}</button>}
           <p>切換頁面會停止沿用記憶。可至 <a href="#runs">Runs</a> 重設或刪除。</p>
         </div>}
+        {pin.content.skillPins?.map(skill => <p key={skill.releaseId}>私有 Skill · {skill.name} · {skill.version}</p>)}
         <small>固定版本 ID</small><code>{id}</code>
         <small>版本摘要</small><code>{pin.digest}</code>
       </section>

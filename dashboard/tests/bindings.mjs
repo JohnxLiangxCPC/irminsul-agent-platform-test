@@ -14,8 +14,8 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
     assert.match(await dialog.innerText(), /code-review/);
     await button("確認凍結").click();
     await shown("v" + version);
-    assert.equal(await page.getByRole("link", { name: "在 Playground 開啟" }).count(), 0);
-    assert.match(await page.locator(".version").innerText(), /私有 Skill 執行功能尚未開放/);
+    assert.equal(await page.getByRole("link", { name: "在 Playground 開啟" }).count(), 1);
+    assert.match(await page.locator(".version").innerText(), /執行前須通過預覽審核/);
   };
   await page.goto(origin);
   await shown("私有 Skill 綁定");
@@ -38,6 +38,11 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
   assert.equal(initial.apiVersion, "irminsul.celestia.dev/v1.1");
   assert.deepEqual(initial.spec.skills, ["summarize-pull-request"]);
   assert.deepEqual(initial.spec.skillBindings, [{ name: "code-review", version: "1.2.0" }]);
+  await page.getByRole("link", { name: "在 Playground 開啟" }).click();
+  await shown("私有 Skill · code-review · 1.2.0");
+  await button("執行任務").click();
+  await page.getByText(/找不到可用的任務或預覽/).waitFor();
+  await page.goBack();
   await page.reload();
   await shown("已綁定 1 項");
   await shown("v1");
@@ -64,5 +69,5 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
   assert.ok(!("skillBindings" in removed.spec));
   assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
   assert.deepEqual(failures, []);
-  console.error("S03-A verified exact bindings, skipped-release diff, read requirements and explicit removal");
+  console.error("S03 verified private pins, preview isolation, skipped-release diff, read requirements and removal");
 }

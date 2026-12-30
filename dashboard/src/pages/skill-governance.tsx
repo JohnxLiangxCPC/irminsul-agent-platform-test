@@ -179,6 +179,9 @@ export function Audit({ initial, back }: { initial: string, back: () => void }) 
           {row.skillSource && <small>來源　{row.skillSource} · {row.skillValidation ?? row.reasonCode}</small>}
           {row.skillDigest && <small>摘要　<code>{row.skillDigest}</code></small>}
           <small>事件　<code>{row.eventId}</code></small>
+          {row.taskId && <small>任務　<code>{row.taskId}</code></small>}
+          {row.runId && <small>執行紀錄　<code>{row.runId}</code></small>}
+          {row.eventType === "skill_rollback" && row.operationId && <small>回滾作業　<code>{row.operationId}</code></small>}
           {row.versionId && <small>Agent 版本　<code>{row.versionId}</code></small>}
           {row.releaseId && row.skillName && row.skillVersion && <>
             <small>版本　<code>{row.releaseId}</code></small>

@@ -437,6 +437,31 @@ impl ReleaseStore<'_> {
                 }
             }
         }
+        if progress == Progress::Completed
+            && current.manifest["action"] == publication::promotion::ROLLBACK
+        {
+            let events:Vec<Uuid>=sqlx::query_scalar(
+                "WITH evidence
+                    (tenant_id,project_id,event_id,actor_id,service,event_type,version_id,environment,
+                     release_id,operation_id,reason_code,outcome,skill_name,skill_version,skill_revision,
+                     skill_digest,skill_source,skill_validation) AS MATERIALIZED (
+                 SELECT $1,$2,gen_random_uuid(),$3,'publisher','skill_rollback',$4,$5,
+                    id::text,$6,'approved_consumer','completed',name,version,revision,digest,source,validation
+                 FROM irminsul.agent_skill_evidence
+                 WHERE (tenant_id,project_id,agent_version_id)=($1,$2,$4) ), logged AS (
+                 INSERT INTO irminsul.audit_events
+                    (tenant_id,project_id,event_id,actor_id,service,event_type,version_id,environment,
+                     release_id,operation_id,reason_code,outcome,skill_name,skill_version,skill_revision,
+                     skill_digest,skill_source,skill_validation)
+                 SELECT * FROM evidence)
+                 SELECT event_id FROM evidence")
+                .bind(&scope.tenant).bind(&scope.project).bind(&self.identity.actor)
+                .bind(current.version_id).bind(ENV).bind(attempt.job.to_string())
+                .fetch_all(&mut *tx.tx).await?;
+            for event in events {
+                tx.enqueue(event).await?;
+            }
+        }
         tx.rollout_event(event, &attempt, state).await?;
         tx.commit().await?;
         Ok(progress)
@@ -452,6 +477,7 @@ impl ReleaseStore<'_> {
         let job = sqlx::query_scalar("SELECT j.id FROM irminsul.release_jobs j
             JOIN irminsul.deployments d ON (j.tenant_id,j.project_id,j.deployment_id)=(d.tenant_id,d.project_id,d.id)
             WHERE j.tenant_id=$1 AND j.project_id=$2 AND d.environment=$3
+            AND irminsul.agent_skills_current(d.version_id,d.definition_digest)
             AND (j.state IN ('queued','pending','unknown') OR (j.state='running' AND j.lease_until<=now()))
             ORDER BY j.queued_at,j.id LIMIT 1")
             .bind(&self.identity.scope.tenant).bind(&self.identity.scope.project).bind(ENVIRONMENT)

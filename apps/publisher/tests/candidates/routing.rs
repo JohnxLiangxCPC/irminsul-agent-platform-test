@@ -1,4 +1,6 @@
 //! A single gateway and user client span publication, rollback and drain.
+#[path = "skill_runtime.rs"]
+mod skill_runtime;
 use super::*;
 use contracts::rollout::ReleasePin;
 use std::sync::Mutex;

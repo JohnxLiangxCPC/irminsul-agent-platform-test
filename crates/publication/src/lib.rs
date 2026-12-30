@@ -4,7 +4,7 @@ pub mod evaluation;
 pub mod promotion;
 pub mod rollout;
 use contracts::{catalog::ProjectScope, pr};
-use definition::{CompileError, Policy, Snapshot, content_digest};
+use definition::{CompileError, Policy, ResolvedSkill, Snapshot, content_digest};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use uuid::Uuid;
@@ -28,6 +28,8 @@ pub struct Baseline<'a> {
 pub struct Review {
     manifest: Value,
     digest: String,
+    // Only for the target comparison within this review. Never serialized.
+    skills: Vec<ResolvedSkill>,
 }
 
 impl Review {
@@ -53,6 +55,17 @@ pub fn review_fixture(
     version: Frozen<'_>,
     previous: Option<Baseline<'_>>,
 ) -> Result<Review, CompileError> {
+    review_with_skills(scope, address, connection, version, previous, Vec::new())
+}
+
+pub fn review_with_skills(
+    scope: &ProjectScope,
+    address: SocketAddr,
+    connection: Uuid,
+    version: Frozen<'_>,
+    previous: Option<Baseline<'_>>,
+    skills: Vec<ResolvedSkill>,
+) -> Result<Review, CompileError> {
     if !address.ip().is_loopback()
         || address.port() == 0
         || version.id.is_nil()
@@ -66,7 +79,7 @@ pub fn review_fixture(
         allow_session: true,
         ..Policy::default()
     };
-    let binding = snapshot.rebind(scope, &catalog, &policy)?;
+    let binding = snapshot.rebind_with_skills(scope, &catalog, &policy, &skills)?;
     let agent = &snapshot.definition().agent;
     if agent.metadata.name != pr::AGENT
         || agent.spec.skills != [pr::SKILL]
@@ -94,6 +107,7 @@ pub fn review_fixture(
         "limits",
         "memory",
         "skills",
+        "skillBindings",
     ]
     .into_iter()
     .filter(|field| old[*field] != current[*field])
@@ -120,5 +134,9 @@ pub fn review_fixture(
     }
     manifest.sort_all_objects();
     let digest = digest(&manifest);
-    Ok(Review { manifest, digest })
+    Ok(Review {
+        manifest,
+        digest,
+        skills,
+    })
 }

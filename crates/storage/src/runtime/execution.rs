@@ -14,6 +14,7 @@ pub struct Execution<'a> {
     queue: &'a Queue<'a>,
     lease: &'a mut Lease,
     pending: Option<Attempt>,
+    skills: Option<&'a super::RunSkills>,
 }
 
 impl<'a> Execution<'a> {
@@ -22,7 +23,13 @@ impl<'a> Execution<'a> {
             queue,
             lease,
             pending: None,
+            skills: None,
         }
+    }
+
+    pub fn with_skills(mut self, skills: Option<&'a super::RunSkills>) -> Self {
+        self.skills = skills;
+        self
     }
 
     async fn resolve(
@@ -114,6 +121,24 @@ impl Journal for Execution<'_> {
         let mut tx = self.queue.begin().await?;
         let scope = &self.queue.service.scope;
         let run = self.lease.run_id;
+        // A confirmed response may arrive after a withdrawal. Record its
+        // disposition without saving an answer or a memory checkpoint.
+        if result.is_ok()
+            && let Some(skills) = self.skills
+            && !skills
+                .current(&mut tx, run, self.lease.lease_owner, self.lease.lease_epoch)
+                .await?
+        {
+            tx.fence(self.lease).await?;
+            self.resolve(&mut tx, "completed", "answer_withheld")
+                .await?;
+            tx.skill_run_event(run, "skill_result_denied", "invalid_or_inactive")
+                .await?;
+            tx.close_run(run, "cancelled", "run_cancelled", "answer_withheld")
+                .await?;
+            tx.commit().await?;
+            return Err(Error::Cancelled);
+        }
         if result.is_ok() {
             // Serialize final checkpoint writes with invalidation. A late
             // answer must never recreate a payload after erasure.

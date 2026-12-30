@@ -141,15 +141,45 @@ impl Queue<'_> {
 
     /// Check the worker and cancellation signal again after catalog checks.
     pub async fn active(&self, run: Uuid, owner: Uuid, epoch: i64) -> Result<bool, Error> {
+        self.active_with_skills(run, owner, epoch, None).await
+    }
+
+    pub async fn active_with_skills(
+        &self,
+        run: Uuid,
+        owner: Uuid,
+        epoch: i64,
+        skills: Option<&super::RunSkills>,
+    ) -> Result<bool, Error> {
         let mut tx = self.begin().await?;
+        if let Some(skills) = skills
+            && !skills.current(&mut tx, run, owner, epoch).await?
+        {
+            tx.skill_run_event(run, "skill_dispatch_denied", "invalid_or_inactive")
+                .await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
         let scope = &self.service.scope;
         let active = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM irminsul.runs WHERE tenant_id=$1 AND project_id=$2 AND id=$3
+            "SELECT EXISTS (SELECT 1 FROM irminsul.runs r
+              WHERE tenant_id=$1 AND project_id=$2 AND id=$3
               AND state='running' AND lease_owner=$4 AND lease_epoch=$5
               AND lease_until>clock_timestamp() AND NOT cancel_requested
-              AND irminsul.memory_current(tenant_id,project_id,id) FOR SHARE)"
-        ).bind(&scope.tenant).bind(&scope.project).bind(run).bind(owner).bind(epoch)
-        .fetch_one(&mut *tx.tx).await?;
+              AND ($6 OR EXISTS (SELECT FROM irminsul.runtime_tasks k JOIN irminsul.versions v
+                ON (v.tenant_id,v.project_id,v.id)=(k.tenant_id,k.project_id,k.version_id)
+                WHERE (k.tenant_id,k.project_id,k.id)=(r.tenant_id,r.project_id,r.runtime_task_id)
+                  AND v.content->'skillPins' IS NULL))
+              AND irminsul.memory_current(tenant_id,project_id,id) FOR SHARE)",
+        )
+        .bind(&scope.tenant)
+        .bind(&scope.project)
+        .bind(run)
+        .bind(owner)
+        .bind(epoch)
+        .bind(skills.is_some())
+        .fetch_one(&mut *tx.tx)
+        .await?;
         tx.commit().await?;
         Ok(active)
     }
