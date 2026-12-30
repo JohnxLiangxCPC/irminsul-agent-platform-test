@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { text } from "node:stream/consumers";
 import { chromium } from "playwright-core";
 
-const [, , origin, versionId] = process.argv;
+const [, , origin] = process.argv;
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
 const executablePath = ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
 assert.ok(executablePath, "Install Chrome or Chromium");
@@ -26,7 +27,7 @@ await context.route("**/*", async route => {
   return route.continue();
 });
 const button = name => page.getByRole("button", { name, exact: true });
-const shown = text => page.getByText(text, { exact: true }).first().waitFor();
+const shown = label => page.getByText(label, { exact: true }).filter({ visible: true }).first().waitFor();
 const shot = async name => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (process.env.STUDIO_SCREENSHOTS) {
@@ -34,8 +35,9 @@ const shot = async name => {
   }
 };
 
-try {
-  console.log("Studio browser", browser.version());
+async function verifyEditing() {
+  const start = requests.length;
+  await page.setViewportSize({ width: 1360, height: 940 });
   await page.goto(origin);
   await shown("代理設定");
   await shot("builder");
@@ -60,14 +62,14 @@ try {
   await page.getByLabel("模型呼叫次數").fill("3");
   await button("儲存草稿").click();
   await shown("已儲存 · r1");
-  const created = requests.filter(r => r.path === "/api/v1/agents");
+  const created = requests.slice(start).filter(r => r.path === "/api/v1/agents");
   assert.equal(created.length, 1);
   assert.equal(created[0].method, "POST");
   const draft = JSON.parse(created[0].body);
   assert.deepEqual(draft.spec.memory, { mode: "task" });
   assert.deepEqual(draft.spec.tools, [{ name: "github__read_pr", namespace: "engineering", effect: "read" }]);
   assert.ok(!created[0].body.includes("sandbox"));
-  assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
+  assert.ok(!requests.slice(start).some(r => r.path.endsWith("/tasks")));
   await page.getByLabel("代理指令").fill("Summarize the PR.");
   await button("儲存草稿").click();
   await shown("已儲存 · r2");
@@ -96,18 +98,62 @@ try {
   await page.getByText(/草稿已由其他人更新/).waitFor();
   assert.equal(await page.getByLabel("代理指令").inputValue(), "Review the PR.");
 
-  // A new draft cannot grant itself a preview. Switch to the approved fixture.
+  // Approval of PR Summarizer must not extend to this second agent.
   await page.getByRole("link", { name: "在 Playground 開啟" }).click();
   await button("執行任務").click();
   await page.getByText(/找不到可用的任務或預覽/).waitFor();
-  assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
-  await page.getByRole("link", { name: "切換版本" }).click();
-  await page.getByLabel("版本 ID", { exact: true }).fill(versionId);
-  await button("載入版本").click();
+  assert.ok(!requests.slice(start).some(r => r.path.endsWith("/tasks")));
+}
+
+try {
+  console.error("Studio browser", browser.version());
+  assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
+  await page.goto(origin);
+  await shown("新草稿");
+  assert.equal(await page.getByLabel("代理名稱").inputValue(), "pr-summarizer");
+  await page.getByLabel("模型別名").selectOption("review-fast");
+  const read = page.getByRole("checkbox", { name: /github__read_pr/ });
+  await read.uncheck();
+  await shown("已選取 0 項");
+  await read.check();
+  await button("儲存草稿").click();
+  await shown("已儲存 · r1");
+  const created = requests.filter(r => r.path === "/api/v1/agents");
+  assert.equal(created.length, 1);
+  const sample = JSON.parse(created[0].body);
+  assert.equal(sample.metadata.name, "pr-summarizer");
+  assert.equal(sample.spec.model.alias, "review-fast");
+  assert.deepEqual(sample.spec.tools, [{ namespace: "engineering", name: "github__read_pr", effect: "read" }]);
+  assert.deepEqual(sample.spec.memory, { mode: "task" });
+  await button("凍結版本").click();
+  await button("確認凍結").click();
+  await shown("v1");
+  await shot("frozen");
+  const digest = await page.locator(".version code").innerText();
+  assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  await page.getByRole("link", { name: "在 Playground 開啟" }).click();
+  await page.waitForURL(url => url.hash.startsWith("#playground/"));
+  const versionId = new URL(page.url()).hash.split("/")[1];
+  assert.match(versionId, /^[a-f0-9-]{36}$/);
+  await page.locator(".pinned").getByText(digest, { exact: true }).waitFor();
   await page.getByLabel("任務內容").fill("Summarize PR 123.");
-  await page.setViewportSize({ width: 1360, height: 940 });
   await shot("playground");
   await button("執行任務").click();
+  await page.getByText(/找不到可用的任務或預覽/).waitFor();
+  assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
+
+  // Only the test operator sees this pipe. The browser stays on the same
+  // Playground page while the publisher checks and rolls out its frozen pin.
+  process.stdout.write(JSON.stringify([versionId, digest]) + "\n");
+  assert.equal(await text(process.stdin), "ready");
+  const [opened] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + "/api/v1/versions/" + versionId + "/previews"),
+    button("執行任務").click(),
+  ]);
+  assert.equal(opened.status(), 202);
+  const preview = await opened.json();
+  assert.equal(preview.versionId, versionId);
+  assert.equal(preview.definitionDigest, digest);
   await page.getByText(/src\/retry.rs.*five to three/).waitFor();
   await shown("費用待結算");
   await shown("已允許唯讀 · 已完成");
@@ -115,11 +161,12 @@ try {
   await shot("answer");
   const first = requests.filter(r => r.path.endsWith("/tasks"));
   assert.equal(first.length, 1);
-  assert.match(first[0].path, /^\/api\/v1\/previews\/[a-f0-9-]{36}\/tasks$/);
+  assert.equal(first[0].path, "/api/v1/previews/" + preview.previewId + "/tasks");
   assert.deepEqual(JSON.parse(first[0].body), { input: "Summarize PR 123." });
   await page.getByRole("link", { name: "查看 Runs" }).click();
   await shown("task-1");
   await shown(versionId);
+  await shown(digest);
   await page.locator("summary").filter({ hasText: "github__read_pr" }).click();
   await page.locator("details[open]").getByText(/Operation ID/).waitFor();
   await shot("runs");
@@ -148,6 +195,8 @@ try {
   assert.equal(requests.filter(r => r.path.endsWith("/cancel")).length, 1);
   assert.equal(requests.filter(r => r.path.endsWith("/tasks")).length, 3);
   await shot("cancelled");
+
+  await verifyEditing();
   for (const request of requests) {
     assert.ok(!request.headers.authorization);
     if (request.method === "POST" && !request.path.endsWith("/test")) {
@@ -189,7 +238,7 @@ try {
   await button("重新檢查").click();
   await shown("沒有可用資源");
   assert.deepEqual(failures, []);
-  console.log("Connections, Builder, Playground, Runs, cancellation, tool refusal and routing passed");
+  console.error("Connections, Builder, Playground, Runs, cancellation, tool refusal and routing passed");
 } finally {
   await browser.close();
 }

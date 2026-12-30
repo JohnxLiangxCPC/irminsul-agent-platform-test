@@ -46,7 +46,7 @@ async fn app(owner: &PgPool) -> PgPool {
         .unwrap()
 }
 
-async fn setup(owner: &PgPool, yaml: &str) -> (PgPool, Uuid, Uuid) {
+async fn provision(owner: &PgPool) -> PgPool {
     sqlx::raw_sql(
         "INSERT INTO irminsul.project_roles VALUES
           ('demo','review','author','author'),('demo','review','publisher','publisher'),
@@ -61,7 +61,11 @@ async fn setup(owner: &PgPool, yaml: &str) -> (PgPool, Uuid, Uuid) {
           ('demo','review','peer','00000000-0000-0000-0000-000000000001'),
           ('other','review','publisher','00000000-0000-0000-0000-000000000002');"
     ).execute(owner).await.unwrap();
-    let pool = app(owner).await;
+    app(owner).await
+}
+
+async fn setup(owner: &PgPool, yaml: &str) -> (PgPool, Uuid, Uuid) {
+    let pool = provision(owner).await;
     let drafts = DraftStore {
         pool: &pool,
         identity: &actor("author"),

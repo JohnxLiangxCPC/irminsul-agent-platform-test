@@ -87,6 +87,11 @@ struct Test {
 impl Test {
     async fn new(owner: &PgPool) -> Self {
         let (pool, version, job, f) = queued(owner).await;
+        Self::grant_access(owner).await;
+        Self::bind(pool, version, job, f).await
+    }
+
+    async fn grant_access(owner: &PgPool) {
         sqlx::raw_sql(
             "INSERT INTO irminsul.project_roles VALUES
             ('demo','review','agent-runtime','runtime'),('demo','review','alice','author'),
@@ -99,6 +104,9 @@ impl Test {
         .execute(owner)
         .await
         .unwrap();
+    }
+
+    async fn bind(pool: PgPool, version: Uuid, job: Uuid, f: Fixture) -> Self {
         let mut secret = [0; 32];
         SystemRandom::new().fill(&mut secret).unwrap();
         let runtime = a2a::fixture(
@@ -150,23 +158,23 @@ impl Test {
         );
     }
 
-    fn client(&self, who: &Identity) -> UserClient<Wire> {
-        UserClient::fixture(
-            Grant {
-                access: Access {
-                    scope: who.scope.clone(),
-                    actor: who.actor.clone(),
-                    environment: "sandbox".into(),
-                    connection_ref: "sandbox".into(),
-                    revision: REVISION.into(),
-                },
-                audience: Audience::User,
-                task_id: None,
-                expires_at: Instant::now() + Duration::from_secs(60),
+    fn grant(who: &Identity) -> Grant {
+        Grant {
+            access: Access {
+                scope: who.scope.clone(),
+                actor: who.actor.clone(),
+                environment: "sandbox".into(),
+                connection_ref: "sandbox".into(),
+                revision: REVISION.into(),
             },
-            Wire::Studio(self.gateway.clone()),
-        )
-        .unwrap()
+            audience: Audience::User,
+            task_id: None,
+            expires_at: Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    fn client(&self, who: &Identity) -> UserClient<Wire> {
+        UserClient::fixture(Self::grant(who), Wire::Studio(self.gateway.clone())).unwrap()
     }
 
     fn studio(&self, who: Identity) -> Router {

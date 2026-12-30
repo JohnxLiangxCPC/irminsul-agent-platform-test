@@ -27,4 +27,4 @@ tower = { version = "0.5", features = ["util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 mock-gateway = { path = "../../tests/mock-gateway" }
 definition = { path = "../../crates/definition" }
-tokio = { version = "1", features = ["process"] }
+tokio = { version = "1", features = ["io-util", "process"] }

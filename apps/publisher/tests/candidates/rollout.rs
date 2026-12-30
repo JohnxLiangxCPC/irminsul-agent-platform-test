@@ -43,8 +43,7 @@ async fn hidden(f: &Fixture, v: Uuid) {
     assert_eq!(f.attempts(Chat) + f.attempts(CallTool), 0);
 }
 
-async fn public_denied(f: &Fixture, v: Uuid) {
-    let before = (f.attempts(Chat), f.attempts(CallTool));
+async fn public_listing(f: &Fixture) {
     let response = f
         .agent()
         .oneshot(
@@ -55,9 +54,15 @@ async fn public_denied(f: &Fixture, v: Uuid) {
         )
         .await
         .unwrap();
+    assert_eq!(response.status(), 200);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     let list: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(list["agents"], json!([{"id":pr::AGENT}]));
+    assert_eq!(list, json!({"agents":[{"id":pr::AGENT}]}));
+}
+
+async fn public_denied(f: &Fixture, v: Uuid) {
+    let before = (f.attempts(Chat), f.attempts(CallTool));
+    public_listing(f).await;
     for name in [
         format!("pr-summarizer-preview-{v}"),
         "registration-1".into(),

@@ -1,22 +1,23 @@
 //! Loopback composition stays in the fixture harness. The API receives no
 //! management credentials or runtime client.
 use super::*;
-use axum::routing::get;
+use axum::{
+    extract::Request as BrowserRequest,
+    middleware::{Next, from_fn},
+    routing::get,
+};
 use celestia_client::catalog::CatalogClient;
 use contracts::compatibility::{InferenceEvidence, Status::FixturePass};
+use std::{process::Stdio, sync::OnceLock};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+};
 
-fn editor(t: &Test, who: Identity) -> Router {
-    let alice = actor("alice");
-    let mut client = CatalogClient::fixture(
-        Grant {
-            access: t.client(&alice).access().clone(),
-            audience: Audience::User,
-            task_id: None,
-            expires_at: Instant::now() + Duration::from_secs(120),
-        },
-        Wire::Discovery(t.f.clone()),
-    )
-    .unwrap();
+fn editor(pool: &PgPool, f: &Fixture, who: Identity) -> Router {
+    let mut grant = Test::grant(&actor("alice"));
+    grant.expires_at = Instant::now() + Duration::from_secs(120);
+    let mut client = CatalogClient::fixture(grant, Wire::Discovery(f.clone())).unwrap();
     client.set_evidence(
         "review-fast",
         &InferenceEvidence {
@@ -25,7 +26,7 @@ fn editor(t: &Test, who: Identity) -> Router {
             tool_calling: FixturePass,
         },
     );
-    api::catalog::router::<Wire>(t.pool.clone())
+    api::catalog::router::<Wire>(pool.clone())
         .layer(Extension(Arc::new(client)))
         .layer(Extension(who))
 }
@@ -33,7 +34,7 @@ fn editor(t: &Test, who: Identity) -> Router {
 #[sqlx::test(migrator = "storage::MIGRATOR")]
 async fn studio_discovery_checks_binding_and_refreshes_grants_before_freeze(owner: PgPool) {
     let t = Test::new(&owner).await;
-    let api = editor(&t, actor("alice"));
+    let api = editor(&t.pool, &t.f, actor("alice"));
     let path = "/api/v1/connections/test";
     let check = |app, body| post(app, path, 55, Some(body));
     let selection = json!({"connectionRef":"sandbox"});
@@ -47,7 +48,9 @@ async fn studio_discovery_checks_binding_and_refreshes_grants_before_freeze(owne
         401
     );
     assert_eq!(
-        check(editor(&t, actor("bob")), selection.clone()).await.0,
+        check(editor(&t.pool, &t.f, actor("bob")), selection.clone())
+            .await
+            .0,
         403
     );
     assert_eq!(
@@ -126,12 +129,50 @@ async fn studio_discovery_checks_binding_and_refreshes_grants_before_freeze(owne
     );
 }
 
-#[sqlx::test(migrator = "storage::MIGRATOR")]
-#[ignore = "requires the dashboard build and local Chromium"]
-async fn studio_browser(owner: PgPool) {
-    let t = Test::new(&owner).await;
-    t.ready().await;
-    let mut app = editor(&t, actor("alice")).merge(t.studio(actor("alice")));
+// Only the test operator can run this sequence. The browser has no approval
+// endpoint and the definition must match the reviewed sample byte for byte.
+async fn publish_sample(pool: &PgPool, version: Uuid, digest: &str) -> Uuid {
+    let catalog = pr::fixture_catalog();
+    let (sample, _) =
+        definition::compile(YAML, &catalog.scope, &catalog, &Policy::default()).unwrap();
+    assert_eq!(digest, sample.digest());
+    let version = version.to_string();
+    let review = cli(pool, BIND, &["review-fixture", &version])
+        .await
+        .unwrap();
+    let manifest = &review["manifest"];
+    assert_eq!(manifest["versionId"], version);
+    assert_eq!(manifest["definitionDigest"], digest);
+    assert_eq!(manifest["visibility"], "private");
+    let approval = cli(
+        pool,
+        BIND,
+        &[
+            "approve-fixture",
+            &version,
+            review["reviewDigest"].as_str().unwrap(),
+            &expiry().to_string(),
+            &key(301).to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let job = cli(
+        pool,
+        BIND,
+        &[
+            "queue-fixture",
+            &version,
+            approval["approvalId"].as_str().unwrap(),
+            &key(302).to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    Uuid::parse_str(job["jobId"].as_str().unwrap()).unwrap()
+}
+
+async fn freeze_in_browser(mut app: Router) -> (Child, Uuid, String) {
     let dashboard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dashboard");
     for (path, file, mime) in [
         ("/", "index.html", "text/html"),
@@ -145,6 +186,39 @@ async fn studio_browser(owner: PgPool) {
         );
     }
     let addr = serve(app).await;
+    let mut node = Command::new("node");
+    node.current_dir(dashboard)
+        .env_clear()
+        .envs(
+            ["HOME", "PATH", "LANG", "STUDIO_SCREENSHOTS"]
+                .into_iter()
+                .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+        )
+        .args(["tests/studio.mjs", &format!("http://{addr}")])
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut browser = node.spawn().unwrap();
+    let mut lines = BufReader::new(browser.stdout.take().unwrap()).lines();
+    let frozen = tokio::time::timeout(Duration::from_secs(45), lines.next_line())
+        .await
+        .expect("browser freeze timed out")
+        .unwrap()
+        .expect("browser exited before freeze");
+    let (version, digest): (Uuid, String) = serde_json::from_str(&frozen).unwrap();
+    (browser, version, digest)
+}
+
+async fn run_in_browser(t: &Test, mut browser: Child) {
+    browser
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ready")
+        .await
+        .unwrap();
+
     // Drain the first two submissions independently of the HTTP listener.
     // The third stays queued so the browser can cancel it deterministically.
     let worker = Runtime {
@@ -170,19 +244,13 @@ async fn studio_browser(owner: PgPool) {
                 .unwrap()
                 .unwrap();
             assert_eq!(result.is_ok(), n == 0);
+            assert_eq!(gateway.attempts(Chat), 2 + n as u64);
+            assert_eq!(gateway.attempts(CallTool), 1);
         }
     });
-    let status = tokio::process::Command::new("node")
-        .current_dir(dashboard)
-        .env_remove("DATABASE_URL")
-        .env_remove("IRMINSUL_TEST_PASSWORD")
-        .args([
-            "tests/studio.mjs",
-            &format!("http://{addr}"),
-            &t.version.to_string(),
-        ])
-        .status()
+    let status = tokio::time::timeout(Duration::from_secs(60), browser.wait())
         .await
+        .expect("browser run timed out")
         .unwrap();
     if status.success() {
         tokio::time::timeout(Duration::from_secs(5), drain)
@@ -195,6 +263,42 @@ async fn studio_browser(owner: PgPool) {
     // The HTTP server holds a pool clone until the runtime shuts down.
     t.pool.close().await;
     assert!(status.success());
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser(owner: PgPool) {
+    let pool = provision(&owner).await;
+    Test::grant_access(&owner).await;
+    let f = Fixture::default();
+    let alice = actor("alice");
+    let active = Arc::new(OnceLock::<Arc<UserClient<Wire>>>::new());
+    let client = active.clone();
+    let previews = api::previews::router::<Wire>(pool.clone())
+        .layer(Extension(alice.clone()))
+        .layer(from_fn(move |mut request: BrowserRequest, next: Next| {
+            if let Some(client) = client.get() {
+                request.extensions_mut().insert(client.clone());
+            }
+            next.run(request)
+        }));
+    // V09 starts without a preloaded draft, candidate, or provider key.
+    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM irminsul.agents")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert_eq!(existing, 0);
+    let app = editor(&pool, &f, alice.clone()).merge(previews);
+    let (browser, version, digest) = freeze_in_browser(app).await;
+    assert_eq!(counts(&owner).await, (0, 0, 0));
+    assert_eq!(f.attempts(SubmitTask), 0);
+    let job = publish_sample(&pool, version, &digest).await;
+    let t = Test::bind(pool, version, job, f).await;
+    t.ready().await;
+    public_listing(&t.f).await;
+    assert!(active.set(Arc::new(t.client(&alice))).is_ok());
+    run_in_browser(&t, browser).await;
+
     let saved: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM irminsul.agents a JOIN irminsul.versions v ON v.agent_id=a.id
          WHERE a.slug='browser-review' AND v.frozen_by='alice' AND v.version=1",
@@ -209,4 +313,25 @@ async fn studio_browser(owner: PgPool) {
     assert_eq!(t.f.attempts(Chat), 3);
     assert_eq!(t.f.attempts(CallTool), 1);
     assert_eq!(t.f.upstream_reads(), 1);
+    assert_eq!(t.f.attempts(Register), 1);
+    assert_eq!(counts(&owner).await, (1, 1, 1));
+    let completed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM irminsul.versions v
+         JOIN irminsul.previews p ON (v.tenant_id,v.project_id,v.id,v.digest)=
+                                      (p.tenant_id,p.project_id,p.version_id,p.definition_digest)
+         JOIN irminsul.preview_tasks t ON (t.tenant_id,t.project_id,t.preview_id)=
+                                           (p.tenant_id,p.project_id,p.id)
+         JOIN irminsul.runtime_tasks r ON (r.tenant_id,r.project_id,r.platform_task_id)=
+                                           (t.tenant_id,t.project_id,t.platform_task_id)
+         JOIN irminsul.runs s ON (r.tenant_id,r.project_id,r.id)=
+                                 (s.tenant_id,s.project_id,s.runtime_task_id)
+         WHERE t.actor_id=p.subject_id AND p.subject_id=r.subject_id
+           AND v.id=$1 AND v.digest=$2 AND p.job_id=$3 AND r.version_id=v.id
+           AND v.frozen_by='alice' AND v.version=1 AND t.platform_task_id='task-1' AND s.state='completed'"
+    ).bind(version).bind(&digest).bind(job).fetch_one(&owner).await.unwrap();
+    assert_eq!(completed, 1);
+    public_denied(&t.f, version).await;
+    println!(
+        "V09 passed on the browser-created sample. One private rollout and no public candidate."
+    );
 }
