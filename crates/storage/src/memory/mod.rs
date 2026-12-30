@@ -110,7 +110,7 @@ impl Sessions<'_> {
              WHERE s.tenant_id=$1 AND s.project_id=$2 AND s.id=$3 AND s.subject_id=$4 AND s.environment=$5
                AND v.agent_id=$6 AND s.version_id=$7 AND s.generation=$8 AND r.id=$9 AND r.lease_epoch=$10
                AND v.content #>> '{agent,spec,memory,mode}'='session'
-               AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+               AND s.access_current AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
                AND s.last_active+make_interval(secs=>s.idle_seconds)>clock_timestamp()
                AND b.revoked_at IS NULL AND b.valid_until>clock_timestamp()
              FOR UPDATE OF s,r,b",
@@ -324,6 +324,9 @@ impl Sessions<'_> {
         lease: &crate::runtime::Lease,
         agent: Uuid,
     ) -> Result<Option<Scope>> {
+        if lease.environment != "sandbox" {
+            return Err(Failure::Denied);
+        }
         let mut tx = self.begin().await?;
         let p = &self.service.scope;
         let row:Option<(Option<Uuid>,Option<i64>)>=sqlx::query_as(

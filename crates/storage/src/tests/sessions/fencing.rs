@@ -99,3 +99,101 @@ async fn assert_marker(t: &Fixture, action: &str) {
     .unwrap();
     assert_eq!(marker, (1, action.to_owned(), true));
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn foreign_environment_cannot_resolve_read_write_or_invalidate(owner: PgPool) {
+    let t = Fixture::new(owner).await;
+    t.stored().await;
+    let (scope, mut lease) = t.task(2).await;
+    let store = t.store();
+    assert!(matches!(store.resolve(&lease, t.agent).await, Ok(Some(_))));
+    lease.environment = "production".into();
+    let foreign = Scope {
+        environment: lease.environment.clone(),
+        ..scope.clone()
+    };
+    assert!(matches!(
+        store.resolve(&lease, t.agent).await,
+        Err(Failure::Denied)
+    ));
+    assert!(matches!(
+        store.load(&foreign, budget()).await,
+        Err(Failure::Denied)
+    ));
+    assert_eq!(store.append(&foreign, &pair()).await, Err(Failure::Denied));
+    assert_eq!(store.reset(&foreign).await, Err(Failure::Denied));
+    assert_eq!(store.forget(&foreign).await, Err(Failure::Denied));
+    assert_eq!(store.load(&scope, budget()).await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn regrant_during_inference_cannot_restore_access_or_commit_a_late_answer(owner: PgPool) {
+    let t = Fixture::new(owner).await;
+    t.stored().await;
+    let (scope, mut lease) = t.task(2).await;
+    let store = t.store();
+    assert_eq!(store.load(&scope, budget()).await.unwrap().len(), 1);
+    let queue = t.queue();
+    let worker = lease.lease_owner;
+    let mut journal = Execution::new(&queue, &mut lease);
+    journal.intent(1, Action::Model).await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM irminsul.project_roles WHERE
+        (tenant_id,project_id,actor_id,role)=('north','review','alice','author');
+        INSERT INTO irminsul.project_roles VALUES ('north','review','alice','author');",
+    )
+    .execute(&t.owner)
+    .await
+    .unwrap();
+    assert!(
+        !queue
+            .active(scope.run, worker, scope.lease_epoch)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        journal.finish(&Ok(pair().answer)).await,
+        Err(crate::Error::StaleRevision)
+    ));
+    assert!(matches!(
+        store.load(&scope, budget()).await,
+        Err(Failure::Denied)
+    ));
+    assert_eq!(store.append(&scope, &pair()).await, Err(Failure::Denied));
+    let mut tx = ScopedTx::begin(&t.pool, &t.service).await.unwrap();
+    assert!(
+        sqlx::query("UPDATE irminsul.memory_sessions SET author_grant='author'")
+            .execute(&mut *tx.tx)
+            .await
+            .is_err()
+    );
+    tx.tx.rollback().await.unwrap();
+    // Admission persists the input. A late response must add no payload.
+    let saved: Vec<String> =
+        sqlx::query_scalar("SELECT payload FROM irminsul.checkpoints WHERE run_id=$1")
+            .bind(scope.run)
+            .fetch_all(&t.owner)
+            .await
+            .unwrap();
+    assert_eq!(saved, [pair().user]);
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn repurposing_a_connection_permanently_disables_its_sessions(owner: PgPool) {
+    let t = Fixture::new(owner).await;
+    t.stored().await;
+    let (scope, _) = t.task(2).await;
+    sqlx::raw_sql(
+        "UPDATE irminsul.connections SET slug='production'
+        WHERE tenant_id='north' AND project_id='review' AND slug='sandbox';
+        UPDATE irminsul.connections SET slug='sandbox'
+        WHERE tenant_id='north' AND project_id='review' AND slug='production';",
+    )
+    .execute(&t.owner)
+    .await
+    .unwrap();
+    assert!(matches!(
+        t.store().load(&scope, budget()).await,
+        Err(Failure::Denied)
+    ));
+}

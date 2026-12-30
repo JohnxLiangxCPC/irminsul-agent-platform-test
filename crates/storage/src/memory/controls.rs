@@ -87,7 +87,7 @@ impl ScopedTx {
             "SELECT audit_ref,coalesce(lease_until>clock_timestamp(),false)
              FROM irminsul.memory_sessions
              WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND subject_id=$4
-               AND generation=$5 AND ($6::uuid IS NULL OR version_id=$6)
+               AND generation=$5 AND ($6::uuid IS NULL OR (version_id=$6 AND access_current))
                AND environment='sandbox' AND revoked_at IS NULL AND expires_at>clock_timestamp()
                AND last_active+make_interval(secs=>idle_seconds)>clock_timestamp()
              FOR UPDATE",
@@ -162,22 +162,25 @@ impl Controls<'_> {
             if key.is_nil() {
                 return Err(Error::InvalidKey);
             }
-            if tx.connection_id("sandbox").await?.is_none() {
-                return Err(Error::Forbidden);
-            }
+            let connection = tx.connection_id("sandbox").await?.ok_or(Error::Forbidden)?;
             let id = tx.new_event_id().await?;
             let hash = Sha256::digest(version.as_bytes()).into();
             match tx.reserve("memory_start", &key.to_string(), &hash, id).await? {
                 Admission::Conflict => Err(Error::Conflict),
-                Admission::Existing(session_id) => Ok(Handle { session_id, generation: 1 }),
+                Admission::Existing(session_id) => {
+                    let handle = Handle { session_id, generation: 1 };
+                    tx.verify_handle(handle, Some(version), false).await?;
+                    Ok(handle)
+                }
                 Admission::New => {
                     let p = &self.identity.scope;
                     let reference = sqlx::query_scalar(
-                        "INSERT INTO irminsul.memory_sessions (tenant_id,project_id,id,subject_id,environment,version_id)
-                         SELECT tenant_id,project_id,$3,$4,'sandbox',id FROM irminsul.versions
+                        "INSERT INTO irminsul.memory_sessions
+                         (tenant_id,project_id,id,subject_id,environment,version_id,author_grant,connection_grant)
+                         SELECT tenant_id,project_id,$3,$4,'sandbox',id,'author',$6 FROM irminsul.versions
                          WHERE tenant_id=$1 AND project_id=$2 AND id=$5 AND content #>> '{agent,spec,memory,mode}'='session'
                          RETURNING audit_ref"
-                    ).bind(&p.tenant).bind(&p.project).bind(id).bind(&self.identity.actor).bind(version)
+                    ).bind(&p.tenant).bind(&p.project).bind(id).bind(&self.identity.actor).bind(version).bind(connection)
                       .fetch_optional(&mut *tx.tx).await?.ok_or(Error::NotFound)?;
                     tx.memory_event("memory_start", Some(reference), "enabled").await?;
                     Ok(Handle { session_id: id, generation: 1 })
@@ -252,7 +255,7 @@ impl Controls<'_> {
         let p = &self.identity.scope;
         let rows = sqlx::query_as(
             "SELECT s.id AS session_id,s.generation,s.version_id,
-               (s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+               (s.access_current AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
                 AND s.last_active+make_interval(secs=>s.idle_seconds)>clock_timestamp()) AS active,
                extract(epoch FROM least(s.expires_at,s.last_active+make_interval(secs=>s.idle_seconds)))::bigint AS expires_at,
                d.receipt,d.erased_at IS NOT NULL AS erased

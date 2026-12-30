@@ -4,7 +4,7 @@
 use crate::{Error, Identity, Role, ScopedTx};
 use sqlx::{PgPool, types::Uuid};
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
 pub struct Event {
     pub tenant_id: String,
     pub project_id: String,

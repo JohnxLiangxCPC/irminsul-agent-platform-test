@@ -1,6 +1,7 @@
 //! Status and final text always come from the owning gateway task. Runtime
 //! evidence is only the redacted timeline associated with that exact receipt.
 use super::*;
+use crate::sessions::SandboxSessions;
 use celestia_client::{TaskState, TaskView};
 use storage::{
     Identity,
@@ -59,11 +60,15 @@ async fn inspect<T: Transport>(
     client: Option<Extension<Arc<UserClient<T>>>>,
     id: &str,
     key: Option<Uuid>,
+    sessions: bool,
 ) -> Result<Run, StatusCode> {
     let Extension(client) = client.ok_or(StatusCode::UNAUTHORIZED)?;
     authorize(&client, identity)?;
     let store = PreviewStore { pool, identity };
-    let access = store.authorize_run(id, key).await.map_err(status)?;
+    let access = store
+        .authorize_run(id, key, sessions)
+        .await
+        .map_err(status)?;
     let result = gateway(&client, &access, key.is_some()).await;
     let activity = store
         .finish_run(&access, result.is_ok())
@@ -111,8 +116,9 @@ pub(super) async fn read<T: Transport + Send + Sync + 'static>(
     State(pool): State<PgPool>,
     Path(id): Path<String>,
     client: Option<Extension<Arc<UserClient<T>>>>,
+    sessions: Option<Extension<SandboxSessions>>,
 ) -> Result<Response, StatusCode> {
-    let run = inspect(&pool, &identity, client, &id, None).await?;
+    let run = inspect(&pool, &identity, client, &id, None, sessions.is_some()).await?;
     Ok(Json(run).into_response())
 }
 
@@ -121,13 +127,22 @@ pub(super) async fn cancel<T: Transport + Send + Sync + 'static>(
     State(pool): State<PgPool>,
     Path(id): Path<String>,
     client: Option<Extension<Arc<UserClient<T>>>>,
+    sessions: Option<Extension<SandboxSessions>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
     if !body.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let run = inspect(&pool, &identity, client, &id, Some(request_key(&headers)?)).await?;
+    let run = inspect(
+        &pool,
+        &identity,
+        client,
+        &id,
+        Some(request_key(&headers)?),
+        sessions.is_some(),
+    )
+    .await?;
     // The reference is stable across replays. Query for the current outcome,
     // which can still be running or can have won a race with cancellation.
     Ok((StatusCode::ACCEPTED, Json(run.reference)).into_response())

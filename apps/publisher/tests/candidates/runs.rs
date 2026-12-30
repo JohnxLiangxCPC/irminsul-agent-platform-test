@@ -1,6 +1,6 @@
 use super::*;
 
-async fn get(app: Router, id: &str) -> (u16, Value) {
+pub(super) async fn get(app: Router, id: &str) -> (u16, Value) {
     let response = app
         .oneshot(
             HttpRequest::get(format!("/api/v1/runs/{id}"))

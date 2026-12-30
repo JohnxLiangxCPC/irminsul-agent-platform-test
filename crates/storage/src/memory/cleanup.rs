@@ -18,6 +18,7 @@ pub struct Ledger {
     project: ProjectScope,
     markers: Vec<Marker>,
     revoked: Vec<Uuid>,
+    disabled: Vec<Uuid>,
 }
 
 impl Sessions<'_> {
@@ -27,6 +28,9 @@ impl Sessions<'_> {
         let markers = sqlx::query_as(
             "SELECT session_id,generation,action,receipt,extract(epoch FROM requested_at)::float8 AS requested
              FROM irminsul.deletion_markers WHERE tenant_id=$1 AND project_id=$2 ORDER BY session_id,generation"
+        ).bind(&p.tenant).bind(&p.project).fetch_all(&mut *tx.tx).await.map_err(outage)?;
+        let disabled = sqlx::query_scalar(
+            "SELECT id FROM irminsul.memory_sessions WHERE tenant_id=$1 AND project_id=$2 AND NOT access_current",
         ).bind(&p.tenant).bind(&p.project).fetch_all(&mut *tx.tx).await.map_err(outage)?;
         let revoked = sqlx::query_scalar(
             "SELECT run_id FROM irminsul.memory_bindings WHERE tenant_id=$1 AND project_id=$2
@@ -42,6 +46,7 @@ impl Sessions<'_> {
             project: p.clone(),
             markers,
             revoked,
+            disabled,
         })
     }
 
@@ -53,6 +58,16 @@ impl Sessions<'_> {
         }
         let mut tx = self.begin().await?;
         let p = &ledger.project;
+        sqlx::query(
+            "UPDATE irminsul.memory_sessions SET author_grant=NULL
+             WHERE tenant_id=$1 AND project_id=$2 AND id=ANY($3) AND access_current",
+        )
+        .bind(&p.tenant)
+        .bind(&p.project)
+        .bind(&ledger.disabled)
+        .execute(&mut *tx.tx)
+        .await
+        .map_err(outage)?;
         for m in &ledger.markers {
             let found: Option<Uuid> = sqlx::query_scalar(
                 "UPDATE irminsul.memory_sessions SET generation=greatest(generation,$4+1::bigint),

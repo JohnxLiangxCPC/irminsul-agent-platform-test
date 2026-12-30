@@ -1,3 +1,6 @@
+#[path = "privacy.rs"]
+mod privacy;
+
 use super::*;
 use api::sessions::SandboxSessions;
 use memory::Pair;

@@ -125,6 +125,9 @@ async fn v11_restore_older_database_with_newer_deletion_ledger(owner: PgPool) {
         .await
         .unwrap();
     let revoked = t.store().ledger().await.unwrap();
+    sqlx::query("DELETE FROM irminsul.connection_grants WHERE tenant_id='north' AND project_id='review' AND actor_id='alice'")
+        .execute(&t.owner).await.unwrap();
+    let disabled = t.store().ledger().await.unwrap();
     let actor = principal("north", "review", "alice");
     let handle = Handle {
         session_id: t.session,
@@ -167,6 +170,11 @@ async fn v11_restore_older_database_with_newer_deletion_ledger(owner: PgPool) {
     };
     assert_eq!(target.reconcile_restore(&revoked).await, Ok(0));
     assert!(target.load(&second, budget()).await.unwrap().is_empty());
+    assert_eq!(target.reconcile_restore(&disabled).await, Ok(0));
+    assert!(matches!(
+        target.load(&second, budget()).await,
+        Err(Failure::Denied)
+    ));
     assert_eq!(target.reconcile_restore(&ledger).await, Ok(1));
     assert!(matches!(
         target.load(&second, budget()).await,

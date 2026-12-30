@@ -89,8 +89,8 @@ impl Fixture {
             .await
             .unwrap();
         let session = sqlx::query_scalar(
-            "INSERT INTO irminsul.memory_sessions (tenant_id,project_id,subject_id,environment,version_id)
-             VALUES ('north','review','alice','sandbox',$1) RETURNING id"
+            "INSERT INTO irminsul.memory_sessions (tenant_id,project_id,subject_id,environment,version_id,author_grant,connection_grant)
+             VALUES ('north','review','alice','sandbox',$1,'author','00000000-0000-0000-0000-000000000001') RETURNING id"
         ).bind(version.version_id).fetch_one(&owner).await.unwrap();
         let key = ContentKey::new(&[7; 32]);
         Self {
@@ -328,7 +328,9 @@ async fn binding_needs_an_admitted_owner_version_and_active_lease(owner: PgPool)
         .execute(&t.owner)
         .await
         .unwrap();
-    sqlx::query("UPDATE irminsul.memory_sessions SET subject_id='bob'")
+    sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES ('north','review','bob','author');
+        INSERT INTO irminsul.connection_grants VALUES ('north','review','bob','00000000-0000-0000-0000-000000000001');
+        UPDATE irminsul.memory_sessions SET subject_id='bob'")
         .execute(&t.owner)
         .await
         .unwrap();

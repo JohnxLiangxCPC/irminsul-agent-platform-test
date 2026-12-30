@@ -81,7 +81,13 @@ impl ScopedTx {
                   (a.tenant_id,a.project_id,a.task_id,a.subject_id)
              JOIN irminsul.versions v ON (v.tenant_id,v.project_id,v.id)=(a.tenant_id,a.project_id,a.version_id)
              WHERE t.tenant_id=$1 AND t.project_id=$2 AND t.actor_id=$3 AND a.kind='task_admitted'
-               AND (t.platform_task_id=$4 OR a.run_id::text=$4) LIMIT 2",
+               AND (t.platform_task_id=$4 OR a.run_id::text=$4)
+               AND (t.session_id IS NULL OR EXISTS (
+                 SELECT FROM irminsul.memory_bindings b
+                 WHERE (b.tenant_id,b.project_id,b.session_id,b.generation,b.run_id)=
+                       (t.tenant_id,t.project_id,t.session_id,t.generation,a.run_id)
+                   AND irminsul.memory_current(b.tenant_id,b.project_id,b.run_id)
+               )) LIMIT 2",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
@@ -100,11 +106,19 @@ impl ScopedTx {
 
 impl PreviewStore<'_> {
     /// Admission commits before the gateway call. Replays only query status.
-    pub async fn authorize_run(&self, id: &str, cancel: Option<Uuid>) -> Result<RunAccess, Error> {
+    pub async fn authorize_run(
+        &self,
+        id: &str,
+        cancel: Option<Uuid>,
+        sessions: bool,
+    ) -> Result<RunAccess, Error> {
         let mut tx = self.begin().await?;
         let event = tx.new_event_id().await?;
         let result = async {
             let (receipt, binding) = tx.receipt(id).await?;
+            if !sessions && receipt.definition.memory == "session" {
+                return Err(Error::Forbidden);
+            }
             let pin = binding.pin()?;
             let (operation, replay, kind) = if let Some(key) = cancel {
                 if key.is_nil() {

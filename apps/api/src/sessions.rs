@@ -2,9 +2,9 @@
 use crate::agents::{Caller, key, status};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Extension, Path, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
-    middleware::map_response,
+    middleware::{Next, from_fn, map_response},
     response::Response,
     routing::{delete, get, post},
 };
@@ -17,6 +17,13 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub struct SandboxSessions;
 
+async fn require_sandbox(request: Request, next: Next) -> Result<Response, StatusCode> {
+    if request.extensions().get::<SandboxSessions>().is_none() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(next.run(request).await)
+}
+
 pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/api/v1/sessions", post(start).get(list))
@@ -24,6 +31,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/api/v1/sessions/{id}", delete(invalidate::<true>))
         .route("/api/v1/sessions/{id}/deletions/{receipt}", get(receipt))
         .layer(DefaultBodyLimit::max(1024))
+        .layer(from_fn(require_sandbox))
         .layer(map_response(|mut response: Response| async move {
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -44,11 +52,10 @@ struct Start {
 async fn start(
     Caller(identity): Caller,
     State(pool): State<PgPool>,
-    enabled: Option<Extension<SandboxSessions>>,
     headers: HeaderMap,
     Json(body): Json<Start>,
 ) -> Result<(StatusCode, Json<Handle>), StatusCode> {
-    if enabled.is_none() || !body.opt_in {
+    if !body.opt_in {
         return Err(StatusCode::FORBIDDEN);
     }
     let key = key(&headers)?

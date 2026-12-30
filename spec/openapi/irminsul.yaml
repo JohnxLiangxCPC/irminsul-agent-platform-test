@@ -155,6 +155,7 @@ paths:
     get:
       operationId: listSessions
       responses:
+        '403': { description: Sandbox sessions disabled or author access missing }
         '200':
           description: Up to 100 recent sandbox sessions for the authenticated author
           content:
@@ -184,6 +185,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionHandle' }
         '403': { description: Session opt-in or delegation missing }
+        '404': { description: Requested version or original session no longer available }
   /api/v1/sessions/{id}/reset:
     post:
       operationId: resetSession
@@ -201,12 +203,13 @@ paths:
               properties:
                 generation: { type: integer, minimum: 1 }
       responses:
+        '403': { description: Sandbox sessions disabled or author access missing }
         '202':
           description: Invalidation committed and cleanup scheduled
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DeletionReceipt' }
-        '404': { description: Foreign, invalid or expired session }
+        '404': { description: "Foreign, invalid or expired session" }
   /api/v1/sessions/{id}:
     delete:
       operationId: forgetSession
@@ -224,12 +227,13 @@ paths:
               properties:
                 generation: { type: integer, minimum: 1 }
       responses:
+        '403': { description: Sandbox sessions disabled or author access missing }
         '202':
           description: Invalidation committed and cleanup scheduled
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DeletionReceipt' }
-        '404': { description: Foreign, invalid or expired session }
+        '404': { description: "Foreign, invalid or expired session" }
   /api/v1/sessions/{id}/deletions/{receipt}:
     get:
       operationId: readDeletion
@@ -237,6 +241,7 @@ paths:
         - $ref: '#/components/parameters/Id'
         - { name: receipt, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '403': { description: Sandbox sessions disabled or author access missing }
         '200':
           description: Current erasure result for this receipt
           content:
@@ -260,6 +265,7 @@ paths:
                 input: { type: string, minLength: 1, maxLength: 65536 }
                 session: { $ref: '#/components/schemas/SessionHandle' }
       responses:
+        '403': { description: Sandbox access missing or requested session mode disabled }
         '202':
           description: Platform task accepted through the server-side Agent Gateway adapter
           content:
@@ -272,6 +278,7 @@ paths:
                   previewId: { type: string, format: uuid }
                   versionId: { type: string, format: uuid }
                   definitionDigest: { type: string }
+        '404': { description: Unavailable preview or session }
         '409': { description: Pending rollout or conflicting key }
   /api/v1/runs/{id}:
     get:
@@ -279,12 +286,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/RunId'
       responses:
+        '403': { description: Sandbox access missing or requested session mode disabled }
         '200':
           description: Gateway status and the owner's redacted sandbox timeline
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Run' }
-        '404': { description: Unknown, foreign or expired task }
+        '404': { description: "Unknown, foreign, revoked or expired task" }
   /api/v1/runs/{id}/cancel:
     post:
       operationId: cancelRun
@@ -292,11 +300,13 @@ paths:
         - $ref: '#/components/parameters/RunId'
         - $ref: '#/components/parameters/Key'
       responses:
+        '403': { description: Sandbox access missing or requested session mode disabled }
         '202':
           description: Stable task reference. Read the current status to verify the outcome.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RunReference' }
+        '404': { description: "Unknown, foreign, revoked or expired task" }
         '409': { description: Key conflict or unconfirmed cancellation }
 components:
   parameters:
