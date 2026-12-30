@@ -1,5 +1,6 @@
 """Offline checks for an OpenAPI comparison and its scoped evidence rows."""
 
+from copy import deepcopy
 from datetime import datetime
 
 
@@ -60,6 +61,39 @@ def check_matrix(rows, environment, expected, *, release=None, profile=None):
             raise ValueError(f"ambiguous timestamp for {capability}")
     if expected.keys() != seen:
         raise ValueError(f"missing capabilities {sorted(expected.keys() - seen)}")
+
+
+def revision_probes(current, *, scope, revision, name, backend, digest):
+    """Prepare isolated validation requests for the single-agent synthetic profile."""
+    if type(revision) is not int or revision < 1 or type(current["revision"]) is not int:
+        raise ValueError("invalid revision")
+    draft = current["draft"]
+    if current["revision"] != revision or draft["scope"] != scope:
+        raise ValueError("stale or foreign draft")
+    original, = draft["agents"]
+    if set(original) != {"name", "backend", "version"}:
+        raise ValueError("unexpected agent binding")
+    if (not name or name == original["name"] or not backend or backend == original["backend"]
+            or not digest):
+        raise ValueError("missing or indistinguishable candidate")
+
+    def probe(expected, binding=None, *, match=revision):
+        proposed = deepcopy(draft)
+        if binding is not None:
+            proposed["agents"].append(binding)
+        body = {"draft": proposed, "reason": "isolated binding validation", "confirm": False}
+        return f"/revisions/{revision + 1}/validate", {"If-Match": f'"{match}"'}, body, expected
+
+    # First isolate the name change. Then vary one binding property per request.
+    alias = dict(original, name=name)
+    return [
+        probe(200),
+        probe(412, match=revision - 1),
+        probe(200, alias),
+        probe(422, dict(alias, backend=backend)),
+        probe(422, dict(alias, visibility="private")),
+        probe(422, dict(alias, digest=digest)),
+    ]
 
 
 def check_review_chain(task, *, tasks, usage, traces, detail, outcomes, currency, posted):

@@ -2,7 +2,7 @@
 
 import unittest
 
-from compatibility import check_matrix, check_review_chain, operation
+from compatibility import check_matrix, check_review_chain, operation, revision_probes
 
 
 def body(*fields):
@@ -71,6 +71,39 @@ class Comparison(unittest.TestCase):
                        dict(tested_at=self.observed["tested_at"]), dict(contract_digest="abc")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check(self.observed, self.blocked | change)
+
+
+class RevisionProbes(unittest.TestCase):
+    def setUp(self):
+        scope = {"org_id": "test", "project_id": "p"}
+        self.inputs = dict(scope=scope, revision=8, name="candidate", backend="worker", digest="d")
+        self.original = dict(name="existing", backend="demo", version="1")
+        self.draft = dict(scope=scope.copy(), agents=[self.original], policies=[{"allow": ["demo"]}])
+        self.current = dict(revision=8, draft=self.draft)
+
+    def test_validation_only_and_one_change_at_a_time(self):
+        probes = revision_probes(self.current, **self.inputs)
+        alias = self.original | dict(name="candidate")
+        cases = [([], 200), ([], 412), ([alias], 200), ([alias | dict(backend="worker")], 422),
+                 ([alias | dict(visibility="private")], 422), ([alias | dict(digest="d")], 422)]
+        for (path, headers, body, status), (extra, expected) in zip(probes, cases, strict=True):
+            self.assertEqual(path, "/revisions/9/validate")
+            self.assertEqual(headers, {"If-Match": '"7"' if expected == 412 else '"8"'})
+            self.assertIs(body["confirm"], False)
+            self.assertEqual(body["draft"], self.draft | dict(agents=[self.original, *extra]))
+            self.assertEqual(status, expected)
+        probes[0][2]["draft"]["policies"].clear()
+        self.assertEqual(probes[1][2]["draft"], self.draft)
+        self.assertEqual(len(self.draft["policies"]), 1)
+
+    def test_refuse_stale_or_ambiguous_fixture(self):
+        for patch in (dict(revision=7), dict(revision=True), dict(scope={"project_id": "foreign"}),
+                      dict(name="existing"), dict(backend="demo"), dict(digest="")):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                revision_probes(self.current, **(self.inputs | patch))
+        for agents in ([], [self.original, self.original], [self.original | dict(extra=True)]):
+            with self.subTest(agents=agents), self.assertRaises(ValueError):
+                revision_probes(dict(revision=8, draft=self.draft | dict(agents=agents)), **self.inputs)
 
 
 class ReviewEvidence(unittest.TestCase):
