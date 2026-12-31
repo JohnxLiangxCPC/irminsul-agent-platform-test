@@ -182,6 +182,8 @@ export function Audit({ initial, back }: { initial: string, back: () => void }) 
           {row.taskId && <small>任務　<code>{row.taskId}</code></small>}
           {row.runId && <small>執行紀錄　<code>{row.runId}</code></small>}
           {row.eventType === "skill_rollback" && row.operationId && <small>回滾作業　<code>{row.operationId}</code></small>}
+          {row.workflowVersionId && <small>流程版本　<code>{row.workflowVersionId}</code></small>}
+          {row.visitId && <small>節點執行　<code>{row.visitId}</code></small>}
           {row.versionId && <small>Agent 版本　<code>{row.versionId}</code></small>}
           {row.releaseId && row.skillName && row.skillVersion && <>
             <small>版本　<code>{row.releaseId}</code></small>

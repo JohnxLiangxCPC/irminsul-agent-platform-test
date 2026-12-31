@@ -116,6 +116,17 @@ pub enum Node {
         #[serde(default)]
         retry: Retry,
     },
+    Skill {
+        binding: definition::SkillSelector,
+        alias: String,
+        input: Input,
+        fields: Fields,
+        next: String,
+        #[serde(default = "output_tokens")]
+        max_output_tokens: u32,
+        #[serde(default)]
+        retry: Retry,
+    },
     McpRead {
         namespace: String,
         tool: String,
@@ -246,6 +257,7 @@ impl Node {
             Self::Input { next, .. }
             | Self::Map { next, .. }
             | Self::Model { next, .. }
+            | Self::Skill { next, .. }
             | Self::McpRead { next, .. } => Some(next),
             _ => None,
         }
@@ -255,6 +267,7 @@ impl Node {
         match self {
             Self::Map { input, .. }
             | Self::Model { input, .. }
+            | Self::Skill { input, .. }
             | Self::McpRead { input, .. }
             | Self::Output { input } => Some(input),
             _ => None,

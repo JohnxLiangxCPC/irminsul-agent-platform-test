@@ -78,14 +78,22 @@ impl<G: Gateways> Runtime<G> {
         {
             return Ok(false);
         }
-        let Ok((s, b)) = workflow::compile(
-            c.document.to_string().as_bytes(),
+        let current = match db.workflow_skills(c.candidate, true).await {
+            Ok(skills) => skills,
+            Err(Error::Definition(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let Ok(draft) = workflow::Draft::parse(c.document.to_string().as_bytes()) else {
+            return Ok(false);
+        };
+        let Ok((s, b)) = draft.compile(
             &Environment {
                 scope: &self.id.scope,
                 catalog: &auth.catalog,
                 schemas: &auth.schemas,
                 policy: &auth.policy,
             },
+            current.releases(),
         ) else {
             return Ok(false);
         };
@@ -122,9 +130,9 @@ impl<G: Gateways> Runtime<G> {
         let result = self.forward(&mut db, &task, key).await;
         match result {
             Ok((run, phase, view)) => db.project(&task, run, phase, view).await?,
-            Err(Error::Forbidden | Error::NotFound | Error::CorruptVersion) => {
-                db.project(&task, task.run_id, "failed", None).await?
-            }
+            Err(
+                Error::Definition(_) | Error::Forbidden | Error::NotFound | Error::CorruptVersion,
+            ) => db.project(&task, task.run_id, "failed", None).await?,
             Err(e) => return Err(e),
         }
         Ok(true)
@@ -136,7 +144,7 @@ impl<G: Gateways> Runtime<G> {
         t: &Task,
         key: [u8; 32],
     ) -> Result<(Option<Uuid>, &'static str, Option<Value>), Error> {
-        let (_, b) = self.restore(db, t.candidate, &t.author).await?;
+        let (_, b, _) = self.restore(db, t.candidate, &t.author, false).await?;
         let agent = a2a::workflow_fixture(t.candidate, key, ingress::Private(self.clone()));
         let id = match t.run_id.or(db.admitted(t).await?) {
             Some(run) => run,
@@ -169,7 +177,7 @@ impl<G: Gateways> Runtime<G> {
         {
             return Err(Error::Forbidden);
         }
-        self.restore(db, t.candidate, &t.author).await?;
+        self.restore(db, t.candidate, &t.author, true).await?;
         let terminal = answer["status"]["state"]
             .as_str()
             .ok_or(Error::CorruptVersion)?;

@@ -42,6 +42,7 @@ impl Plan {
         mut cursor: Cursor,
         path: &[Visit],
         input: Option<Value>,
+        skills: &WorkflowSkills,
     ) -> Result<Self, workflow::Error> {
         use workflow::Error;
         let node = s.graph().nodes.get(&r.node).ok_or(Error::Path)?;
@@ -89,6 +90,24 @@ impl Plan {
                     instructions: instructions.clone(),
                     fields: json!(fields),
                     max_output_tokens: *max_output_tokens,
+                });
+            }
+            Node::Skill {
+                binding,
+                alias,
+                fields,
+                max_output_tokens,
+                retry,
+                ..
+            } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.context = working;
+                p.retry = *retry;
+                p.call = Some(Call::Model {
+                    alias: alias.clone(),
+                    fields: json!(fields),
+                    max_output_tokens: *max_output_tokens,
+                    instructions: skills.instructions(binding).ok_or(Error::Skill)?,
                 });
             }
             Node::McpRead {

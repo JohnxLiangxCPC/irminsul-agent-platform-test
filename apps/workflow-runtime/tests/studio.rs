@@ -13,6 +13,9 @@ use storage::Identity;
 use tower::ServiceExt;
 use workflow_runtime::{Runtime, gateway::Sandbox};
 
+#[path = "studio/skills.rs"]
+mod skills;
+
 const KEY: [u8; 32] = [78; 32];
 const ROOT: &str = "/api/v1/workflows";
 const PR: &str = include_str!("../../../spec/fixtures/workflows/pr-risk.json");
@@ -20,13 +23,16 @@ const GUIDE: &str = include_str!("../../../spec/fixtures/workflows/revise-guide.
 
 struct Harness {
     app: PgPool,
+    worker_pool: PgPool,
     worker: Arc<Runtime<Sandbox>>,
 }
 impl Harness {
     async fn new(owner: &PgPool) -> Self {
         sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
             ('demo','review','author','author'),('demo','review','alice','author'),
-            ('demo','review','workflow-runtime','workflow');
+            ('demo','review','workflow-runtime','workflow'),
+            ('demo','review','peer','skill_reviewer'), ('demo','review','maint','skill_maintainer'),
+            ('demo','review','audit','auditor');
             INSERT INTO irminsul.connections(tenant_id,project_id,slug,secret_ref)
             VALUES('demo','review','sandbox','secret://fixture');
             INSERT INTO irminsul.connection_grants SELECT tenant_id,project_id,'author',id FROM irminsul.connections;
@@ -50,6 +56,7 @@ impl Harness {
             .unwrap();
         Self {
             app,
+            worker_pool: pool.clone(),
             worker: Arc::new(Runtime::new(pool, Arc::new(Sandbox)).await.unwrap()),
         }
     }
@@ -266,6 +273,8 @@ async fn studio_rejects_invalid_graph_and_surfaces_retry_or_denial(owner: PgPool
 async fn studio_browser_workflows(owner: PgPool) {
     use axum::routing::get;
     let h = Harness::new(&owner).await;
+    skills::release(&h, "1.2.0", true, 0).await;
+    skills::release(&h, "1.3.0", true, 1).await;
     let mut app = h.router("author").route(
         "/api/v1/me",
         get(|| async { axum::Json(json!({"displayName":"Test","csrfToken":"fixture-only"})) }),
@@ -319,5 +328,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (8, 1, 0));
+    assert_eq!(runs, (10, 1, 0));
 }

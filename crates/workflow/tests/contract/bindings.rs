@@ -162,3 +162,95 @@ fn admitted_binding_cannot_be_reused_by_another_version() {
     assert_ne!(old.digest(), changed.digest());
     assert_eq!(changed.recheck(&f.env(), &b), Err(Error::Integrity));
 }
+
+#[test]
+fn skill_requires_server_evidence_and_exact_scoped_read_inputs() {
+    use definition::{ResolvedSkill, SkillPin, Tool};
+    let f = Fixture::new();
+    let source = edited(PR, |g| {
+        let risk = &mut g["nodes"]["risk"];
+        risk.as_object_mut().unwrap().remove("instructions");
+        risk["kind"] = json!("skill");
+        risk["binding"] = json!({"name":"code-review","version":"1.2.0"});
+    });
+    let pin = SkillPin {
+        name: "code-review".into(),
+        version: "1.2.0".into(),
+        release_id: Uuid::from_u128(22),
+        digest: format!("sha256:{}", "ab".repeat(32)),
+    };
+    let mut release = ResolvedSkill {
+        scope: f.scope.clone(),
+        pin: pin.clone(),
+        required_tools: vec![Tool {
+            namespace: "engineering".into(),
+            name: "github__read_pr".into(),
+            effect: "read".into(),
+        }],
+    };
+    let with = |r: &ResolvedSkill| {
+        Draft::parse(&source)
+            .unwrap()
+            .compile(&f.env(), std::slice::from_ref(r))
+    };
+    assert!(matches!(compile(&source, &f.env()), Err(Error::Skill)));
+    let (s, b) = with(&release).unwrap();
+    assert!(s.skill_pins() == [pin]);
+    assert_eq!(s.recheck(&f.env(), &b), Err(Error::Skill));
+    assert!(Snapshot::restore(s.canonical(), s.digest(), &f.env()).is_err());
+    Snapshot::restore_with_skills(
+        s.canonical(),
+        s.digest(),
+        &f.env(),
+        std::slice::from_ref(&release),
+    )
+    .unwrap();
+    release.pin.release_id = Uuid::from_u128(23);
+    assert!(matches!(
+        Snapshot::restore_with_skills(
+            s.canonical(),
+            s.digest(),
+            &f.env(),
+            std::slice::from_ref(&release)
+        ),
+        Err(Error::Integrity)
+    ));
+    release.required_tools[0].effect = "write".into();
+    assert!(matches!(with(&release), Err(Error::SkillTool)));
+    release.scope.project = "foreign".into();
+    assert!(matches!(with(&release), Err(Error::Skill)));
+    for bad in ["latest", "1.*", "1.0.0-01", "1.0", "^1.2.0"] {
+        let raw = edited(&source, |g| {
+            g["nodes"]["risk"]["binding"]["version"] = json!(bad)
+        });
+        assert!(
+            Draft::parse(&raw)
+                .and_then(|d| d.selectors().map(|_| ()))
+                .is_err()
+        );
+    }
+    let forged = edited(&source, |g| {
+        g["nodes"]["risk"]["binding"]["digest"] = json!("forged")
+    });
+    assert!(matches!(Draft::parse(&forged), Err(Error::Format)));
+}
+
+#[test]
+fn workflow_selectors_deduplicate_without_accepting_version_conflicts() {
+    let raw = edited(GUIDE, |g| {
+        for key in ["writer", "review"] {
+            let n = &mut g["nodes"][key];
+            n.as_object_mut().unwrap().remove("instructions");
+            n["kind"] = json!("skill");
+            n["binding"] = json!({"name":"guide","version":"1.0.0"});
+        }
+    });
+    assert_eq!(Draft::parse(&raw).unwrap().selectors().unwrap().len(), 1);
+    let other = edited(&raw, |g| {
+        g["nodes"]["review"]["binding"]["version"] = json!("2.0.0")
+    });
+    assert!(matches!(
+        Draft::parse(&other).unwrap().selectors(),
+        Err(Error::Skill)
+    ));
+}

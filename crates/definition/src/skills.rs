@@ -26,8 +26,14 @@ pub struct ResolvedSkill {
     pub required_tools: Vec<Tool>,
 }
 
+impl SkillSelector {
+    pub fn exact(&self) -> bool {
+        semver::Version::parse(&self.version).is_ok_and(|v| v.to_string() == self.version)
+    }
+}
+
 impl SkillPin {
-    fn matches(&self, selector: &SkillSelector) -> bool {
+    pub fn matches(&self, selector: &SkillSelector) -> bool {
         self.name == selector.name
             && self.version == selector.version
             && !self.release_id.is_nil()
@@ -44,9 +50,7 @@ impl Spec {
         self.skill_bindings
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name)
-            && self.skill_bindings.iter().all(|s| {
-                semver::Version::parse(&s.version).is_ok_and(|v| v.to_string() == s.version)
-            })
+            && self.skill_bindings.iter().all(SkillSelector::exact)
     }
 
     pub(crate) fn matches_pins(&self, pins: &[SkillPin]) -> bool {

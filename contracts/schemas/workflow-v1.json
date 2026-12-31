@@ -196,6 +196,14 @@
         "action": {"$ref": "#/$defs/edge"}
       }
     },
+    "workflowSkill": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
+        "version": {"type": "string", "maxLength": 128, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"}
+      }
+    },
     "node": {
       "oneOf": [
         {
@@ -218,6 +226,21 @@
             "kind": {"const": "model"},
             "alias": {"$ref": "#/$defs/alias"},
             "instructions": {"type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S"},
+            "input": {"$ref": "#/$defs/input"},
+            "fields": {"$ref": "#/$defs/fields"},
+            "next": {"$ref": "#/$defs/id"},
+            "maxOutputTokens": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "retry": {"$ref": "#/$defs/retry"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "alias", "binding", "input", "fields", "next"],
+          "properties": {
+            "kind": {"const": "skill"},
+            "alias": {"$ref": "#/$defs/alias"},
+            "binding": {"$ref": "#/$defs/workflowSkill"},
             "input": {"$ref": "#/$defs/input"},
             "fields": {"$ref": "#/$defs/fields"},
             "next": {"$ref": "#/$defs/id"},

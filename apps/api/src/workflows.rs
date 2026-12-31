@@ -36,18 +36,24 @@ async fn editor(pool: &PgPool, caller: &Caller) -> Result<Editor, StatusCode> {
     Editor::begin(pool, who).await.map_err(status)
 }
 
-fn compile(raw: &[u8]) -> Result<Snapshot, workflow::Error> {
+async fn compile(db: &mut Editor, raw: &[u8], freezing: bool) -> Result<Snapshot, workflow::Error> {
     let auth = Authority::fixture();
-    workflow::compile(
-        raw,
-        &Environment {
-            scope: &auth.catalog.scope,
-            catalog: &auth.catalog,
-            schemas: &auth.schemas,
-            policy: &auth.policy,
-        },
-    )
-    .map(|pair| pair.0)
+    let draft = workflow::Draft::parse(raw)?;
+    let releases = db
+        .resolve(&draft.selectors()?, freezing)
+        .await
+        .map_err(|_| workflow::Error::Skill)?;
+    draft
+        .compile(
+            &Environment {
+                scope: &auth.catalog.scope,
+                catalog: &auth.catalog,
+                schemas: &auth.schemas,
+                policy: &auth.policy,
+            },
+            &releases,
+        )
+        .map(|pair| pair.0)
 }
 
 fn operation(headers: &HeaderMap) -> Result<Uuid, StatusCode> {
@@ -59,8 +65,8 @@ fn operation(headers: &HeaderMap) -> Result<Uuid, StatusCode> {
 }
 
 async fn check(c: Caller, State(pool): State<PgPool>, body: Bytes) -> Answer {
-    let db = editor(&pool, &c).await?;
-    let result = compile(&body);
+    let mut db = editor(&pool, &c).await?;
+    let result = compile(&mut db, &body, false).await;
     db.finish(
         "workflow_check",
         if result.is_ok() { "verified" } else { "denied" },
@@ -101,7 +107,7 @@ async fn save(
     if expected == i64::MAX {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let Ok(s) = compile(&body) else {
+    let Ok(s) = compile(&mut db, &body, false).await else {
         db.finish("workflow_edit", "denied", Some(key))
             .await
             .map_err(status)?;
@@ -132,7 +138,23 @@ async fn freeze(
 ) -> Answer {
     let mut db = editor(&pool, &c).await?;
     let revision = expected_revision(&headers)?;
-    let candidate = db.freeze(&name, revision).await.map_err(status)?;
+    let head = db
+        .revisions(&name, Some(revision))
+        .await
+        .map_err(status)?
+        .pop()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let snapshot = compile(&mut db, head.document.to_string().as_bytes(), true).await;
+    let Some(snapshot) = snapshot.ok().filter(|s| s.digest() == head.digest) else {
+        db.finish("workflow_freeze", "denied", None)
+            .await
+            .map_err(status)?;
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let candidate = db
+        .freeze(&name, revision, snapshot.skill_pins())
+        .await
+        .map_err(status)?;
     db.finish("workflow_freeze", "queued", Some(candidate))
         .await
         .map_err(status)?;
@@ -156,8 +178,13 @@ async fn submit(
     let mut db = editor(&pool, &c).await?;
     let key = operation(&headers)?;
     let document = db.authorized(candidate).await.map_err(status)?;
-    let s =
-        compile(document.to_string().as_bytes()).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let s = compile(&mut db, document.to_string().as_bytes(), false).await;
+    let Ok(s) = s else {
+        db.finish("workflow_preview", "denied", Some(key))
+            .await
+            .map_err(status)?;
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    };
     if !matches!(
         test.scenario.as_str(),
         "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid"

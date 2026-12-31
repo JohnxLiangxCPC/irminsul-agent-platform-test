@@ -84,6 +84,8 @@ pub struct Evidence {
     pub operation_id: Option<String>,
     pub release_id: Option<String>,
     pub version_id: Option<Uuid>,
+    pub workflow_version_id: Option<String>,
+    pub visit_id: Option<String>,
     pub run_id: Option<String>,
     pub task_id: Option<String>,
     pub skill_name: Option<String>,
@@ -162,7 +164,8 @@ impl SkillStore<'_> {
         let rows = sqlx::query_as(
             "SELECT project_id,source_sequence,event_id,actor_id,event_type,reason_code,outcome,
                     (extract(epoch FROM recorded_at)*1000000)::bigint AS recorded_at_micros,
-                    operation_id,release_id,version_id,run_id,task_id,skill_name,skill_version,
+                    operation_id,release_id,version_id,workflow->>'version' AS workflow_version_id,
+                    workflow->>'visit' AS visit_id,run_id,task_id,skill_name,skill_version,
                     skill_source,skill_revision,skill_digest,skill_validation
              FROM irminsul.audit_events WHERE tenant_id=$1 AND project_id=$2
                AND starts_with(event_type,'skill_') AND irminsul.has_role('auditor')

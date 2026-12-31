@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import {
   ArrowRight,
   Braces,
+  BookOpen,
   BrainCircuit,
   CheckCheck,
   CirclePlay,
@@ -32,6 +33,7 @@ import {
 export const icons = {
   input: CirclePlay,
   model: BrainCircuit,
+  skill: BookOpen,
   condition: GitBranch,
   switch: GitFork,
   output: CheckCheck,

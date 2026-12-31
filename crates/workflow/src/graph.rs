@@ -118,7 +118,9 @@ impl Dag {
             let field = |path: &str| self.field(&types, id, path);
             let node = &graph.nodes[id];
             let shape = match node {
-                Node::Input { fields, .. } | Node::Model { fields, .. } => fields.clone(),
+                Node::Input { fields, .. }
+                | Node::Model { fields, .. }
+                | Node::Skill { fields, .. } => fields.clone(),
                 Node::McpRead { max_bytes, .. } => Fields::from([(
                     "text".into(),
                     Field::Text {
@@ -278,7 +280,11 @@ impl Dag {
                 }
                 let reset = matches!(region.context, Context::Reset);
                 if reset != edge.carry.is_empty()
-                    || (!reset && !matches!(graph.nodes[&edge.to], Node::Model { .. }))
+                    || (!reset
+                        && !matches!(
+                            graph.nodes[&edge.to],
+                            Node::Model { .. } | Node::Skill { .. }
+                        ))
                 {
                     return Err(Error::Context);
                 }

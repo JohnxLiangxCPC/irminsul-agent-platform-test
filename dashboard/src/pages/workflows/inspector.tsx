@@ -1,4 +1,6 @@
 import { ShieldCheck, Trash2 } from "lucide-preact";
+import type { SkillPin, Node } from "@irminsul/sdk/studio";
+import { AgentSkills, useBindings } from "../agent-skills";
 import { icons } from "./canvas";
 import { FieldsEdit, Mapping, Num, Select } from "./controls";
 import { Decision } from "./decision";
@@ -76,7 +78,35 @@ function Limits({ graph, change }: InspectorProps) {
   );
 }
 
-export function Inspector(props: InspectorProps & { wire: (i: number) => void }) {
+type SkillProps = InspectorProps & { pins: SkillPin[] };
+
+function WorkflowSkill({ graph, change, pins, node }: SkillProps & { node: Extract<Node, { kind: "skill" }> }) {
+  const choices = node.binding.name ? [node.binding] : [];
+  const tools = Object.values(node.input).flatMap((binding) => {
+    if (!binding || !("from" in binding) || !binding.from.endsWith(".text")) return [];
+    const source = graph.nodes[binding.from.slice(0, -5)];
+    return source?.kind === "mcpRead"
+      ? [{ namespace: source.namespace, name: source.tool, effect: "read" as const }]
+      : [];
+  });
+  const { entries } = useBindings(choices, tools);
+  return (
+    <AgentSkills
+      workflow
+      choices={choices}
+      tools={tools}
+      pins={pins}
+      entries={entries}
+      change={(next) =>
+        change((_, n) => {
+          if (n.kind === "skill") n.binding = next[0] ?? { name: "", version: "" };
+        })
+      }
+    />
+  );
+}
+
+export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
   const { graph: g, id, change } = props,
     n = g.nodes[id]!,
     Icon = icons[n.kind];
@@ -134,7 +164,7 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
             }
           />
         )}
-        {n.kind === "model" && (
+        {(n.kind === "model" || n.kind === "skill") && (
           <>
             <Select
               label="模型別名"
@@ -142,23 +172,53 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
               options={["review-fast"]}
               set={(v) =>
                 change((_, node) => {
-                  if (node.kind === "model") node.alias = v;
+                  if (node.kind === "model" || node.kind === "skill") node.alias = v;
                 })
               }
             />
-            <label>
-              模型指令
-              <textarea
-                rows={4}
-                value={n.instructions}
-                onInput={(e) => {
-                  const v = e.currentTarget.value;
-                  change((_, node) => {
-                    if (node.kind === "model") node.instructions = v;
-                  });
-                }}
-              />
-            </label>
+            {n.kind === "model" ? (
+              <>
+                <label>
+                  模型指令
+                  <textarea
+                    rows={4}
+                    value={n.instructions}
+                    onInput={(e) => {
+                      const v = e.currentTarget.value;
+                      change((_, node) => {
+                        if (node.kind === "model") node.instructions = v;
+                      });
+                    }}
+                  />
+                </label>
+                <button
+                  onClick={() => {
+                    if (confirm("改用 Skill 後會移除目前的模型指令。繼續嗎？"))
+                      change((graph) => {
+                        const { instructions, ...rest } = n;
+                        graph.nodes[id] = { ...rest, kind: "skill", binding: { name: "", version: "" } };
+                      });
+                  }}
+                >
+                  使用 Skill 指令
+                </button>
+              </>
+            ) : (
+              <>
+                <WorkflowSkill {...props} node={n} />
+                <button
+                  onClick={() => {
+                    if (confirm("移除此節點的 Skill 綁定並改用模型指令？"))
+                      change((graph) => {
+                        const { binding, ...rest } = n;
+                        graph.nodes[id] = { ...rest, kind: "model", instructions: "依照輸入整理重點。" };
+                      });
+                  }}
+                >
+                  改用模型指令
+                </button>
+              </>
+            )}
             <Num
               label="輸出 Token 上限"
               min={1}
@@ -166,7 +226,7 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
               value={n.maxOutputTokens ?? 512}
               set={(v) =>
                 change((_, node) => {
-                  if (node.kind === "model") node.maxOutputTokens = v;
+                  if (node.kind === "model" || node.kind === "skill") node.maxOutputTokens = v;
                 })
               }
             />
@@ -175,7 +235,7 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
               fields={n.fields}
               edit={(fields) =>
                 change((_, node) => {
-                  if (node.kind === "model") node.fields = fields;
+                  if (node.kind === "model" || node.kind === "skill") node.fields = fields;
                 })
               }
             />
@@ -207,7 +267,7 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
             />
           </>
         )}
-        {(n.kind === "mcpRead" || n.kind === "model") && (
+        {(n.kind === "mcpRead" || n.kind === "model" || n.kind === "skill") && (
           <details class="wf-details">
             <summary>重試政策 · 最多 {retry.maxAttempts} 次</summary>
             <Num
@@ -217,7 +277,8 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
               max={5}
               set={(maxAttempts) =>
                 change((_, node) => {
-                  if (node.kind === "mcpRead" || node.kind === "model") node.retry = { ...retry, maxAttempts };
+                  if (node.kind === "mcpRead" || node.kind === "model" || node.kind === "skill")
+                    node.retry = { ...retry, maxAttempts };
                 })
               }
             />
@@ -228,7 +289,8 @@ export function Inspector(props: InspectorProps & { wire: (i: number) => void })
               max={60000}
               set={(backoffMs) =>
                 change((_, node) => {
-                  if (node.kind === "mcpRead" || node.kind === "model") node.retry = { ...retry, backoffMs };
+                  if (node.kind === "mcpRead" || node.kind === "model" || node.kind === "skill")
+                    node.retry = { ...retry, backoffMs };
                 })
               }
             />

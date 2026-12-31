@@ -17,7 +17,9 @@ page.on("dialog", (dialog) => dialog.accept());
 await context.route("**/*", async (route) => {
   const req = route.request(),
     url = new URL(req.url());
-  const workflow = url.pathname.startsWith("/api/v1/workflows/");
+  const workflow =
+    url.pathname.startsWith("/api/v1/workflows/") ||
+    (req.method() === "GET" && url.pathname.startsWith("/api/v1/skills/code-review/versions"));
   if (
     url.origin !== origin ||
     (!workflow && !["/", "/app.js", "/app.css", "/api/v1/me"].includes(url.pathname))
@@ -173,13 +175,52 @@ async function pr() {
   assert.match(await history.innerText(), /嘗試 2/);
   await shot("mobile-history");
 }
+async function bindings() {
+  const select = (version) => page.locator(".release-row").filter({ hasText: version }).click();
+  const changes = page.locator(".binding-preview");
+  await click("流程設計");
+  await click("節點 分析風險");
+  await click("使用 Skill 指令");
+  assert.ok(await button("驗證").isDisabled());
+  await field("diff 來源").selectOption("start.repository");
+  await field("查詢 Skill 名稱").fill("code-review");
+  await click("查詢版本");
+  await select("1.2.0");
+  await changes.getByText("全部內容").waitFor();
+  assert.ok(await button("綁定此版本").isDisabled());
+  await field("diff 來源").selectOption("read.text");
+  await click("綁定此版本");
+  await shown("已綁定 1 項");
+  await shot("skill-mobile");
+  await save();
+  await register();
+  await run("default", "succeeded");
+  await page.setViewportSize({ width: 1360, height: 960 });
+  await page.reload();
+  await history.locator('[data-phase="succeeded"]').waitFor();
+  await click("流程設計");
+  await click("節點 分析風險");
+  await click("變更版本");
+  await select("1.3.0");
+  await changes.getByText("修訂差異").waitFor();
+  assert.match(await changes.locator("del").innerText(), /Check the attempt limit for 1\.2\.0/);
+  assert.match(await changes.locator("ins").innerText(), /Check the attempt limit for 1\.3\.0/);
+  await shot("skill-upgrade");
+  await click("確認變更版本");
+  await save();
+  await register();
+  await run("default", "succeeded");
+}
 try {
   await guide();
   await pr();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 8);
+  await bindings();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 10);
   assert.equal(sent.filter(([method]) => method === "DELETE").length, 1);
   assert.deepEqual(errors, []);
-  console.log("Workflow Studio verified both graphs, eight private tasks and cancellation during re-entry");
+  console.log(
+    "Workflow Studio verified both graphs, Skill upgrade, ten private tasks and cancellation during re-entry",
+  );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));
   throw e;

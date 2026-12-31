@@ -4,6 +4,9 @@ mod binding;
 pub mod fixture;
 mod graph;
 mod json;
+mod skills;
+use definition::{ResolvedSkill, SkillPin};
+pub use skills::Draft;
 mod transition;
 mod types;
 
@@ -28,6 +31,10 @@ static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
 /// Stable diagnostics without author text, tool arguments or model output.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("invalid or unavailable Skill release")]
+    Skill,
+    #[error("Skill requires a mapped read tool")]
+    SkillTool,
     #[error("invalid workflow document")]
     Format,
     #[error("inline credentials and URLs are prohibited")]
@@ -67,18 +74,16 @@ pub struct Snapshot {
     document: Document,
     shapes: graph::Shapes,
     pins: binding::Pins,
+    skill_pins: Vec<SkillPin>,
     canonical: Vec<u8>,
     digest: String,
 }
 
 pub fn compile(input: &[u8], env: &Environment<'_>) -> Result<(Snapshot, Binding), Error> {
-    if input.len() > MAX_BYTES {
-        return Err(Error::Format);
-    }
-    compile_value(json::decode(input)?, env)
+    Draft::parse(input)?.compile(env, &[])
 }
 
-fn compile_value(value: Value, env: &Environment<'_>) -> Result<(Snapshot, Binding), Error> {
+fn parse(value: Value) -> Result<Document, Error> {
     if !VALIDATOR.is_valid(&value) {
         return Err(Error::Format);
     }
@@ -91,10 +96,23 @@ fn compile_value(value: Value, env: &Environment<'_>) -> Result<(Snapshot, Bindi
             *instructions = instructions.replace("\r\n", "\n").replace('\r', "\n");
         }
     }
+    Ok(document)
+}
+
+fn compile_document(
+    document: Document,
+    env: &Environment<'_>,
+    releases: &[ResolvedSkill],
+) -> Result<(Snapshot, Binding), Error> {
     let shapes = graph::validate(&document.spec, env.policy)?;
+    let skill_pins = skills::resolve(&document.spec, env.scope, releases)?;
     let (pins, deployment) = env.resolve(&document.spec, &shapes)?;
     let mut content =
         json!({"runtimeCompatibility":RUNTIME,"workflow":document,"toolSchemas":pins});
+    if !skill_pins.is_empty() {
+        content["runtimeCompatibility"] = json!("irminsul-workflow/v1.1");
+        content["skillPins"] = json!(&skill_pins);
+    }
     content.sort_all_objects();
     let canonical = serde_json::to_vec(&content).map_err(|_| Error::Format)?;
     if canonical.len() > 2 * MAX_BYTES {
@@ -111,6 +129,7 @@ fn compile_value(value: Value, env: &Environment<'_>) -> Result<(Snapshot, Bindi
             document,
             shapes,
             pins,
+            skill_pins,
             canonical,
             digest,
         },
@@ -119,6 +138,9 @@ fn compile_value(value: Value, env: &Environment<'_>) -> Result<(Snapshot, Bindi
 }
 
 impl Snapshot {
+    pub fn skill_pins(&self) -> &[SkillPin] {
+        &self.skill_pins
+    }
     pub fn name(&self) -> &str {
         &self.document.metadata.name
     }
@@ -145,12 +167,21 @@ impl Snapshot {
         expected: &str,
         env: &Environment<'_>,
     ) -> Result<(Self, Binding), Error> {
+        Self::restore_with_skills(bytes, expected, env, &[])
+    }
+
+    pub fn restore_with_skills(
+        bytes: &[u8],
+        expected: &str,
+        env: &Environment<'_>,
+        releases: &[ResolvedSkill],
+    ) -> Result<(Self, Binding), Error> {
         if bytes.len() > 2 * MAX_BYTES || content_digest(bytes) != expected {
             return Err(Error::Integrity);
         }
         let mut value = json::decode(bytes)?;
         let graph = value.get_mut("workflow").ok_or(Error::Integrity)?.take();
-        let (snapshot, binding) = compile_value(graph, env)?;
+        let (snapshot, binding) = compile_document(parse(graph)?, env, releases)?;
         if bytes != snapshot.canonical {
             return Err(Error::Integrity);
         }
@@ -160,6 +191,9 @@ impl Snapshot {
     /// Before each dispatch compare the current binding to the one admitted
     /// with the run. Do not silently adopt a replacement target.
     pub fn recheck(&self, env: &Environment<'_>, admitted: &Binding) -> Result<(), Error> {
+        if !self.skill_pins.is_empty() {
+            return Err(Error::Skill);
+        }
         if self.digest != admitted.definition_digest {
             return Err(Error::Integrity);
         }

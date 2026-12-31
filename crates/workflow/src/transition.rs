@@ -129,7 +129,12 @@ impl Snapshot {
         if bytes.len() > crate::MAX_BYTES
             || !matches!(
                 self.graph().nodes.get(id),
-                Some(Node::Input { .. } | Node::Model { .. } | Node::McpRead { .. })
+                Some(
+                    Node::Input { .. }
+                        | Node::Model { .. }
+                        | Node::Skill { .. }
+                        | Node::McpRead { .. }
+                )
             )
         {
             return Err(Error::Result);

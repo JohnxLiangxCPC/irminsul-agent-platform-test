@@ -45,9 +45,10 @@ export function useBindings(choices: Choices, tools: SkillTool[]) {
 type Props = {
   choices: Choices, pins: SkillPin[], tools: SkillTool[], entries: (Verified | null)[],
   change: (choices: Choices) => void,
+  workflow?: boolean,
 };
 
-export function AgentSkills({ choices, pins, tools, entries, change }: Props) {
+export function AgentSkills({ choices, pins, tools, entries, change, workflow }: Props) {
   const [name, setName] = useState("");
   const [rows, setRows] = useState<SkillRelease[]>();
   const [before, setBefore] = useState<number>();
@@ -105,13 +106,13 @@ export function AgentSkills({ choices, pins, tools, entries, change }: Props) {
   function apply() {
     if (!preview || required.length) return;
     const { name, version } = preview.release;
-    change([...keep(name), { name, version }].sort((a, b) => a.name < b.name ? -1 : 1));
+    change(workflow ? [{ name, version }] : [...keep(name), { name, version }].sort((a, b) => a.name < b.name ? -1 : 1));
     reset();
     setName("");
   }
   return <section class="card agent-skills" aria-label="私有 Skill 綁定">
     <div class="row"><BookOpen/><h2>私有 Skill 綁定</h2><small class="push">已綁定 {choices.length} 項</small></div>
-    <p>依名稱查詢已核准的版本。更新時需重新凍結 Agent。</p>
+    <p>{workflow ? "每個節點可選一個已核准版本。變更後需重新註冊流程。" : "依名稱查詢已核准的版本。更新時需重新凍結 Agent。"}</p>
     <fieldset disabled={busy} aria-busy={busy}>
       {choices.map((c, i) => {
         const entry = entries[i];
@@ -141,7 +142,7 @@ export function AgentSkills({ choices, pins, tools, entries, change }: Props) {
       {preview && <div class="binding-preview">
         {preview.unavailable && <p class="warning">原版本 {preview.unavailable} 已無法取得。請確認新版本的全部內容。</p>}
         <Changes view={preview.comparison}/>
-        {required.length > 0 && <p class="warning">請先在 MCP 工具中選取　{required.join("、")}</p>}
+        {required.length > 0 && <p class="warning">{workflow ? "請先在輸入對應選擇唯讀結果" : "請先在 MCP 工具中選取"}　{required.join("、")}</p>}
         <button class="primary skill-save" onClick={apply}
           disabled={!!required.length || selected?.version === preview.release.version || (!selected && choices.length >= 64)}>
           <Check/>{selected?.version === preview.release.version ? "已綁定此版本" : selected ? "確認變更版本" : "綁定此版本"}

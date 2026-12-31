@@ -290,7 +290,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
               if (!blocked) setError("");
             }}
           />
-          <Inspector key={selected} {...props} wire={setWire} />
+          <Inspector pins={head?.skill_pins ?? []} key={selected} {...props} wire={setWire} />
         </fieldset>
       )}
       {page === 1 && !blocked && (

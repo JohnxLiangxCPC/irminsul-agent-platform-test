@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use storage::{
     Error, Identity,
-    workflows::{Store, Version},
+    workflows::{Store, Version, WorkflowSkills},
 };
 use workflow::{Binding, Environment, Snapshot};
 
@@ -94,7 +94,8 @@ impl<G: Gateways> Runtime<G> {
         db: &mut Store,
         id: Uuid,
         subject: &str,
-    ) -> Result<(Snapshot, Binding), Error> {
+        lock_skills: bool,
+    ) -> Result<(Snapshot, Binding, WorkflowSkills), Error> {
         let v = db.version(id).await?;
         let auth = self.gateway.authority();
         if subject != v.subject
@@ -102,7 +103,8 @@ impl<G: Gateways> Runtime<G> {
         {
             return Err(Error::Forbidden);
         }
-        let (snapshot, b) = Snapshot::restore(
+        let skills = db.workflow_skills(id, lock_skills).await?;
+        let (snapshot, b) = Snapshot::restore_with_skills(
             &v.graph,
             &v.digest,
             &Environment {
@@ -111,17 +113,18 @@ impl<G: Gateways> Runtime<G> {
                 schemas: &auth.schemas,
                 policy: &auth.policy,
             },
+            skills.releases(),
         )
         .map_err(|_| Error::CorruptVersion)?;
         if binding(&b) != v.binding {
             return Err(Error::Forbidden);
         }
-        Ok((snapshot, b))
+        Ok((snapshot, b, skills))
     }
 
     pub async fn private(self: Arc<Self>, id: Uuid, key: [u8; 32]) -> Result<axum::Router, Error> {
         let mut db = self.begin().await?;
-        self.restore(&mut db, id, "alice").await?;
+        self.restore(&mut db, id, "alice", true).await?;
         db.commit().await?;
         Ok(a2a::workflow_fixture(id, key, ingress::Private(self)))
     }

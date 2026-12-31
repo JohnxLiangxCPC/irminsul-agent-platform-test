@@ -117,3 +117,11 @@ svg.wf-diagram { display:block; width:100%; min-width:480px; max-width:580px; he
   .wf-hint { display:none }
   .wf-foot { font-size:11px }
 }
+
+.wf .agent-skills { padding:12px; margin:16px 0 10px; box-shadow:none }
+.wf .agent-skills .row { flex-wrap:wrap; gap:8px }
+.wf .agent-skills h2 { font-size:15px }
+.wf .agent-skills button { white-space:normal }
+.wf .agent-skills .skill-open input { margin:0 }
+.wf .agent-skills .skill-changes { padding:10px }
+.wf .agent-skills code { overflow-wrap:anywhere; white-space:pre-wrap }

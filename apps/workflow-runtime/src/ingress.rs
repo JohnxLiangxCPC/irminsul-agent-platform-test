@@ -9,7 +9,7 @@ fn failure(e: Error) -> Failure {
     match e {
         Error::NotFound => Failure::NotFound,
         Error::Conflict => Failure::Conflict,
-        Error::Forbidden | Error::CorruptVersion => Failure::Forbidden,
+        Error::Definition(_) | Error::Forbidden | Error::CorruptVersion => Failure::Forbidden,
         _ => Failure::StorageUnavailable,
     }
 }
@@ -30,7 +30,11 @@ async fn deny(mut db: Store, id: Uuid, f: Failure) -> Failure {
 impl<G: Gateways> Ingress for Private<G> {
     async fn accept(&self, m: Submission) -> Result<Uuid, Failure> {
         let mut db = self.0.begin().await.map_err(failure)?;
-        let (s, b) = match self.0.restore(&mut db, m.version_id, &m.subject).await {
+        let (s, b, _) = match self
+            .0
+            .restore(&mut db, m.version_id, &m.subject, true)
+            .await
+        {
             Ok(pair) => pair,
             Err(e) => return Err(deny(db, m.version_id, failure(e)).await),
         };
@@ -77,7 +81,11 @@ impl<G: Gateways> Ingress for Private<G> {
         else {
             return Err(deny(db, m.version_id, Failure::NotFound).await);
         };
-        if let Err(e) = self.0.restore(&mut db, m.version_id, &m.subject).await {
+        if let Err(e) = self
+            .0
+            .restore(&mut db, m.version_id, &m.subject, true)
+            .await
+        {
             return Err(deny(db, m.version_id, failure(e)).await);
         }
         if r.active() {

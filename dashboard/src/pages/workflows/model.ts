@@ -21,6 +21,7 @@ export type InspectorProps = { graph: Graph; id: string; change: Change };
 export const kinds: Record<Kind, string> = {
   input: "輸入",
   model: "模型",
+  skill: "Skill",
   mcpRead: "唯讀工具",
   map: "欄位對應",
   condition: "條件",
@@ -121,6 +122,15 @@ export function node(kind: Exclude<Kind, "input">, next: string): Node {
       return { kind, input, next };
     case "output":
       return { kind, input };
+    case "skill":
+      return {
+        kind,
+        input,
+        next,
+        alias: "review-fast",
+        binding: { name: "", version: "" },
+        fields: { text: { type: "text", maxBytes: 1024 } },
+      };
     case "model":
       return {
         kind,
@@ -186,9 +196,17 @@ export function example(e: Edge, g: Graph, id: string) {
   return ("reenter" in e ? "返回 " : "前往 ") + (target ? title(target) : "未連接");
 }
 export function problem(g: Graph): string | undefined {
+  const versions = new Map<string, string>();
   for (const [id, n] of Object.entries(g.nodes)) {
     if (!n) continue;
     const label = title(id) + " · ";
+    if (n.kind === "skill") {
+      const { name, version } = n.binding;
+      if (!name || !version) return label + "請選擇已核准的 Skill 版本";
+      if (versions.has(name) && versions.get(name) !== version)
+        return label + "同一流程必須使用相同的 " + name + " 版本";
+      versions.set(name, version);
+    }
     if (forward(n).some((k) => !Object.hasOwn(g.nodes, k))) return label + "請連接所有分支";
     if (
       "input" in n &&
@@ -242,6 +260,8 @@ export const diagnostics: Record<string, string> = {
   "invalid loop boundary, exit or return": "請檢查迴圈起點、出口與返回目標，返回後必須重新評分。",
   "required gate missing or bypassed": "必要節點遺失，或部分路徑略過必要節點。",
   "invalid context mapping or limit": "返回欄位或歷史上限不正確。",
+  "invalid or unavailable Skill release": "Skill 版本無法驗證，請確認版本仍有效且有權使用。",
+  "Skill requires a mapped read tool": "請將 Skill 要求的唯讀工具結果直接對應至節點輸入。",
   "no eligible model": "模型未授權或超過輸出限制。",
   "no eligible read tool": "找不到已授權的唯讀工具。",
   "tool input or schema pin mismatch": "工具輸入與核准的結構不相符。",

@@ -68,12 +68,19 @@ impl ScopedTx {
         &mut self,
         spec: &Spec,
     ) -> Result<Vec<ResolvedSkill>, Error> {
-        if spec.skill_bindings.is_empty() {
+        self.resolve_selected(&spec.skill_bindings.iter().collect::<Vec<_>>())
+            .await
+    }
+
+    pub(crate) async fn resolve_selected(
+        &mut self,
+        selectors: &[&definition::SkillSelector],
+    ) -> Result<Vec<ResolvedSkill>, Error> {
+        if selectors.is_empty() {
             return Ok(Vec::new());
         }
         let scope = &self.identity.scope;
-        let (names, versions): (Vec<_>, Vec<_>) = spec
-            .skill_bindings
+        let (names, versions): (Vec<_>, Vec<_>) = selectors
             .iter()
             .map(|s| (s.name.as_str(), s.version.as_str()))
             .unzip();
@@ -89,7 +96,7 @@ impl ScopedTx {
         .bind(&versions)
         .fetch_all(&mut *self.tx)
         .await?;
-        if rows.len() != spec.skill_bindings.len() {
+        if rows.len() != selectors.len() {
             return Err(CompileError::SkillUnavailable.into());
         }
         rows.into_iter()

@@ -973,13 +973,14 @@ components:
     Workflow: { $ref: '../../contracts/schemas/workflow-v1.json' }
     WorkflowRevision:
       type: object
-      required: [revision, document, digest, candidate, state]
+      required: [revision, document, digest, candidate, state, skill_pins]
       properties:
         revision: { type: integer }
         document: { $ref: '#/components/schemas/Workflow' }
         digest: { type: string }
         candidate: { type: [string, 'null'] }
         state: { type: [string, 'null'], enum: [pending, registered, refused, null] }
+        skill_pins: { type: array, maxItems: 64, items: { $ref: '#/components/schemas/SkillPin' } }
     WorkflowPreview:
       type: object
       required: [task_id, candidate, phase, stopping]
@@ -1124,7 +1125,7 @@ components:
     SkillEvidence:
       type: object
       required: [projectId, sourceSequence, eventId, actorId, recordedAtMicros, eventType, reasonCode, outcome,
-                 operationId, releaseId, versionId, runId, taskId, skillName, skillVersion, skillSource, skillRevision,
+                 operationId, releaseId, versionId, workflowVersionId, visitId, runId, taskId, skillName, skillVersion, skillSource, skillRevision,
                  skillDigest, skillValidation]
       properties:
         projectId: { type: string }
@@ -1138,6 +1139,8 @@ components:
         operationId: { type: [string, 'null'] }
         releaseId: { type: [string, 'null'] }
         versionId: { type: [string, 'null'], format: uuid }
+        workflowVersionId: { type: [string, 'null'], format: uuid }
+        visitId: { type: [string, 'null'], format: uuid }
         runId: { type: [string, 'null'] }
         taskId: { type: [string, 'null'] }
         skillName: { type: [string, 'null'] }

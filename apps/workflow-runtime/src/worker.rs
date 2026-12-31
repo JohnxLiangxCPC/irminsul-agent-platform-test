@@ -33,6 +33,19 @@ impl<G: Gateways> Runtime<G> {
         Ok(())
     }
 
+    async fn withdrawn(&self, mut db: Store, r: &Run) -> Result<(), Error> {
+        db.skill_event(r, None).await?;
+        // Never retry a request whose acceptance may have raced withdrawal.
+        let t = expired(r).unwrap_or_else(|| {
+            if r.fence.is_some() {
+                hold(r, "unresolved")
+            } else {
+                failed(r, "skill_unavailable")
+            }
+        });
+        self.stop(db, r, t).await
+    }
+
     /// Returns false when there is no due work in this project.
     pub async fn tick(&self) -> Result<bool, Error> {
         let result = self.step().await;
@@ -48,12 +61,21 @@ impl<G: Gateways> Runtime<G> {
             db.commit().await?;
             return Ok(false);
         };
+        // Preserve denial evidence even if the lease expired during a restart.
+        if r.skill_revoked {
+            self.withdrawn(db, &r).await?;
+            return Ok(true);
+        }
         if let Some(t) = expired(&r) {
             self.stop(db, &r, t).await?;
             return Ok(true);
         }
         let mut p = match self.plan(&mut db, &r).await {
             Ok(p) => p,
+            Err(Error::Definition(_)) => {
+                self.withdrawn(db, &r).await?;
+                return Ok(true);
+            }
             Err(e) => {
                 let t = match e {
                     Error::Forbidden | Error::CorruptVersion => failed(&r, "authorization"),
@@ -134,7 +156,7 @@ impl<G: Gateways> Runtime<G> {
     }
 
     async fn plan(&self, db: &mut Store, r: &Run) -> Result<Plan, Error> {
-        let (s, b) = self.restore(db, r.version_id, &r.subject).await?;
+        let (s, b, skills) = self.restore(db, r.version_id, &r.subject, true).await?;
         let cursor: Cursor =
             serde_json::from_value(r.cursor.clone()).map_err(|_| Error::NotFound)?;
         let input = if matches!(s.graph().nodes.get(&r.node), Some(Node::Input { .. })) {
@@ -147,7 +169,11 @@ impl<G: Gateways> Runtime<G> {
             let output = serde_json::from_value(value).map_err(|_| Error::NotFound)?;
             path.push(Visit { id, node, output });
         }
-        let mut plan = Plan::build(&s, &b, r, cursor, &path, input).map_err(|_| Error::NotFound)?;
+        let mut plan =
+            Plan::build(&s, &b, r, cursor, &path, input, &skills).map_err(|_| Error::NotFound)?;
+        if let Some(Node::Skill { binding, .. }) = s.graph().nodes.get(&r.node) {
+            db.skill_event(r, Some(&binding.name)).await?;
+        }
         plan.blocked_reason = plan.blocked(r, &b);
         Ok(plan)
     }
@@ -166,12 +192,20 @@ impl<G: Gateways> Runtime<G> {
             db.commit().await?;
             return Ok(None);
         }
+        if current.skill_revoked {
+            self.withdrawn(db, &current).await?;
+            return Ok(None);
+        }
         if let Some(t) = expired(&current) {
             self.stop(db, &current, t).await?;
             return Ok(None);
         }
-        match self.restore(&mut db, r.version_id, &r.subject).await {
-            Ok((s, _)) => Ok(Some((db, current, s))),
+        match self.restore(&mut db, r.version_id, &r.subject, true).await {
+            Ok((s, _, _)) => Ok(Some((db, current, s))),
+            Err(Error::Definition(_)) => {
+                self.withdrawn(db, &current).await?;
+                Ok(None)
+            }
             Err(Error::Forbidden | Error::CorruptVersion) => {
                 self.stop(db, &current, failed(&current, "authorization"))
                     .await?;

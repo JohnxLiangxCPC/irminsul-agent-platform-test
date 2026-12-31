@@ -1,10 +1,12 @@
 //! A single locked run is the unit of serialization. Never hold the
 //! transaction across gateway I/O. Only the workflow login can see these rows.
 mod journal;
+mod skills;
 mod studio;
 use super::{Error, Identity, ScopedTx};
 pub use journal::*;
 use serde_json::{Value, json};
+pub use skills::WorkflowSkills;
 use sqlx::{PgPool, types::Uuid};
 pub use studio::*;
 
@@ -29,6 +31,7 @@ pub struct Run {
     pub state: String,
     pub visit_id: Uuid,
     pub fence: Option<Uuid>,
+    pub skill_revoked: bool,
     pub remaining_ms: i64,
     pub lease_ms: i64,
     pub attempts: i32,
@@ -215,13 +218,17 @@ impl Store {
             id
         } else {
             let due=sqlx::query_scalar("SELECT run_id FROM irminsul.workflow_runs
-                WHERE state IN ('ready','running','retry_wait') AND least(due,deadline)<=clock_timestamp()
+                WHERE state IN ('ready','running','retry_wait') AND (least(due,deadline)<=clock_timestamp()
+                  OR EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
+                     WHERE b.candidate=workflow_runs.version_id AND b.revoked))
                 ORDER BY least(due,deadline),run_id LIMIT 1 FOR UPDATE SKIP LOCKED")
                 .fetch_optional(&mut *self.0.tx).await?;
             let Some(id) = due else { return Ok(None) };
             id
         };
         Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,
+            EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
+                WHERE b.candidate=r.version_id AND b.revoked) AS skill_revoked,
             floor(extract(epoch FROM (r.deadline-clock_timestamp()))*1000)::bigint AS remaining_ms,
             floor(extract(epoch FROM (r.due-clock_timestamp()))*1000)::bigint AS lease_ms,
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=r.visit_id) AS ordinal,

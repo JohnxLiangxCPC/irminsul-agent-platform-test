@@ -4,7 +4,7 @@ use super::*;
 use crate::Role;
 
 pub struct Editor {
-    tx: ScopedTx,
+    pub(super) tx: ScopedTx,
     connection: Uuid,
 }
 
@@ -15,6 +15,7 @@ pub struct Revision {
     pub document: Value,
     pub candidate: Option<Uuid>,
     pub state: Option<String>,
+    pub skill_pins: Value,
 }
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub struct Preview {
@@ -64,7 +65,11 @@ impl Editor {
         revision: Option<i64>,
     ) -> Result<Vec<Revision>, Error> {
         Ok(sqlx::query_as(
-            "SELECT e.revision,e.digest,e.document,r.candidate,r.state
+            "SELECT e.revision,e.digest,e.document,r.candidate,r.state,
+             coalesce((SELECT c.skill_pins FROM irminsul.workflow_registrations c
+                JOIN irminsul.workflow_edits d USING(tenant_id,project_id,author,name,revision)
+                WHERE c.name=e.name AND c.revision<=e.revision AND d.connection_id=e.connection_id
+                ORDER BY c.revision DESC LIMIT 1),'[]'::jsonb) AS skill_pins
             FROM irminsul.workflow_edits e LEFT JOIN irminsul.workflow_registrations r
             USING(tenant_id,project_id,author,name,revision)
             WHERE e.name=$1 AND e.connection_id=$2 AND ($3::bigint IS NULL OR e.revision=$3)
@@ -124,7 +129,12 @@ impl Editor {
             .execute(&mut *self.tx.tx).await?.rows_affected())?;
         Ok(expected + 1)
     }
-    pub async fn freeze(&mut self, name: &str, revision: i64) -> Result<Uuid, Error> {
+    pub async fn freeze(
+        &mut self,
+        name: &str,
+        revision: i64,
+        pins: &[definition::SkillPin],
+    ) -> Result<Uuid, Error> {
         if self.current(name).await? != revision {
             return Err(Error::StaleRevision);
         }
@@ -137,11 +147,12 @@ impl Editor {
             return Ok(id);
         }
         Ok(sqlx::query_scalar(
-            "INSERT INTO irminsul.workflow_registrations(name,revision)
-            VALUES($1,$2) RETURNING candidate",
+            "INSERT INTO irminsul.workflow_registrations(name,revision,skill_pins)
+            VALUES($1,$2,$3) RETURNING candidate",
         )
         .bind(name)
         .bind(revision)
+        .bind(json!(pins))
         .fetch_one(&mut *self.tx.tx)
         .await?)
     }

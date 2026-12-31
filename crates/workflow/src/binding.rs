@@ -99,7 +99,10 @@ impl Environment<'_> {
         let mut pins = Pins::new();
         for (id, gate) in &self.policy.gates {
             let valid = match (gate, graph.nodes.get(id)) {
-                (Gate::Model { alias }, Some(Node::Model { alias: a, .. })) => alias == a,
+                (
+                    Gate::Model { alias },
+                    Some(Node::Model { alias: a, .. } | Node::Skill { alias: a, .. }),
+                ) => alias == a,
                 (
                     Gate::Read { namespace, tool },
                     Some(Node::McpRead {
@@ -118,6 +121,11 @@ impl Environment<'_> {
         for (id, node) in &graph.nodes {
             match node {
                 Node::Model {
+                    alias,
+                    max_output_tokens,
+                    ..
+                }
+                | Node::Skill {
                     alias,
                     max_output_tokens,
                     ..
