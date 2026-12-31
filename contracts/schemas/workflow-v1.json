@@ -204,6 +204,17 @@
         "version": {"type": "string", "maxLength": 128, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"}
       }
     },
+    "aiRoutes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approve", "revise", "research", "escalate"],
+      "properties": {
+        "approve": {"$ref": "#/$defs/edge"},
+        "revise": {"$ref": "#/$defs/edge"},
+        "research": {"$ref": "#/$defs/edge"},
+        "escalate": {"$ref": "#/$defs/edge"}
+      }
+    },
     "node": {
       "oneOf": [
         {
@@ -289,6 +300,22 @@
               "items": {"$ref": "#/$defs/rule"}
             },
             "default": {"$ref": "#/$defs/edge"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "input"],
+          "properties": {"kind": {"const": "humanReview"}, "input": {"$ref": "#/$defs/input"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "source", "routes"],
+          "properties": {
+            "kind": {"const": "aiDecision"},
+            "source": {"$ref": "#/$defs/path"},
+            "routes": {"$ref": "#/$defs/aiRoutes"}
           }
         },
         {

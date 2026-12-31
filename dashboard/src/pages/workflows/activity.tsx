@@ -18,6 +18,8 @@ const phases = {
   timed_out: "已逾時",
 };
 const reasons: Record<string, string> = {
+  human_review: "等待人工審查，尚未核准",
+  ai_escalation: "AI 建議交由人工處理",
   no_improvement: "分數持續未改善",
   invalid_result: "回傳內容不符合結構",
   gateway_denied: "閘道拒絕",
@@ -33,6 +35,10 @@ const scenes: [Scenario, string][] = [
   ["retry", "讀取逾時後重試"],
   ["denied", "工具拒絕存取"],
   ["invalid", "無效的模型輸出"],
+  ["ai-escalate", "AI · 請求人工處理"],
+  ["ai-conflict", "AI · 建議與分數衝突"],
+  ["ai-forged", "AI · 夾帶節點目標"],
+  ["ai-unauthorized", "AI · 嘗試直接發佈"],
 ];
 
 function History({ view }: { view: Preview }) {
@@ -127,6 +133,7 @@ export function Trial({
   const graph = head?.document.spec,
     entry = graph?.nodes[graph.entry];
   const fields = entry?.kind === "input" ? entry.fields : {};
+  const hasAI = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "aiDecision");
   const hasRead = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpRead");
   const [input, setInput] = useState<Record<string, Scalar>>({});
   const [scenario, setScenario] = useState<Scenario>("default");
@@ -225,6 +232,7 @@ export function Trial({
         <h2>測試輸入</h2>
         <p>使用隔離的模擬閘道，僅支援範例模型節點。請勿輸入機密。</p>
         {!enabled && <p>先儲存並註冊目前的版本，才能送出測試。</p>}
+        {hasAI && <p>AI 只能提出建議。通過評分仍須人工審查，不會自動發佈。</p>}
         {hasRead && <p>PR 123 觸發高風險，124 觸發低風險。</p>}
         <fieldset disabled={!enabled || busy || (!!view && pending(view)) || (!!id && !view)}>
           {Object.entries(fields).map(([k, f]) => {
@@ -241,11 +249,12 @@ export function Trial({
             label="測試情境"
             value={scenario}
             options={scenes
-              .filter(
-                ([k]) =>
-                  k === "default" ||
-                  k === "invalid" ||
-                  (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
+              .filter(([k]) =>
+                k.startsWith("ai-")
+                  ? hasAI
+                  : k === "default" ||
+                    k === "invalid" ||
+                    (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
               )
               .map(([k, label]) => [k, k === "default" && hasRead ? "一般" : label])}
             set={(v) => setScenario(v as Scenario)}

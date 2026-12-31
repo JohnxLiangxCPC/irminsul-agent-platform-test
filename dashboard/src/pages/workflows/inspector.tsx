@@ -153,6 +153,7 @@ export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
             }
           />
         )}
+        {n.kind === "humanReview" && <p>此節點只保留待審查的內容。流程在此暫停，沒有自動執行的下一步。</p>}
         {n.kind === "output" && (
           <FieldsEdit
             label="流程輸出結構"
@@ -322,7 +323,7 @@ export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
           />
         )}
         {"source" in n && <Decision {...props} />}
-        {n.kind !== "input" && n.kind !== "output" && (
+        {n.kind !== "input" && n.kind !== "output" && n.kind !== "humanReview" && (
           <label class="wf-required">
             <ShieldCheck />
             必要節點

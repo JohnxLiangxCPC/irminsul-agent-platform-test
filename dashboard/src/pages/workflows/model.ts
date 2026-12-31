@@ -10,6 +10,7 @@ import type {
   Context,
   Binding,
 } from "@irminsul/sdk/studio";
+import aiGuide from "../../../../spec/fixtures/workflows/ai-guide.json";
 import guide from "../../../../spec/fixtures/workflows/revise-guide.json";
 import pr from "../../../../spec/fixtures/workflows/pr-risk.json";
 
@@ -26,6 +27,8 @@ export const kinds: Record<Kind, string> = {
   map: "欄位對應",
   condition: "條件",
   switch: "分流",
+  aiDecision: "AI 決策",
+  humanReview: "人工審查",
   output: "輸出",
 };
 export const titles: Record<string, string> = {
@@ -40,6 +43,7 @@ export const titles: Record<string, string> = {
   manual: "交由人工審查",
   low: "整理報告",
   done: "回傳結果",
+  approval: "送交人工審查",
 };
 export const title = (id: string) => (Object.hasOwn(titles, id) ? titles[id] : id);
 export const validId = (s: string) =>
@@ -49,24 +53,29 @@ export const starter = (name: string) =>
   structuredClone(
     name === "pr-risk"
       ? pr
-      : name === "revise-guide"
-        ? guide
-        : {
-            apiVersion: guide.apiVersion,
-            kind: "Workflow",
-            metadata: { name },
-            spec: {
-              entry: "start",
-              output: { text: { type: "text", maxBytes: 1024 } },
-              nodes: {
-                start: { kind: "input", fields: { text: { type: "text", maxBytes: 1024 } }, next: "done" },
-                done: { kind: "output", input: { text: { from: "start.text" } } },
+      : name === "ai-guide"
+        ? aiGuide
+        : name === "revise-guide"
+          ? guide
+          : {
+              apiVersion: guide.apiVersion,
+              kind: "Workflow",
+              metadata: { name },
+              spec: {
+                entry: "start",
+                output: { text: { type: "text", maxBytes: 1024 } },
+                nodes: {
+                  start: { kind: "input", fields: { text: { type: "text", maxBytes: 1024 } }, next: "done" },
+                  done: { kind: "output", input: { text: { from: "start.text" } } },
+                },
               },
             },
-          },
   ) as Workflow;
 
+export const outcomes = ["approve", "revise", "research", "escalate"] as const;
+export type Recommendation = (typeof outcomes)[number];
 export function decisions(n: Node): [string, Edge][] {
+  if (n.kind === "aiDecision") return outcomes.map((key) => [key, n.routes[key]]);
   if (n.kind === "condition")
     return [
       ["符合", n.then],
@@ -115,7 +124,62 @@ export function field(g: Graph, ref: string): Field | undefined {
   const n = g.nodes[id];
   return n && "fields" in n ? n.fields[key] : undefined;
 }
-export function node(kind: Exclude<Kind, "input">, next: string): Node {
+// A reviewed model, decision and human gate form one unit. Start with the
+// AI template or convert the three score bands in a compatible Switch.
+export type PaletteKind = Exclude<Kind, "input" | "aiDecision" | "humanReview">;
+export function convertDecision(g: Graph, id: string): Graph | undefined {
+  const copy = structuredClone(g);
+  const n = copy.nodes[id],
+    loop = loopOf(copy, id);
+  if (
+    n?.kind !== "switch" ||
+    n.rules.length !== 3 ||
+    !("outcome" in n.default) ||
+    !loop ||
+    loop.score !== n.source ||
+    !n.source.endsWith(".score")
+  )
+    return;
+  const review = copy.nodes[n.source.split(".")[0]];
+  const band = (min: number, max: number) =>
+    n.rules.find(({ test }) => "range" in test && test.range.min === min && test.range.max === max)?.action;
+  const high = band(90, 100),
+    revise = band(60, 89),
+    research = band(0, 59);
+  if (
+    review?.kind !== "model" ||
+    review.next !== id ||
+    !high ||
+    !("next" in high) ||
+    high.next !== loop.exit ||
+    !revise ||
+    !("reenter" in revise) ||
+    !research ||
+    !("reenter" in research)
+  )
+    return;
+  const exit = copy.nodes[loop.exit];
+  if (
+    exit?.kind !== "output" ||
+    Object.hasOwn(copy.nodes, "approval") ||
+    Object.entries(copy.nodes).some(([key, other]) => key !== id && other && forward(other).includes(loop.exit))
+  )
+    return;
+  const template = (aiGuide as Workflow).spec.nodes.review;
+  if (template?.kind !== "model") return;
+  review.fields = structuredClone(template.fields);
+  review.instructions = template.instructions;
+  copy.nodes[id] = {
+    kind: "aiDecision",
+    source: n.source,
+    routes: { approve: { next: "approval" }, revise, research, escalate: n.default },
+  };
+  delete copy.nodes[loop.exit];
+  loop.exit = "approval";
+  copy.nodes.approval = { kind: "humanReview", input: exit.input };
+  return copy;
+}
+export function node(kind: PaletteKind, next: string): Node {
   const input = { text: { from: "start.text" } };
   switch (kind) {
     case "map":
@@ -160,6 +224,7 @@ export function node(kind: Exclude<Kind, "input">, next: string): Node {
   }
 }
 export function changeEdge(n: Node, index: number, edge: Edge) {
+  if (n.kind === "aiDecision") n.routes[outcomes[index]] = edge;
   if (n.kind === "condition") {
     if (index === 0) n.then = edge;
     else n.otherwise = edge;
@@ -193,6 +258,7 @@ export const matches = (value: Scalar, r: Rule) =>
 export function example(e: Edge, g: Graph, id: string) {
   if ("outcome" in e) return "需人工檢視";
   const target = destination(g, id, e);
+  if (target && g.nodes[target]?.kind === "humanReview") return "送交人工審查";
   return ("reenter" in e ? "返回 " : "前往 ") + (target ? title(target) : "未連接");
 }
 export function problem(g: Graph): string | undefined {
@@ -214,6 +280,34 @@ export function problem(g: Graph): string | undefined {
     )
       return label + "請指定有效的上游欄位";
     if ("source" in n && !paths(g, id).includes(n.source)) return label + "請選擇判斷欄位";
+    if (n.kind === "aiDecision") {
+      const { approve, revise, research, escalate } = n.routes;
+      const scorer = g.nodes[n.source.split(".")[0]],
+        loop = loopOf(g, id);
+      if (
+        scorer?.kind !== "model" ||
+        scorer.next !== id ||
+        loop?.score !== n.source ||
+        !n.source.endsWith(".score") ||
+        !scorer.fields.decision ||
+        !scorer.fields.reason ||
+        !scorer.fields.feedback
+      )
+        return label + "請直接連接含決策、分數、理由與回饋的審查模型";
+      if (!("next" in approve) || g.nodes[approve.next]?.kind !== "humanReview" || !("outcome" in escalate))
+        return label + "核准建議必須送交人工審查，升級處理必須暫停";
+      if (!("reenter" in revise) || !("reenter" in research)) return label + "請指定修訂和研究的返回節點";
+      const writer = destination(g, id, revise),
+        first = destination(g, id, research),
+        order = layers(g).flat();
+      if (
+        !writer ||
+        !first ||
+        order.indexOf(first) >= order.indexOf(writer) ||
+        writer === n.source.split(".")[0]
+      )
+        return label + "研究節點必須在撰寫之前，且兩者都要早於審查";
+    }
     if (n.kind === "switch") {
       if (!n.rules.length) return label + "至少需要一條分流規則";
       for (const [i, rule] of n.rules.entries()) {
@@ -252,6 +346,7 @@ export function problem(g: Graph): string | undefined {
   return undefined;
 }
 export const diagnostics: Record<string, string> = {
+  "invalid AI decision contract or review gate": "請確認審查輸出結構、四條決策路由及人工審查出口。",
   "invalid workflow document": "請檢查節點名稱、必要欄位、結構與數值上限。",
   "inline credentials and URLs are prohibited": "內容不能含有憑證或網址。",
   "forward graph must be connected, acyclic and have an output": "請接通所有節點，循環須使用明確的返回線。",

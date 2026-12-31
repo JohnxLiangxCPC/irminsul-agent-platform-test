@@ -301,7 +301,7 @@ async fn studio_browser_workflows(owner: PgPool) {
         }
     });
     let status = tokio::time::timeout(
-        Duration::from_secs(100),
+        Duration::from_secs(150),
         tokio::process::Command::new("node")
             .current_dir(dashboard)
             .env_clear()
@@ -328,5 +328,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (10, 1, 0));
+    assert_eq!(runs, (15, 1, 0));
 }

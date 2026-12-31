@@ -32,6 +32,7 @@ impl Default for Counter {
 #[derive(PartialEq, Eq, Debug)]
 pub enum Reason {
     DefaultHold,
+    Escalation,
     Iterations,
     NoImprovement,
 }
@@ -107,6 +108,10 @@ fn select<'a>(node: &'a Node, path: &[Visit]) -> Result<(&'a str, &'a Edge), Err
         } else {
             ("otherwise", otherwise)
         }),
+        Node::AiDecision { routes, .. } => {
+            let review = path.last().ok_or(Error::Path)?;
+            routes.select(&review.output)
+        }
         Node::Switch {
             source,
             rules,
@@ -142,6 +147,13 @@ impl Snapshot {
         let value = json::decode(bytes).map_err(|_| Error::Result)?;
         let record = serde_json::from_value(value).map_err(|_| Error::Result)?;
         check(&self.shapes[id], &record)?;
+        // Never commit an incoherent recommendation as a successful review.
+        if let Some(Node::AiDecision { routes, .. }) = self.graph().nodes[id]
+            .next()
+            .and_then(|n| self.graph().nodes.get(n))
+        {
+            routes.select(&record)?;
+        }
         Ok(record)
     }
 
@@ -180,7 +192,7 @@ impl Snapshot {
     pub fn map(&self, id: &str, path: &[Visit]) -> Result<Record, Error> {
         let node = self.path(id, path)?;
         let record = project(node, path)?;
-        if matches!(node, Node::Output { .. }) {
+        if matches!(node, Node::Output { .. } | Node::HumanReview { .. }) {
             check(&self.graph().output, &record)?
         }
         Ok(record)
@@ -209,6 +221,9 @@ impl Snapshot {
         let (rule, edge) = select(node, path)?;
         let action = match edge {
             Edge::Next(next) => Action::Next(next),
+            Edge::Outcome(_) if matches!(node, Node::AiDecision { .. }) => {
+                Action::Review(Reason::Escalation)
+            }
             Edge::Outcome(_) => Action::Review(Reason::DefaultHold),
             Edge::Reenter(name) => self.reenter(name, path, counter)?,
         };

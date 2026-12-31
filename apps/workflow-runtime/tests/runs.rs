@@ -298,6 +298,8 @@ async fn private_pr_branches_and_signed_control(owner: PgPool) {
 #[path = "runs/loops.rs"]
 mod loops;
 
+#[path = "runs/ai.rs"]
+mod ai;
 #[path = "runs/limits.rs"]
 mod limits;
 #[path = "runs/recovery.rs"]

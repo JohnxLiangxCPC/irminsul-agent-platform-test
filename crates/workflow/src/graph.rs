@@ -44,7 +44,7 @@ impl Dag {
                     .insert(id.clone());
                 forward = true;
             }
-            if !forward && !matches!(node, Node::Output { .. }) {
+            if !forward && !matches!(node, Node::Output { .. } | Node::HumanReview { .. }) {
                 return Err(Error::Graph);
             }
         }
@@ -68,8 +68,10 @@ impl Dag {
             for other in paths {
                 common.retain(|a| other.contains(a));
             }
-            if matches!(graph.nodes[id], Node::Output { .. })
-                && (!graph.gates.is_subset(&common) || !gates.is_subset(&common))
+            if matches!(
+                graph.nodes[id],
+                Node::Output { .. } | Node::HumanReview { .. }
+            ) && (!graph.gates.is_subset(&common) || !gates.is_subset(&common))
             {
                 return Err(Error::Gate);
             }
@@ -127,7 +129,7 @@ impl Dag {
                         max_bytes: *max_bytes,
                     },
                 )]),
-                Node::Map { input, .. } | Node::Output { input } => {
+                Node::Map { input, .. } | Node::HumanReview { input } | Node::Output { input } => {
                     let mut fields = Fields::new();
                     for (name, s) in input {
                         let ty = match s {
@@ -136,7 +138,7 @@ impl Dag {
                         };
                         fields.insert(name.clone(), ty);
                     }
-                    if matches!(node, Node::Output { .. })
+                    if matches!(node, Node::Output { .. } | Node::HumanReview { .. })
                         && (fields.len() != graph.output.len()
                             || fields.iter().any(|(k, f)| {
                                 !graph.output.get(k).is_some_and(|dest| f.fits(dest))
@@ -145,6 +147,10 @@ impl Dag {
                         return Err(Error::Mapping);
                     }
                     fields
+                }
+                Node::AiDecision { source, .. } => {
+                    field(source)?;
+                    Fields::new()
                 }
                 Node::Condition { source, equals, .. } => {
                     let ty = field(source)?;
@@ -228,7 +234,10 @@ impl Dag {
             }
             for id in inside {
                 if !assigned.insert(id)
-                    || matches!(graph.nodes.get(id), None | Some(Node::Output { .. }))
+                    || matches!(
+                        graph.nodes.get(id),
+                        None | Some(Node::Output { .. } | Node::HumanReview { .. })
+                    )
                 {
                     return Err(Error::Region);
                 }
@@ -257,7 +266,9 @@ impl Dag {
                     return Err(Error::Region);
                 }
                 let source = match &graph.nodes[&edge.from] {
-                    Node::Condition { source, .. } | Node::Switch { source, .. } => source,
+                    Node::Condition { source, .. }
+                    | Node::Switch { source, .. }
+                    | Node::AiDecision { source, .. } => source,
                     _ => return Err(Error::Region),
                 };
                 let is_score = matches!(
@@ -314,6 +325,7 @@ pub(crate) fn validate(graph: &Graph, policy: &crate::Policy) -> Result<Shapes, 
     let dag = Dag::build(graph, &policy.gates.keys().cloned().collect())?;
     let types = dag.shapes(graph)?;
     dag.regions(graph, &types)?;
+    crate::ai::validate(graph, &dag.parents, &dag.dominates)?;
     Ok(types)
 }
 

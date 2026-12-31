@@ -25,6 +25,7 @@ pub enum Gate {
     Model { alias: String },
     Read { namespace: String, tool: String },
     Decision,
+    AiDecision,
 }
 
 /// Pin independently of portable definition bytes. Require a match on
@@ -111,7 +112,11 @@ impl Environment<'_> {
                         ..
                     }),
                 ) => namespace == n && tool == t,
-                (Gate::Decision, Some(Node::Condition { .. } | Node::Switch { .. })) => true,
+                (Gate::AiDecision, Some(Node::AiDecision { .. })) => true,
+                (
+                    Gate::Decision,
+                    Some(Node::Condition { .. } | Node::Switch { .. } | Node::AiDecision { .. }),
+                ) => true,
                 _ => false,
             };
             if !valid {

@@ -3,6 +3,10 @@ import { ArrowUp, CornerUpLeft, Plus, Route } from "lucide-preact";
 import { Add, Num, Remove, ScalarEdit, Select } from "./controls";
 import {
   connect,
+  convertDecision,
+  outcomes,
+  destination,
+  type Recommendation,
   decisions,
   example,
   field,
@@ -23,7 +27,9 @@ type Props = InspectorProps & { wire: (index: number) => void };
 function Region({ graph: g, id, change }: InspectorProps) {
   const loop = loopOf(g, id);
   const order = layers(g).flat();
-  const options = order.filter((k) => g.nodes[k]?.kind !== "input" && g.nodes[k]?.kind !== "output");
+  const options = order.filter(
+    (k) => g.nodes[k]?.kind !== "input" && g.nodes[k]?.kind !== "output" && g.nodes[k]?.kind !== "humanReview",
+  );
   if (!loop)
     return (
       <button
@@ -261,7 +267,97 @@ function Region({ graph: g, id, change }: InspectorProps) {
   );
 }
 
+const bands = { approve: "90–100", revise: "60–89", research: "0–59", escalate: "任意有效分數" };
+
+function RecommendationEditor(props: Props) {
+  const { graph: g, id, wire, change } = props;
+  const [score, setScore] = useState(72);
+  const [label, setLabel] = useState<Recommendation>("revise");
+  const n = g.nodes[id];
+  if (n?.kind !== "aiDecision") return null;
+  const reviewId = n.source.split(".")[0],
+    review = g.nodes[reviewId],
+    loop = loopOf(g, id);
+  const expected = score >= 90 ? "approve" : score >= 60 ? "revise" : "research";
+  const valid =
+    Number.isInteger(score) && score >= 0 && score <= 100 && (label === expected || label === "escalate");
+  const allowed = layers(g)
+    .flat()
+    .filter(
+      (key) =>
+        key !== reviewId &&
+        loop?.members.includes(key) &&
+        ["model", "skill"].includes(g.nodes[key]?.kind ?? ""),
+    );
+  return (
+    <>
+      <p>模型提出建議，流程依下方對應表選路。即使建議核准，也必須交由人工審查。</p>
+      <div class="wf-record">
+        <strong>
+          {title(reviewId)} · {review?.kind === "model" ? review.alias : "尚未連接模型"}
+        </strong>
+        <p>評分來源　{n.source}</p>
+        <small>
+          decision · score（0–100 整數）
+          <br />
+          reason · feedback（各最多 512 位元組）
+        </small>
+      </div>
+      <div class="wf-probe">
+        <Num label="模擬分數" min={0} max={100} value={score} set={setScore} />
+        <Select
+          label="模擬建議"
+          value={label}
+          options={[...outcomes]}
+          set={(v) => setLabel(v as Recommendation)}
+        />
+        <strong aria-live="polite">
+          {valid ? example(n.routes[label], g, id) : "分數與建議不符，需人工檢視"}
+        </strong>
+      </div>
+      <section class="wf-group">
+        <h3>固定路由</h3>
+        {outcomes.map((key, i) => {
+          const e = n.routes[key];
+          return (
+            <div class={"wf-rule" + (valid && key === label ? " matched" : "")} key={key}>
+              <div class="wf-inline">
+                <strong>{key}</strong>
+                <small>{bands[key]}</small>
+              </div>
+              {key === "research" || key === "revise" ? (
+                <div class="wf-inline">
+                  <Select
+                    label={key + " 返回目標"}
+                    value={destination(g, id, e) ?? ""}
+                    options={allowed.map((k) => [k, title(k)])}
+                    set={(to) => change((graph) => connect(graph, id, i, "return/" + to))}
+                  />
+                  <button aria-label={"連接返回 " + key} onClick={() => wire(i)}>
+                    <CornerUpLeft />
+                  </button>
+                </div>
+              ) : (
+                <p>{example(e, g, id)}</p>
+              )}
+            </div>
+          );
+        })}
+      </section>
+      <Region {...props} />
+    </>
+  );
+}
+
 export function Decision(props: Props) {
+  return props.graph.nodes[props.id]?.kind === "aiDecision" ? (
+    <RecommendationEditor {...props} />
+  ) : (
+    <Rules {...props} />
+  );
+}
+
+function Rules(props: Props) {
   const { graph: g, id, wire, change } = props;
   const n = g.nodes[id]!;
   if (n.kind !== "condition" && n.kind !== "switch") return null;
@@ -270,6 +366,7 @@ export function Decision(props: Props) {
     refs = paths(g, id),
     src = field(g, n.source);
   const [probe, setProbe] = useState<Scalar>(n.kind === "condition" ? n.equals : 72);
+  const upgrade = n.kind === "switch" && convertDecision(g, id);
   const edges = decisions(n);
   const chosen =
     n.kind === "condition"
@@ -290,6 +387,16 @@ export function Decision(props: Props) {
   ];
   return (
     <>
+      {upgrade && (
+        <button
+          onClick={() => {
+            if (confirm("將審查模型的指令、輸出欄位和分流改為固定 AI 決策，並將結果出口改為人工審查。繼續嗎？"))
+              change((graph) => Object.assign(graph, upgrade));
+          }}
+        >
+          改用 AI 決策
+        </button>
+      )}
       <Select
         label="判斷欄位"
         value={n.source}

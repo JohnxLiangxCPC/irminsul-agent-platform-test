@@ -6,6 +6,8 @@ import {
   BrainCircuit,
   CheckCheck,
   CirclePlay,
+  Sparkles,
+  UserCheck,
   CornerUpLeft,
   GitBranch,
   GitFork,
@@ -28,6 +30,7 @@ import {
   type Graph,
   type InspectorProps,
   type Kind,
+  type PaletteKind,
 } from "./model";
 
 export const icons = {
@@ -36,6 +39,8 @@ export const icons = {
   skill: BookOpen,
   condition: GitBranch,
   switch: GitFork,
+  aiDecision: Sparkles,
+  humanReview: UserCheck,
   output: CheckCheck,
   map: Braces,
   mcpRead: Wrench,
@@ -76,7 +81,7 @@ function Diagram({
       const direction = idx % 2 ? 1 : -1;
       const x = from.x + direction * 102,
         tx = to.x + direction * 102;
-      const bend = direction === 1 ? width - 34 : 34;
+      const bend = direction === 1 ? width - 45 : 45;
       const path = back
         ? "M" +
           x +
@@ -96,7 +101,7 @@ function Diagram({
           tx
         : "M" + from.x + " " + (from.y + 30) + " V" + (from.y + 50) + " H" + to.x + " V" + (to.y - 30);
       const label = back
-        ? "↩ " +
+        ? "↩︎ " +
           (g.nodes[k]?.kind === "switch" && n.kind === "switch" && n.rules[idx] && "range" in n.rules[idx].test
             ? n.rules[idx].test.range.min + "–" + n.rules[idx].test.range.max
             : short(text, 9))
@@ -110,7 +115,7 @@ function Diagram({
           />
           {back && (
             <g transform={"translate(" + bend + " " + (from.y - 46) + ")"}>
-              <rect x="-32" y="-12" width="64" height="24" rx="7" fill="#def3e8" stroke="#99d4b8" />
+              <rect x="-37" y="-12" width="74" height="24" rx="7" fill="#def3e8" stroke="#99d4b8" />
               <text text-anchor="middle" y="4" fill="#11634a" font-size="12">
                 {label}
               </text>
@@ -203,7 +208,7 @@ function Diagram({
 }
 
 function Palette({ graph: g, id, change, close }: InspectorProps & { close: () => void }) {
-  const [kind, setKind] = useState<Exclude<Kind, "input">>("model"),
+  const [kind, setKind] = useState<PaletteKind>("model"),
     [name, setName] = useState("");
   const parent = g.nodes[id]!;
   const free = validId(name) && !Object.hasOwn(g.nodes, name);
@@ -213,7 +218,9 @@ function Palette({ graph: g, id, change, close }: InspectorProps & { close: () =
         {(Object.keys(kinds) as Kind[]).map((k) => {
           const Icon = icons[k];
           return (
-            k !== "input" && (
+            k !== "input" &&
+            k !== "aiDecision" &&
+            k !== "humanReview" && (
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
                 <Icon />
                 {kinds[k]}

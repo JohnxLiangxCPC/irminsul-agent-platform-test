@@ -83,7 +83,7 @@ paths:
               additionalProperties: false
               properties:
                 input: { type: object, additionalProperties: true }
-                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid] }
+                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid, ai-escalate, ai-conflict, ai-unauthorized, ai-forged] }
       responses:
         '200':
           description: Idempotent private task request

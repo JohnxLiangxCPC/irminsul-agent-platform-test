@@ -67,6 +67,13 @@ impl Plan {
                 let bytes = input.ok_or(Error::Mapping)?.to_string();
                 p.next.output = Some(json!(s.result(&r.node, bytes.as_bytes())?));
             }
+            Node::HumanReview { .. } => {
+                // Validate the projected candidate. Only a separately authorized
+                // reviewer can release it. There is no automatic successor.
+                s.map(&r.node, path)?;
+                p.next.state = "review_required";
+                p.next.reason = "human_review";
+            }
             Node::Map { .. } | Node::Output { .. } => {
                 p.next.output = Some(json!(s.map(&r.node, path)?));
                 if target.is_none() {
@@ -121,7 +128,7 @@ impl Plan {
                     max_bytes: *max_bytes,
                 });
             }
-            Node::Condition { .. } | Node::Switch { .. } => {
+            Node::Condition { .. } | Node::Switch { .. } | Node::AiDecision { .. } => {
                 let counter = region(s, &r.node)
                     .and_then(|name| cursor.counters.get(&name).copied())
                     .unwrap_or_default();
@@ -133,6 +140,7 @@ impl Plan {
                     Action::Review(reason) => {
                         p.next.state = "review_required";
                         p.next.reason = match reason {
+                            Reason::Escalation => "ai_escalation",
                             Reason::DefaultHold => "default_hold",
                             Reason::Iterations => "iteration_limit",
                             Reason::NoImprovement => "no_improvement",

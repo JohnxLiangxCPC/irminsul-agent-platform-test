@@ -1,5 +1,6 @@
 //! Pure Workflow v1 compilation and transition checks. The caller supplies a
 //! fresh scoped gateway catalog and policy. No node can initiate I/O here.
+mod ai;
 mod binding;
 pub mod fixture;
 mod graph;
@@ -47,6 +48,8 @@ pub enum Error {
     Mapping,
     #[error("ambiguous, unreachable or invalid decision rule")]
     Rule,
+    #[error("invalid AI decision contract or review gate")]
+    AiDecision,
     #[error("invalid loop boundary, exit or return")]
     Region,
     #[error("required gate missing or bypassed")]
@@ -112,6 +115,14 @@ fn compile_document(
     if !skill_pins.is_empty() {
         content["runtimeCompatibility"] = json!("irminsul-workflow/v1.1");
         content["skillPins"] = json!(&skill_pins);
+    }
+    if document
+        .spec
+        .nodes
+        .values()
+        .any(|node| matches!(node, Node::AiDecision { .. }))
+    {
+        content["runtimeCompatibility"] = json!("irminsul-workflow/v1.2");
     }
     content.sort_all_objects();
     let canonical = serde_json::to_vec(&content).map_err(|_| Error::Format)?;

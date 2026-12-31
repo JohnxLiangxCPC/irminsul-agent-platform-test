@@ -111,13 +111,29 @@ impl Gateways for Sandbox {
             Call::Summary { alias, .. } if alias == "review-fast" => {
                 (json!("Review the recovery steps."), 12)
             }
-            Call::Model { alias, .. } if alias == "review-fast" => (
+            Call::Model { alias, fields, .. } if alias == "review-fast" => (
                 match r.node.as_str() {
                     "risk" => {
                         json!({"level":if r.input["diff"]=="retry change" {"high"}else{"low"},"report":"Synthetic PR report"})
                     }
                     "research" => json!({"notes":"Check the previous deployment."}),
                     "writer" => json!({"draft":format!("Recovery guide {}",r.iteration)}),
+                    "review" if fields.get("decision").is_some() => {
+                        let score = scores.get(r.iteration as usize - 1).copied().unwrap_or(95);
+                        let decision = match r.scenario.as_str() {
+                            "ai-escalate" => "escalate",
+                            "ai-conflict" => "approve",
+                            "ai-unauthorized" => "publish",
+                            _ if score < 60 => "research",
+                            _ if score < 90 => "revise",
+                            _ => "approve",
+                        };
+                        let mut answer = json!({"score":score,"decision":decision,"reason":"Synthetic recovery assessment.","feedback":"Verify rollback."});
+                        if r.scenario == "ai-forged" {
+                            answer["next"] = json!("approval");
+                        }
+                        answer
+                    }
                     "review" => {
                         json!({"score":scores.get(r.iteration as usize-1).copied().unwrap_or(95),"feedback":"Verify rollback."})
                     }

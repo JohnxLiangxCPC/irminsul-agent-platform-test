@@ -185,10 +185,16 @@ async fn submit(
             .map_err(status)?;
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    if !matches!(
-        test.scenario.as_str(),
-        "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid"
-    ) {
+    let allowed = match test.scenario.as_str() {
+        "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid" => true,
+        "ai-escalate" | "ai-conflict" | "ai-unauthorized" | "ai-forged" => s
+            .graph()
+            .nodes
+            .values()
+            .any(|n| matches!(n, workflow::Node::AiDecision { .. })),
+        _ => false,
+    };
+    if !allowed {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let record = s

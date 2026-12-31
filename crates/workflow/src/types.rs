@@ -148,9 +148,24 @@ pub enum Node {
         rules: Vec<Rule>,
         default: Edge,
     },
+    AiDecision {
+        source: String,
+        routes: AiRoutes,
+    },
+    HumanReview {
+        input: Input,
+    },
     Output {
         input: Input,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct AiRoutes {
+    pub approve: Edge,
+    pub revise: Edge,
+    pub research: Edge,
+    pub escalate: Edge,
 }
 
 fn output_tokens() -> u32 {
@@ -269,6 +284,7 @@ impl Node {
             | Self::Model { input, .. }
             | Self::Skill { input, .. }
             | Self::McpRead { input, .. }
+            | Self::HumanReview { input }
             | Self::Output { input } => Some(input),
             _ => None,
         }
@@ -279,6 +295,12 @@ impl Node {
             Self::Condition {
                 then, otherwise, ..
             } => vec![then, otherwise],
+            Self::AiDecision { routes, .. } => vec![
+                &routes.approve,
+                &routes.revise,
+                &routes.research,
+                &routes.escalate,
+            ],
             Self::Switch { rules, default, .. } => {
                 rules.iter().map(|r| &r.action).chain([default]).collect()
             }

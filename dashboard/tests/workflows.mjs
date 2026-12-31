@@ -211,15 +211,65 @@ async function bindings() {
   await register();
   await run("default", "succeeded");
 }
+async function decisions() {
+  await field("切換流程").selectOption("revise-guide");
+  await click("改用 AI 決策");
+  await shown("固定路由");
+  await button("節點 送交人工審查").waitFor();
+  await click("驗證");
+  await button("驗證通過").waitFor();
+  await field("切換流程").selectOption("ai-guide");
+  await page.waitForURL("**/#workflows/ai-guide");
+  await shown("固定路由");
+  for (const [score, label, target] of [
+    [59, "research", "返回 研究需求"],
+    [60, "revise", "返回 撰寫草稿"],
+    [89, "approve", "分數與建議不符，需人工檢視"],
+    [90, "approve", "送交人工審查"],
+    [100, "escalate", "需人工檢視"],
+  ]) {
+    await field("模擬分數").fill(String(score));
+    await field("模擬建議").selectOption(label);
+    await page.locator(".wf-probe strong").getByText(target, { exact: true }).waitFor();
+  }
+  await field("revise 返回目標").selectOption("research");
+  assert.ok(await button("驗證").isDisabled());
+  await page
+    .getByRole("alert")
+    .getByText(/撰寫之前/)
+    .waitFor();
+  await click("連接返回 revise");
+  await click("節點 撰寫草稿");
+  await field("模擬建議").selectOption("approve");
+  await shot("ai-guide");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("ai-mobile");
+  await save();
+  await register();
+  await run("default", "review_required");
+  assert.equal(await history.locator("em").filter({ hasText: "revise" }).count(), 2);
+  assert.match(await history.innerText(), /等待人工審查，尚未核准/);
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+  await shot("ai-history");
+  await run("ai-escalate", "review_required");
+  assert.match(await history.innerText(), /AI 建議交由人工處理/);
+  for (const scene of ["ai-conflict", "ai-unauthorized", "ai-forged"]) {
+    await run(scene, "review_required");
+    assert.match(await history.innerText(), /回傳內容不符合結構/);
+    assert.equal(await history.locator(".wf-visit").count(), 4);
+    assert.doesNotMatch(await history.innerText(), /Synthetic recovery|Verify rollback|送交人工審查/);
+  }
+}
 try {
   await guide();
   await pr();
   await bindings();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 10);
+  await decisions();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 15);
   assert.equal(sent.filter(([method]) => method === "DELETE").length, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified both graphs, Skill upgrade, ten private tasks and cancellation during re-entry",
+    "Workflow Studio verified fixed AI routes, Skill upgrade, fifteen private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

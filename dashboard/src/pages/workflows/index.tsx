@@ -14,7 +14,11 @@ const pages = [
   ["私有測試", FlaskConical],
   ["版本比較", FileDiff],
 ] as const;
-const templates: Record<string, string> = { "revise-guide": "指南修訂迴圈", "pr-risk": "PR 風險分流" };
+const templates: Record<string, string> = {
+  "revise-guide": "指南修訂迴圈",
+  "pr-risk": "PR 風險分流",
+  "ai-guide": "AI 指南審查",
+};
 function initial(name: string) {
   const nodes = starter(name).spec.nodes;
   return nodes.route ? "route" : nodes.check ? "check" : "start";
