@@ -3,6 +3,7 @@
 pub mod gateway;
 mod ingress;
 mod plan;
+mod specialist;
 pub mod studio;
 mod worker;
 
@@ -69,6 +70,9 @@ impl<G: Gateways> Runtime<G> {
             },
         )
         .map_err(|_| Error::CorruptVersion)?;
+        if snapshot.delegates() && !db.can_delegate("alice").await? {
+            return Err(Error::Forbidden);
+        }
         let connection_id = db
             .grant("alice", &b.deployment.connection_ref)
             .await?
@@ -116,7 +120,7 @@ impl<G: Gateways> Runtime<G> {
             skills.releases(),
         )
         .map_err(|_| Error::CorruptVersion)?;
-        if binding(&b) != v.binding {
+        if binding(&b) != v.binding || (snapshot.delegates() && !db.can_delegate(subject).await?) {
             return Err(Error::Forbidden);
         }
         Ok((snapshot, b, skills))

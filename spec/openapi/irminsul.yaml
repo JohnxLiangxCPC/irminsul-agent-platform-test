@@ -148,7 +148,7 @@ paths:
               additionalProperties: false
               properties:
                 input: { type: object, additionalProperties: true }
-                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid, ai-escalate, ai-conflict, ai-unauthorized, ai-forged, write-unknown, write-denied] }
+                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid, ai-escalate, ai-conflict, ai-unauthorized, ai-forged, write-unknown, write-denied, specialist-denied, specialist-invalid, specialist-unknown] }
       responses:
         '200':
           description: Idempotent private task request
@@ -1146,6 +1146,8 @@ components:
         attemptId: { type: [string, 'null'] }
         receipt: { type: [string, 'null'] }
         gateway: { type: [string, 'null'] }
+        childTask: { type: [string, 'null'], format: uuid }
+        childVersion: { type: [string, 'null'], format: uuid }
         target: { type: [string, 'null'] }
         rule: { type: [string, 'null'] }
         reason: { type: [string, 'null'] }

@@ -1,4 +1,4 @@
-//! Offline contracts for the two gateway doubles. No provider, tool server,
+//! Offline contracts for the private gateway doubles. No provider, tool server,
 //! arbitrary destination, credential or network client belongs in this worker.
 use contracts::Uuid;
 use serde_json::{Value, json};
@@ -6,6 +6,9 @@ pub use workflow::fixture::Authority;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
+    Specialist {
+        version: Uuid,
+    },
     Model {
         alias: String,
         instructions: String,
@@ -35,6 +38,8 @@ pub struct Request {
     pub ordinal: i32,
     pub subject: String,
     pub task: String,
+    pub child_task: Option<Uuid>,
+    pub expires_at: i64,
     pub run: Uuid,
     pub version: Uuid,
     pub visit: Uuid,
@@ -119,10 +124,16 @@ impl Gateways for Sandbox {
     fn authority(&self) -> Authority {
         Authority::fixture()
     }
-    fn cancel(&self, _: Uuid) {} // Both doubles complete synchronously.
+    fn cancel(&self, _: Uuid) {} // All three doubles complete synchronously.
     async fn dispatch(&self, r: Request) -> Reply {
         if !matches!(r.subject.as_str(), "alice" | "author") || r.task.is_empty() {
             return Reply::Denied;
+        }
+        if matches!(r.call, Call::Specialist { .. }) {
+            return match &self.0 {
+                Some(pool) => super::specialist::dispatch(pool, r).await,
+                None => Reply::Denied,
+            };
         }
         let scores: &[i32] = match r.scenario.as_str() {
             "denied" if matches!(r.call, Call::Read { .. }) => return Reply::Denied,

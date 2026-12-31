@@ -40,7 +40,14 @@ async fn editor(pool: &PgPool, caller: &Caller) -> Result<Editor, StatusCode> {
 }
 
 async fn compile(db: &mut Editor, raw: &[u8], freezing: bool) -> Result<Snapshot, workflow::Error> {
-    let auth = Authority::fixture();
+    let mut auth = Authority::fixture();
+    if !db
+        .can_delegate()
+        .await
+        .map_err(|_| workflow::Error::Specialist)?
+    {
+        auth.policy.specialist = None;
+    }
     let draft = workflow::Draft::parse(raw)?;
     let releases = db
         .resolve(&draft.selectors()?, freezing)
@@ -190,6 +197,7 @@ async fn submit(
     };
     let allowed = match test.scenario.as_str() {
         "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid" => true,
+        "specialist-denied" | "specialist-unknown" | "specialist-invalid" => s.delegates(),
         "write-unknown" | "write-denied" => s
             .graph()
             .nodes

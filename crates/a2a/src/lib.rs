@@ -20,6 +20,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+mod delegation_tests;
+mod projection;
+pub use projection::workflow_reply;
+
 pub use contracts::pr::{AGENT, DEPLOYMENT, PATH};
 const PREFIX: &[u8] = b"POST /a2a/pr-summarizer\nA2A-Version: 1.0\n";
 
@@ -65,7 +70,24 @@ pub trait Ingress: Send + Sync + 'static {
     fn report(&self, reason: Failure);
 }
 
+/// Trusted fixture gateway context, independent of message content.
+/// The child receives no authority to delegate another task.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Parent {
+    pub task_id: String,
+    pub run_id: Uuid,
+    pub version_id: Uuid,
+    pub visit_id: Uuid,
+    pub operation_id: Uuid,
+    pub attempt_id: Uuid,
+    pub depth: u8,
+    pub tokens: i32,
+    pub cost: i64,
+}
+
 struct Endpoint<I> {
+    parent: Option<Parent>,
     release: Option<ReleasePin>,
     key: hmac::Key,
     version: Uuid,
@@ -79,9 +101,30 @@ pub fn workflow_fixture<I: Ingress>(version: Uuid, key: [u8; 32], ingress: I) ->
         .route("/a2a/workflow", post(send::<I>))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .with_state(Arc::new(Endpoint {
+            parent: None,
             release: None,
             key: hmac::Key::new(hmac::HMAC_SHA256, &key),
             version,
+            ingress,
+            card: None,
+        }))
+}
+
+pub const SPECIALIST_PATH: &str = "/a2a/pr-reviewer";
+pub fn specialist_fixture<I: Ingress>(
+    parent: Parent,
+    version: Uuid,
+    key: [u8; 32],
+    ingress: I,
+) -> Router {
+    Router::new()
+        .route(SPECIALIST_PATH, post(send::<I>))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .with_state(Arc::new(Endpoint {
+            parent: Some(parent),
+            version,
+            release: None,
+            key: hmac::Key::new(hmac::HMAC_SHA256, &key),
             ingress,
             card: None,
         }))
@@ -131,6 +174,7 @@ fn endpoint<I: Ingress>(
     ingress: I,
 ) -> Router {
     let endpoint = Arc::new(Endpoint {
+        parent: None,
         release,
         key: hmac::Key::new(hmac::HMAC_SHA256, &key),
         version,
@@ -191,6 +235,8 @@ struct Part {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Delegation {
+    #[serde(default, deserialize_with = "projection::present")]
+    parent: Option<Parent>,
     caller: String,
     audience: String,
     tenant: String,
@@ -226,7 +272,13 @@ impl<I: Ingress> Endpoint<I> {
             .filter(|s| s.len() == 64)
             .and_then(|s| hex::decode(s).ok())
             .ok_or(Unauthenticated)?;
-        let (prefix, audience, deployment) = if self.card.is_none() {
+        let (prefix, audience, deployment) = if self.parent.is_some() {
+            (
+                &b"POST /a2a/pr-reviewer\nA2A-Version: 1.0\n"[..],
+                "pr-reviewer",
+                "reviewer-private",
+            )
+        } else if self.card.is_none() {
             (
                 &b"POST /a2a/workflow\nA2A-Version: 1.0\n"[..],
                 "workflow-runtime",
@@ -260,7 +312,24 @@ impl<I: Ingress> Endpoint<I> {
                     && grant.deployment == pin.job_id.to_string()
             }
         };
-        if grant.caller != "agent-gateway"
+        if grant.parent != self.parent
+            || grant.parent.as_ref().is_some_and(|p| {
+                p.depth != 1
+                    || !identifier(&p.task_id)
+                    || p.task_id == grant.platform_task_id
+                    || p.tokens <= 0
+                    || p.cost <= 0
+                    || [
+                        p.run_id,
+                        p.version_id,
+                        p.visit_id,
+                        p.operation_id,
+                        p.attempt_id,
+                    ]
+                    .iter()
+                    .any(Uuid::is_nil)
+            })
+            || grant.caller != "agent-gateway"
             || grant.audience != audience
             || grant.tenant != "demo"
             || grant.project != "review"

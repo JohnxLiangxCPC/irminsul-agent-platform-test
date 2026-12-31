@@ -6,6 +6,7 @@ pub mod fixture;
 mod graph;
 mod json;
 mod skills;
+mod specialist;
 use definition::{ResolvedSkill, SkillPin};
 pub use skills::Draft;
 mod transition;
@@ -56,6 +57,8 @@ pub enum Error {
     Gate,
     #[error("invalid context mapping or limit")]
     Context,
+    #[error("unauthorized specialist or invalid delegation path")]
+    Specialist,
     #[error("no eligible model")]
     Model,
     #[error("no eligible read tool")]
@@ -132,6 +135,14 @@ fn compile_document(
     {
         content["runtimeCompatibility"] = json!("irminsul-workflow/v1.3");
     }
+    if document
+        .spec
+        .nodes
+        .values()
+        .any(|n| matches!(n, Node::Specialist { .. }))
+    {
+        content["runtimeCompatibility"] = json!("irminsul-workflow/v1.4");
+    }
     content.sort_all_objects();
     let canonical = serde_json::to_vec(&content).map_err(|_| Error::Format)?;
     if canonical.len() > 2 * MAX_BYTES {
@@ -157,6 +168,13 @@ fn compile_document(
 }
 
 impl Snapshot {
+    pub fn delegates(&self) -> bool {
+        self.document
+            .spec
+            .nodes
+            .values()
+            .any(|n| matches!(n, Node::Specialist { .. }))
+    }
     pub fn skill_pins(&self) -> &[SkillPin] {
         &self.skill_pins
     }

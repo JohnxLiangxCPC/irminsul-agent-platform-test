@@ -63,6 +63,34 @@ async function run(scenario, phase) {
   await page.waitForURL((url) => url.href !== previous);
   await history.locator('[data-phase="' + phase + '"]').waitFor();
 }
+async function specialist() {
+  await field("切換流程").selectOption("pr-specialist");
+  await click("節點 委派專家");
+  await shown("私有代理 · pr-reviewer");
+  await shot("specialist");
+  await save();
+  await register();
+  await field("number").fill("123");
+  await run("default", "succeeded");
+  await shown("specialist reviewed");
+  const child = history
+    .locator(".wf-visit details")
+    .filter({ hasText: "委派專家" })
+    .filter({ hasText: "子任務" });
+  await child.locator("summary").click();
+  assert.match(await child.innerText(), /專家版本/);
+  assert.match(await child.innerText(), /專家執行識別碼/);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("specialist-mobile");
+  await field("number").fill("124");
+  await run("default", "succeeded");
+  await shown("reviewed");
+  assert.equal(await history.getByText("子任務", { exact: true }).count(), 0);
+  await field("number").fill("123");
+  await run("specialist-unknown", "review_required");
+  assert.match(await history.innerText(), /執行結果不明/);
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+}
 async function guide() {
   await page.goto(origin + "/#workflows");
   await button("節點 分數路由").waitFor();
@@ -319,12 +347,13 @@ try {
   await bindings();
   await decisions();
   await approvals();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 17);
+  await specialist();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 20);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, seventeen private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, twenty private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

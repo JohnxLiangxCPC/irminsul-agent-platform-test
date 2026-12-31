@@ -6,6 +6,8 @@ mod approval;
 mod bindings;
 #[path = "contract/reentry.rs"]
 mod reentry;
+#[path = "contract/specialist.rs"]
+mod specialist;
 use contracts::{
     Uuid,
     catalog::{Catalog, Effect, ProjectScope},
@@ -30,6 +32,7 @@ impl Fixture {
         let schema = json!({"type":"object","additionalProperties":false,"required":["number"],
             "properties":{"number":{"type":"integer","minimum":1}}});
         let policy = Policy {
+            specialist: None,
             version: "policy-1".into(),
             max_output_tokens: 1024,
             max_read_bytes: 32768,

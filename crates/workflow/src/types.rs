@@ -127,6 +127,12 @@ pub enum Node {
         #[serde(default)]
         retry: Retry,
     },
+    Specialist {
+        agent: String,
+        version: contracts::Uuid,
+        input: Input,
+        next: String,
+    },
     McpRead {
         namespace: String,
         tool: String,
@@ -292,6 +298,7 @@ impl Node {
             | Self::Wait { next, .. }
             | Self::HumanApproval { next, .. }
             | Self::McpWrite { next, .. }
+            | Self::Specialist { next, .. }
             | Self::McpRead { next, .. } => Some(next),
             _ => None,
         }
@@ -304,6 +311,7 @@ impl Node {
             | Self::Skill { input, .. }
             | Self::HumanApproval { input, .. }
             | Self::McpWrite { input, .. }
+            | Self::Specialist { input, .. }
             | Self::McpRead { input, .. }
             | Self::HumanReview { input }
             | Self::Output { input } => Some(input),

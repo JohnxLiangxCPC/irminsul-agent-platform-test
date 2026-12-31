@@ -13,6 +13,7 @@ import type {
 import approvalGuide from "../../../../spec/fixtures/workflows/approval-guide.json";
 import aiGuide from "../../../../spec/fixtures/workflows/ai-guide.json";
 import guide from "../../../../spec/fixtures/workflows/revise-guide.json";
+import specialist from "../../../../spec/fixtures/workflows/pr-specialist.json";
 import pr from "../../../../spec/fixtures/workflows/pr-risk.json";
 
 export type { Workflow, Node, Field, Fields, Edge, Loop, Scalar, Rule, Context, Binding };
@@ -25,6 +26,7 @@ export const kinds: Record<Kind, string> = {
   model: "模型",
   skill: "Skill",
   mcpRead: "唯讀工具",
+  specialist: "專家代理",
   map: "欄位對應",
   condition: "條件",
   switch: "分流",
@@ -45,6 +47,8 @@ export const titles: Record<string, string> = {
   risk: "分析風險",
   check: "風險判斷",
   manual: "交由人工審查",
+  specialist: "委派專家",
+  reviewed: "回傳專家報告",
   low: "整理報告",
   done: "回傳結果",
   approval: "送交人工審查",
@@ -57,27 +61,33 @@ export const validId = (s: string) =>
   !["constructor", "prototype", "toString", "valueOf", "hasOwnProperty"].includes(s);
 export const starter = (name: string) =>
   structuredClone(
-    name === "approval-guide"
-      ? approvalGuide
-      : name === "pr-risk"
-        ? pr
-        : name === "ai-guide"
-          ? aiGuide
-          : name === "revise-guide"
-            ? guide
-            : {
-                apiVersion: guide.apiVersion,
-                kind: "Workflow",
-                metadata: { name },
-                spec: {
-                  entry: "start",
-                  output: { text: { type: "text", maxBytes: 1024 } },
-                  nodes: {
-                    start: { kind: "input", fields: { text: { type: "text", maxBytes: 1024 } }, next: "done" },
-                    done: { kind: "output", input: { text: { from: "start.text" } } },
+    name === "pr-specialist"
+      ? specialist
+      : name === "approval-guide"
+        ? approvalGuide
+        : name === "pr-risk"
+          ? pr
+          : name === "ai-guide"
+            ? aiGuide
+            : name === "revise-guide"
+              ? guide
+              : {
+                  apiVersion: guide.apiVersion,
+                  kind: "Workflow",
+                  metadata: { name },
+                  spec: {
+                    entry: "start",
+                    output: { text: { type: "text", maxBytes: 1024 } },
+                    nodes: {
+                      start: {
+                        kind: "input",
+                        fields: { text: { type: "text", maxBytes: 1024 } },
+                        next: "done",
+                      },
+                      done: { kind: "output", input: { text: { from: "start.text" } } },
+                    },
                   },
                 },
-              },
   ) as Workflow;
 
 export const outcomes = ["approve", "revise", "research", "escalate"] as const;
@@ -125,6 +135,7 @@ export function layers(g: Graph) {
 export function outputs(n: Node): string[] {
   if ("fields" in n) return Object.keys(n.fields);
   if (n.kind === "mcpRead") return ["text"];
+  if (n.kind === "specialist") return ["report"];
   if (n.kind === "mcpWrite") return ["status"];
   if (n.kind === "map" || n.kind === "humanApproval") return Object.keys(n.input);
   return [];
@@ -140,7 +151,10 @@ export function field(g: Graph, ref: string): Field | undefined {
 }
 // A reviewed model, decision and human gate form one unit. Start with the
 // AI template or convert the three score bands in a compatible Switch.
-export type PaletteKind = Exclude<Kind, "input" | "aiDecision" | "humanReview" | "humanApproval" | "mcpWrite">;
+export type PaletteKind = Exclude<
+  Kind,
+  "input" | "aiDecision" | "humanReview" | "humanApproval" | "mcpWrite" | "specialist"
+>;
 export function convertDecision(g: Graph, id: string): Graph | undefined {
   const copy = structuredClone(g);
   const n = copy.nodes[id],

@@ -102,6 +102,7 @@ impl<G: Gateways> Runtime<G> {
         }
         let gateway = match p.call {
             Some(Call::Read { .. } | Call::Write { .. }) => Some("mcp"),
+            Some(Call::Specialist { .. }) => Some("agent"),
             Some(_) => Some("llm"),
             None => None,
         };
@@ -109,6 +110,10 @@ impl<G: Gateways> Runtime<G> {
             .reserve(
                 &r,
                 Intent {
+                    child_version: match p.call {
+                        Some(Call::Specialist { version }) => Some(version),
+                        _ => None,
+                    },
                     worker: self.worker,
                     gateway,
                     reserve: p.reserve,
@@ -152,6 +157,8 @@ impl<G: Gateways> Runtime<G> {
             scenario,
             subject: r.subject.clone(),
             task: r.task_id.clone(),
+            child_task: current.child_task,
+            expires_at: current.lease_end,
             run: r.run_id,
             version: r.version_id,
             visit: r.visit_id,
@@ -172,9 +179,21 @@ impl<G: Gateways> Runtime<G> {
         )
         .await
         .unwrap_or(Reply::Unknown);
-        let Some((db, current, s)) = self.fenced(&r, attempt).await? else {
+        let Some((mut db, current, s)) = self.fenced(&r, attempt).await? else {
             return Ok(true);
         };
+        if current.child_task.is_some() {
+            let receipt = db.specialist_receipt(&current).await?;
+            let valid = match &reply {
+                Reply::Result { receipt: id, .. } => Some(*id) == receipt,
+                _ => receipt.is_none(),
+            };
+            if !valid {
+                self.stop(db, &current, hold(&current, "unresolved"))
+                    .await?;
+                return Ok(true);
+            }
+        }
         let t = Self::resolve(&s, &current, p, reply);
         if matches!(t.reason, "unresolved" | "usage_invalid") {
             self.stop(db, &current, t).await?;
@@ -232,6 +251,15 @@ impl<G: Gateways> Runtime<G> {
             || current.visit_id != r.visit_id
         {
             db.commit().await?;
+            return Ok(None);
+        }
+        if current.child_task.is_some() && db.cancelled(&current).await? {
+            self.stop(
+                db,
+                &current,
+                Transition::stop(&current, "cancelled", "cancel"),
+            )
+            .await?;
             return Ok(None);
         }
         if current.skill_revoked {

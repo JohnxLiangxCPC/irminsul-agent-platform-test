@@ -8,6 +8,7 @@ import {
   CirclePlay,
   Sparkles,
   UserCheck,
+  FileSearch,
   Timer,
   ClipboardCheck,
   Stamp,
@@ -50,6 +51,7 @@ export const icons = {
   output: CheckCheck,
   map: Braces,
   mcpRead: Wrench,
+  specialist: FileSearch,
 };
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
@@ -228,6 +230,7 @@ function Palette({ graph: g, id, change, close }: InspectorProps & { close: () =
             k !== "aiDecision" &&
             k !== "humanReview" &&
             k !== "humanApproval" &&
+            k !== "specialist" &&
             k !== "mcpWrite" && (
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
                 <Icon />

@@ -82,13 +82,14 @@ impl<G: Gateways> Ingress for Private<G> {
         else {
             return Err(deny(db, m.version_id, Failure::NotFound).await);
         };
-        if let Err(e) = self
+        let (snapshot, _, _) = match self
             .0
             .restore(&mut db, m.version_id, &m.subject, true)
             .await
         {
-            return Err(deny(db, m.version_id, failure(e)).await);
-        }
+            Ok(value) => value,
+            Err(e) => return Err(deny(db, m.version_id, failure(e)).await),
+        };
         if r.active() {
             let t = worker::expired(&r).or_else(|| {
                 m.cancel
@@ -109,7 +110,18 @@ impl<G: Gateways> Ingress for Private<G> {
             "ready" | "running" | "retry_wait" | "waiting" => TaskStatus::Working,
             "succeeded" => {
                 let rows = db.outputs(&r, &[r.visit_id]).await.map_err(failure)?;
-                TaskStatus::Completed(rows[0].2.to_string())
+                let Some((_, _, output)) = rows.first() else {
+                    return Err(deny(db, m.version_id, Failure::Conflict).await);
+                };
+                let text = output.to_string();
+                if !matches!(
+                    snapshot.graph().nodes.get(&r.node),
+                    Some(workflow::Node::Output { .. })
+                ) || snapshot.answer(text.as_bytes()).is_err()
+                {
+                    return Err(deny(db, m.version_id, Failure::Conflict).await);
+                }
+                TaskStatus::Completed(text)
             }
             "cancelled" => TaskStatus::Cancelled,
             "review_required" => TaskStatus::ReviewRequired,

@@ -7,6 +7,7 @@ pub struct Usage {
 }
 
 pub struct Intent {
+    pub child_version: Option<Uuid>,
     pub worker: Uuid,
     pub gateway: Option<&'static str>,
     pub reserve: Usage,
@@ -122,10 +123,15 @@ impl Store {
         .execute(&mut *self.0.tx)
         .await?
         .rows_affected())?;
+        let child = if intent.child_version.is_some() {
+            Some(self.uuid().await?)
+        } else {
+            None
+        };
         one(sqlx::query("INSERT INTO irminsul.workflow_attempts(run_id,visit_id,attempt_id,revision,
-            ordinal,worker,gateway,reserved_tokens,reserved_cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            ordinal,worker,gateway,reserved_tokens,reserved_cost,child_task,child_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
             .bind(r.run_id).bind(r.visit_id).bind(attempt).bind(r.revision).bind(r.ordinal+1)
-            .bind(intent.worker).bind(intent.gateway).bind(intent.reserve.tokens).bind(intent.reserve.cost)
+            .bind(intent.worker).bind(intent.gateway).bind(intent.reserve.tokens).bind(intent.reserve.cost).bind(child).bind(intent.child_version)
             .execute(&mut *self.0.tx).await?.rows_affected())?;
         self.event(
             Some(r.run_id),
@@ -133,7 +139,7 @@ impl Store {
             "workflow_intent",
             "reserved",
             "running",
-            json!({"attemptId":attempt,"gateway":intent.gateway,"worker":intent.worker}),
+            json!({"attemptId":attempt,"gateway":intent.gateway,"worker":intent.worker,"childTask":child,"childVersion":intent.child_version}),
         )
         .await?;
         Ok(attempt)
@@ -238,7 +244,7 @@ impl Store {
             t.reason,
             t.state,
             json!({"sourceEvent":event,"responseId":t.signal,"attemptId":r.fence,"target":t.next.map(|n|n.node),
-                "nextVisit":next,"rule":t.rule,"strategy":t.strategy,"gatewayReceipt":t.receipt}),
+                "nextVisit":next,"rule":t.rule,"strategy":t.strategy,"gatewayReceipt":t.receipt,"childTask":r.child_task,"childVersion":r.child_version}),
         )
         .await?;
         self.commit().await

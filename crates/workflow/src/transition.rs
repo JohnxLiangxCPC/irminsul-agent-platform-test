@@ -138,6 +138,7 @@ impl Snapshot {
                     Node::Input { .. }
                         | Node::Model { .. }
                         | Node::Skill { .. }
+                        | Node::Specialist { .. }
                         | Node::McpRead { .. }
                         | Node::McpWrite { .. }
                 )
@@ -155,6 +156,16 @@ impl Snapshot {
         {
             routes.select(&record)?;
         }
+        Ok(record)
+    }
+
+    pub fn answer(&self, bytes: &[u8]) -> Result<Record, Error> {
+        if bytes.len() > crate::MAX_BYTES {
+            return Err(Error::Result);
+        }
+        let value = json::decode(bytes).map_err(|_| Error::Result)?;
+        let record = serde_json::from_value(value).map_err(|_| Error::Result)?;
+        check(&self.graph().output, &record)?;
         Ok(record)
     }
 

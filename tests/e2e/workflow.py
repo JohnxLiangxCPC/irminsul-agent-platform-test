@@ -118,6 +118,35 @@ def studio(dev, cleanup):
     print("W02 Studio OIDC author tested a private PR workflow across isolated projects", flush=True)
 
     triggers(dev, cleanup, call, wait, frozen["candidate"])
+    specialist(dev, call, wait)
+
+
+def specialist(dev, call, wait):
+    document = (ROOT / "spec/fixtures/workflows/pr-specialist.json").read_bytes()
+    assert not call("/check", document)["valid"]
+    sql(dev, "INSERT INTO irminsul.project_roles VALUES ('demo','review','author','workflow_delegate')")
+    assert call("/check", document)["valid"]
+    draft = "/drafts/pr-specialist"
+    key = {"Idempotency-Key": str(uuid.uuid4()), "If-Match": '"0"'}
+    assert call(draft, document, "PUT", **key)["revision"] == 1
+    version = call(draft + "/register", b"", **{"If-Match": '"1"'})["candidate"]
+    assert wait(draft, lambda r: r[0]["state"] == "registered")[0]["candidate"] == version
+    for number, status in [(123, "specialist reviewed"), (124, "reviewed")]:
+        payload = json.dumps({"input": {"number": number, "repository": "demo/review"}, "scenario": "default"})
+        endpoint = f"/candidates/{version}/tests"
+        key = {"Idempotency-Key": str(uuid.uuid4())}
+        task = call(endpoint, payload, **key)
+        result = wait("/tests/" + task["task_id"], lambda r: r["phase"] == "succeeded")
+        assert call(endpoint, payload, **key) == task
+        assert result["activity"]["result"]["status"] == status
+        children = [v for v in result["activity"]["visits"] if v["gateway"] == "agent"]
+        assert len(children) == (1 if number == 123 else 0)
+        if children:
+            v = children[0]
+            assert len({v["childTask"], v["receipt"], task["task_id"], result["run_id"]}) == 4
+            assert v["childVersion"] == json.loads(document)["spec"]["nodes"]["specialist"]["version"]
+    assert sql(dev, "SELECT count(*) FROM irminsul.workflow_specialist_receipts") == "1"
+    print("W04 one signed child for PR 123, direct result for PR 124 and no resubmission on replay", flush=True)
 
 
 def source(dev, cleanup, service, trigger=None):

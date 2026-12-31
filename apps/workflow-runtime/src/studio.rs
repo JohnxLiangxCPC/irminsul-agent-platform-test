@@ -7,6 +7,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use contracts::TaskStatus;
 use ring::hmac;
 use std::time::{SystemTime, UNIX_EPOCH};
 use storage::workflows::{Candidate, Task};
@@ -25,7 +26,7 @@ async fn rpc(
     task: &Task,
     method: &str,
     mut params: Value,
-) -> Result<Value, Error> {
+) -> Result<(Uuid, TaskStatus), Error> {
     let expiry = if method == "SendMessage" {
         task.expires_at
     } else {
@@ -34,13 +35,30 @@ async fn rpc(
     params["metadata"] = json!({"caller":"agent-gateway","audience":"workflow-runtime",
         "tenant":"demo","project":"review","environment":"sandbox","deployment":"workflow-private",
         "subject":task.author,"versionId":task.candidate,"platformTaskId":task.task_id,"expiresAt":expiry});
-    let body =
-        json!({"jsonrpc":"2.0","id":task.task_id,"method":method,"params":params}).to_string();
-    let signed = format!("POST /a2a/workflow\nA2A-Version: 1.0\n{body}");
+    signed_rpc(listener, key, "/a2a/workflow", method, params).await
+}
+
+pub(super) async fn signed_rpc(
+    listener: Router,
+    key: &[u8; 32],
+    path: &'static str,
+    method: &str,
+    params: Value,
+) -> Result<(Uuid, TaskStatus), Error> {
+    let rpc = params["metadata"]["platformTaskId"]
+        .as_str()
+        .ok_or(Error::InvalidKey)?;
+    let expected = if method == "SendMessage" {
+        None
+    } else {
+        Some(serde_json::from_value(params["id"].clone()).map_err(|_| Error::InvalidKey)?)
+    };
+    let body = json!({"jsonrpc":"2.0","id":rpc,"method":method,"params":params}).to_string();
+    let signed = format!("POST {path}\nA2A-Version: 1.0\n{body}");
     let mac = hex::encode(
         hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), signed.as_bytes()).as_ref(),
     );
-    let req = Request::post("/a2a/workflow")
+    let req = Request::post(path)
         .header("authorization", format!("Fixture-HMAC {mac}"))
         .header("a2a-version", "1.0")
         .header("content-type", "application/json")
@@ -60,14 +78,7 @@ async fn rpc(
     let bytes = to_bytes(response.into_body(), 512 * 1024)
         .await
         .map_err(|_| Error::SourceUnavailable)?;
-    let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::CorruptVersion)?;
-    if reply["id"] != json!(task.task_id)
-        || reply["jsonrpc"] != "2.0"
-        || reply.get("error").is_some()
-    {
-        return Err(Error::CorruptVersion);
-    }
-    Ok(reply["result"].clone())
+    a2a::workflow_reply(&bytes, rpc, expected).map_err(|_| Error::CorruptVersion)
 }
 
 impl<G: Gateways> Runtime<G> {
@@ -97,7 +108,7 @@ impl<G: Gateways> Runtime<G> {
         ) else {
             return Ok(false);
         };
-        if s.digest() != c.digest {
+        if s.digest() != c.digest || (s.delegates() && !db.can_delegate(&c.author).await?) {
             return Ok(false);
         }
         db.register(
@@ -171,10 +182,8 @@ impl<G: Gateways> Runtime<G> {
             None if t.cancelling => return Ok((None, "cancelled", None)),
             None if now()? >= t.expires_at => return Ok((None, "timed_out", None)),
             None => {
-                let reply=rpc(agent,&key,t,"SendMessage",json!({"message":{
+                let (id,_)=rpc(agent,&key,t,"SendMessage",json!({"message":{
                     "role":"ROLE_USER","messageId":t.task_id,"parts":[{"text":t.input.to_string()}]}})).await?;
-                let id = serde_json::from_value(reply["task"]["id"].clone())
-                    .map_err(|_| Error::CorruptVersion)?;
                 if db.admitted(t).await? != Some(id) {
                     return Err(Error::Conflict);
                 }
@@ -186,10 +195,7 @@ impl<G: Gateways> Runtime<G> {
         } else {
             "GetTask"
         };
-        let answer = rpc(agent, &key, t, method, json!({"id":id})).await?;
-        if answer["id"] != json!(id) {
-            return Err(Error::CorruptVersion);
-        }
+        let (_, answer) = rpc(agent, &key, t, method, json!({"id":id})).await?;
         let r = db.lock(Some(id)).await?.ok_or(Error::NotFound)?;
         if r.subject != t.author
             || r.version_id != t.candidate
@@ -197,28 +203,31 @@ impl<G: Gateways> Runtime<G> {
         {
             return Err(Error::Forbidden);
         }
-        self.restore(db, t.candidate, &t.author, true).await?;
-        let terminal = answer["status"]["state"]
-            .as_str()
-            .ok_or(Error::CorruptVersion)?;
-        let phase = match (terminal, r.state.as_str()) {
-            ("TASK_STATE_COMPLETED", "succeeded") => "succeeded",
-            ("TASK_STATE_CANCELED", "cancelled") => "cancelled",
-            ("TASK_STATE_FAILED", "review_required") => "review_required",
-            ("TASK_STATE_FAILED", "timed_out") => "timed_out",
-            ("TASK_STATE_FAILED", "rejected") => "rejected",
-            ("TASK_STATE_FAILED", "failed") => "failed",
-            // A worker may have advanced since GetTask. Ask again for its signed result.
-            ("TASK_STATE_WORKING" | "TASK_STATE_SUBMITTED", _) => "working",
+        let (snapshot, _, _) = self.restore(db, t.candidate, &t.author, true).await?;
+        let phase = match (&answer, r.state.as_str()) {
+            (TaskStatus::Completed(_), "succeeded") => "succeeded",
+            (TaskStatus::Cancelled, "cancelled") => "cancelled",
+            (TaskStatus::ReviewRequired, "review_required") => "review_required",
+            (TaskStatus::Failed, "timed_out") => "timed_out",
+            (TaskStatus::Failed, "rejected") => "rejected",
+            (TaskStatus::Failed, "failed") => "failed",
+            // The run can advance between GetTask and the checkpoint lock.
+            (TaskStatus::Working | TaskStatus::Submitted, _) => "working",
             _ => return Err(Error::CorruptVersion),
         };
         let mut activity = json!({"revision":r.revision,"visits":db.history(&r).await?,
             "limits":b.deployment.limits,"remainingMs":r.remaining_ms.max(0)});
-        if phase == "succeeded" {
-            let text = answer["artifacts"][0]["parts"][0]["text"]
-                .as_str()
-                .ok_or(Error::CorruptVersion)?;
-            activity["result"] = serde_json::from_str(text).map_err(|_| Error::CorruptVersion)?;
+        if let TaskStatus::Completed(text) = answer {
+            let result = json!(
+                snapshot
+                    .answer(text.as_bytes())
+                    .map_err(|_| Error::CorruptVersion)?
+            );
+            let rows = db.outputs(&r, &[r.visit_id]).await?;
+            if rows.first().map(|x| &x.2) != Some(&result) {
+                return Err(Error::CorruptVersion);
+            }
+            activity["result"] = result;
         }
         Ok((Some(id), phase, Some(activity)))
     }

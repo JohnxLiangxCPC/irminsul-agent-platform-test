@@ -209,7 +209,14 @@ impl Editor {
         .fetch_optional(&mut *self.tx.tx)
         .await?
         .ok_or(Error::NotFound)?;
-        self.authorized(row.candidate).await?;
+        let doc = self.authorized(row.candidate).await?;
+        if doc["spec"]["nodes"]
+            .as_object()
+            .is_some_and(|nodes| nodes.values().any(|n| n["kind"] == "specialist"))
+            && !self.can_delegate().await?
+        {
+            return Err(Error::Forbidden);
+        }
         if cancel && matches!(row.phase.as_str(), "queued" | "working") {
             sqlx::query("INSERT INTO irminsul.workflow_preview_stops(task_id) VALUES($1) ON CONFLICT DO NOTHING")
                 .bind(id).execute(&mut *self.tx.tx).await?;
@@ -304,7 +311,7 @@ impl Store {
     pub async fn history(&mut self, r: &Run) -> Result<Vec<Value>, Error> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('node',s.node,'region',s.region,'iteration',s.iteration,
             'visit',s.visit_id,'operation',s.operation_id,'revision',c.revision,'state',coalesce(after.state,r.state),
-            'attempt',a.ordinal,'attemptId',a.attempt_id,'gateway',a.gateway,'receipt',a.receipt,
+            'attempt',a.ordinal,'attemptId',a.attempt_id,'gateway',a.gateway,'receipt',a.receipt,'childTask',a.child_task,'childVersion',a.child_version,
             'signal',CASE WHEN c.state='waiting' AND tr.rule IS NOT NULL THEN tr.source_event_id END,
             'reason',tr.reason,'rule',tr.rule,'strategy',tr.strategy,'target',dest.node,
             'attempts',coalesce(after.attempts,r.attempts),'tokens',coalesce(after.tokens,r.tokens),

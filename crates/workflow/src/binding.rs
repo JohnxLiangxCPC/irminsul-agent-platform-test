@@ -13,6 +13,7 @@ pub struct Environment<'a> {
 }
 
 pub struct Policy {
+    pub specialist: Option<contracts::Uuid>,
     pub version: String,
     /// The project must supply a nonzero cost cap.
     pub limits: Limits,
@@ -135,6 +136,18 @@ impl Environment<'_> {
                     max_output_tokens,
                     ..
                 } => self.model(alias, *max_output_tokens, &limits)?,
+                Node::Specialist { agent, version, .. } => {
+                    if agent != "pr-reviewer"
+                        || *version != crate::fixture::SPECIALIST_VERSION
+                        || self.policy.specialist != Some(*version)
+                        || self.scope.tenant != "demo"
+                        || self.scope.project != "review"
+                        || self.catalog.connection_ref != "sandbox"
+                    {
+                        return Err(Error::Specialist);
+                    }
+                    targets.insert(id.clone(), version.to_string());
+                }
                 Node::McpRead {
                     namespace,
                     tool,

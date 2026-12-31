@@ -129,6 +129,9 @@ impl Dag {
                         max_bytes: *max_bytes,
                     },
                 )]),
+                Node::Specialist { .. } => {
+                    Fields::from([("report".into(), Field::Text { max_bytes: 2048 })])
+                }
                 Node::Wait { .. } => Fields::new(),
                 Node::McpWrite { .. } => Fields::from([(
                     "status".into(),
@@ -343,6 +346,7 @@ pub(crate) fn validate(graph: &Graph, policy: &crate::Policy) -> Result<Shapes, 
     let dag = Dag::build(graph, &policy.gates.keys().cloned().collect())?;
     let types = dag.shapes(graph)?;
     dag.regions(graph, &types)?;
+    crate::specialist::validate(graph, &dag.parents)?;
     crate::ai::validate(graph, &dag.parents, &dag.dominates)?;
     Ok(types)
 }

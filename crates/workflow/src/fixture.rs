@@ -4,6 +4,8 @@ use contracts::{catalog::Catalog, pr};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub const SPECIALIST_VERSION: contracts::Uuid =
+    contracts::Uuid::from_u128(0xe8317627353a41128ab5dfac2df5bed1);
 pub const WRITE_TARGET: &str = "fixture-guide-record";
 pub const WRITE_SCHEMA: &str =
     "sha256:d9e25bbf06a92ae294f4cd4f7e01cbb0f25f5c5102dab5509f70776a9754173e";
@@ -28,6 +30,7 @@ impl Authority {
         Self {
             catalog,
             policy: Policy {
+                specialist: Some(SPECIALIST_VERSION),
                 version: "workflow-sandbox-v1".into(),
                 limits: Limits {
                     max_cost_units: Some(100_000),

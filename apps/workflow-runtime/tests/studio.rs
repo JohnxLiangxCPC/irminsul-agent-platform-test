@@ -17,6 +17,8 @@ use workflow_runtime::{Runtime, gateway::Sandbox};
 mod approvals;
 #[path = "studio/skills.rs"]
 mod skills;
+#[path = "studio/specialist.rs"]
+mod specialist;
 #[path = "studio/triggers.rs"]
 mod triggers;
 
@@ -33,6 +35,7 @@ struct Harness {
 impl Harness {
     async fn new(owner: &PgPool) -> Self {
         sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
+            ('demo','review','author','workflow_delegate'),
             ('demo','review','author','workflow_trigger'),
             ('demo','review','workflow-scheduler','scheduler'), ('demo','review','workflow-webhook','webhook'),
             ('demo','review','author','workflow_approver'),
@@ -339,5 +342,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (17, 1, 0));
+    assert_eq!(runs, (20, 1, 0));
 }

@@ -182,6 +182,16 @@ export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
             <p>核准僅適用於本次草稿。退回時會把意見交給撰寫節點並重新評分。拒絕或逾時將結束流程。</p>
           </>
         )}
+        {n.kind === "specialist" && (
+          <>
+            <h3>私有代理 · {n.agent}</h3>
+            <small>固定版本 {n.version}</small>
+            <p>
+              高風險時透過 Agent Gateway 送出 PR
+              編號與報告。僅可委派一層，使用流程剩餘額度。回覆不明時暫停，請依操作識別碼查核。
+            </p>
+          </>
+        )}
         {n.kind === "mcpWrite" && (
           <p>僅在核准後將該版草稿記錄至 sandbox.record_guide。每個任務最多寫入一次，結果不明時須核對紀錄。</p>
         )}

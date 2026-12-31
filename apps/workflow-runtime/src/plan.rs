@@ -143,6 +143,10 @@ impl Plan {
                 p.next.output = Some(json!({}));
             }
             Node::HumanApproval { .. } if returned.is_none() => {}
+            Node::Specialist { version, .. } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.call = Some(Call::Specialist { version: *version });
+            }
             Node::McpWrite { .. } => {
                 p.input = json!(s.map(&r.node, path)?);
                 p.call = Some(Call::Write {
@@ -317,6 +321,14 @@ impl Plan {
         // read. Reserve a byte per possible input token plus the output cap.
         if let Some(call) = &p.call {
             let extra = match call {
+                Call::Specialist { .. } => {
+                    // Reserve the complete one-hop allowance from the parent.
+                    p.reserve = Usage {
+                        tokens: 4096,
+                        cost: 4096,
+                    };
+                    return Ok(p);
+                }
                 Call::Read { .. } | Call::Write { .. } => {
                     p.reserve.cost = 1;
                     return Ok(p);

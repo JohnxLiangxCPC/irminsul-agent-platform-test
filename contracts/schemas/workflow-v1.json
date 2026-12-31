@@ -262,6 +262,18 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["kind", "agent", "version", "input", "next"],
+          "properties": {
+            "kind": {"const": "specialist"},
+            "agent": {"const": "pr-reviewer"},
+            "version": {"const": "e8317627-353a-4112-8ab5-dfac2df5bed1"},
+            "input": {"$ref": "#/$defs/input"},
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["kind", "namespace", "tool", "input", "next"],
           "properties": {
             "kind": {"const": "mcpRead"},

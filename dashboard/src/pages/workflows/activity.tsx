@@ -45,6 +45,9 @@ const scenes: [Scenario, string][] = [
   ["retry", "讀取逾時後重試"],
   ["denied", "工具拒絕存取"],
   ["invalid", "無效的模型輸出"],
+  ["specialist-denied", "專家 · 拒絕委派"],
+  ["specialist-invalid", "專家 · 無效回覆"],
+  ["specialist-unknown", "專家 · 遺失回執"],
   ["write-denied", "寫入 · 閘道拒絕"],
   ["write-unknown", "寫入 · 遺失回執"],
   ["ai-escalate", "AI · 請求人工處理"],
@@ -166,7 +169,9 @@ function History({ view }: { view: Preview }) {
                   ["操作", v.operation],
                   ["嘗試", v.attemptId],
                   ["閘道", v.gateway],
-                  ["回執", v.receipt],
+                  ["子任務", v.childTask],
+                  ["專家版本", v.childVersion],
+                  [v.childTask ? "專家執行識別碼" : "回執", v.receipt],
                   ["審批回覆", v.signal],
                   ["策略", v.strategy],
                   ["原因", v.reason],
@@ -212,6 +217,7 @@ export function Trial({
     entry = graph?.nodes[graph.entry];
   const fields = entry?.kind === "input" ? entry.fields : {};
   const hasAI = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "aiDecision");
+  const hasSpecialist = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "specialist");
   const hasWrite = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpWrite");
   const hasRead = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpRead");
   const [input, setInput] = useState<Record<string, Scalar>>({});
@@ -340,6 +346,7 @@ export function Trial({
         <p>使用隔離的模擬閘道，僅支援範例模型節點。請勿輸入機密。</p>
         {!enabled && <p>先儲存並註冊目前的版本，才能送出測試。</p>}
         {hasAI && <p>AI 只能提出建議。通過評分仍須人工審查，不會自動發佈。</p>}
+        {hasSpecialist && <p>高風險分支會委派給隔離的 PR 審查代理。需有專案委派權限，測試不會發佈或留言。</p>}
         {hasRead && <p>PR 123 觸發高風險，124 觸發低風險。</p>}
         <fieldset disabled={!enabled || busy || (!!view && pending(view)) || (!!id && !view)}>
           {Object.entries(fields).map(([k, f]) => {
@@ -357,13 +364,15 @@ export function Trial({
             value={scenario}
             options={scenes
               .filter(([k]) =>
-                k.startsWith("write-")
-                  ? hasWrite
-                  : k.startsWith("ai-")
-                    ? hasAI
-                    : k === "default" ||
-                      k === "invalid" ||
-                      (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
+                k.startsWith("specialist-")
+                  ? hasSpecialist
+                  : k.startsWith("write-")
+                    ? hasWrite
+                    : k.startsWith("ai-")
+                      ? hasAI
+                      : k === "default" ||
+                        k === "invalid" ||
+                        (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
               )
               .map(([k, label]) => [k, k === "default" && hasRead ? "一般" : label])}
             set={(v) => setScenario(v as Scenario)}

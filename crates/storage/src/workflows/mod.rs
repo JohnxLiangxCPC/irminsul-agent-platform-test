@@ -8,6 +8,7 @@ pub use delivery::TriggerEvent;
 pub use triggers::{Intake, Trigger};
 mod journal;
 mod skills;
+mod specialist;
 mod studio;
 use super::{Error, Identity, ScopedTx};
 pub use journal::*;
@@ -48,6 +49,9 @@ pub struct Run {
     pub ordinal: i32,
     pub iteration: i32,
     pub cursor: Value,
+    pub child_task: Option<Uuid>,
+    pub child_version: Option<Uuid>,
+    pub lease_end: i64,
     pub reserved_tokens: Option<i32>,
     pub reserved_cost: Option<i64>,
 }
@@ -244,6 +248,7 @@ impl Store {
             floor(extract(epoch FROM (r.deadline-clock_timestamp()))*1000)::bigint AS remaining_ms,
             floor(extract(epoch FROM (r.due-clock_timestamp()))*1000)::bigint AS lease_ms,
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=r.visit_id) AS ordinal,
+            a.child_task,a.child_version,floor(extract(epoch FROM least(r.due,r.deadline)))::bigint AS lease_end,
             a.reserved_tokens,a.reserved_cost
             FROM irminsul.workflow_runs r JOIN irminsul.workflow_steps s USING(tenant_id,project_id,run_id,visit_id)
             JOIN irminsul.workflow_checkpoints c USING(tenant_id,project_id,run_id,revision,visit_id)
