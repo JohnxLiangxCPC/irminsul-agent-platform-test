@@ -39,6 +39,7 @@ fn change(source: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
 
 #[derive(Default)]
 struct Double {
+    reviews: std::sync::OnceLock<PgPool>,
     calls: Mutex<Vec<Request>>,
     faults: Mutex<VecDeque<Reply>>,
     scores: Mutex<VecDeque<i32>>,
@@ -93,6 +94,9 @@ impl Gateways for Double {
         }
         if let Some(f) = self.faults.lock().unwrap().pop_front() {
             return f;
+        }
+        if let Some(pool) = self.reviews.get() {
+            return retrieval::dispatch(pool, r).await;
         }
         if r.node == "review" || r.node == "verify" {
             let score = self
@@ -314,3 +318,5 @@ mod ai;
 mod limits;
 #[path = "runs/recovery.rs"]
 mod recovery;
+#[path = "runs/retrieval.rs"]
+mod retrieval;
