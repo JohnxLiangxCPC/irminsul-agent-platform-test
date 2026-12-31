@@ -228,6 +228,7 @@ impl Editor {
 
 #[derive(sqlx::FromRow)]
 pub struct Candidate {
+    pub revision: i64,
     pub candidate: Uuid,
     pub author: String,
     pub document: Value,
@@ -249,13 +250,32 @@ pub struct Task {
 impl Store {
     pub async fn candidate(&mut self) -> Result<Option<Candidate>, Error> {
         Ok(sqlx::query_as(
-            "SELECT candidate,author,document,digest,connection_id
+            "SELECT candidate,author,revision,document,digest,connection_id
             FROM irminsul.workflow_registrations r JOIN irminsul.workflow_edits e
             USING(tenant_id,project_id,author,name,revision)
             WHERE r.state='pending' ORDER BY requested_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED",
         )
         .fetch_optional(&mut *self.0.tx)
         .await?)
+    }
+    pub async fn private_checks(
+        &mut self,
+        version: Uuid,
+        profile: &str,
+        delegated: bool,
+        nodes: Value,
+    ) -> Result<(), Error> {
+        one(sqlx::query(
+            "INSERT INTO irminsul.workflow_checks(version_id,profile,delegated,nodes,binding)
+            SELECT version_id,$2,$3,$4,binding FROM irminsul.workflow_versions WHERE version_id=$1",
+        )
+        .bind(version)
+        .bind(profile)
+        .bind(delegated)
+        .bind(nodes)
+        .execute(&mut *self.0.tx)
+        .await?
+        .rows_affected())
     }
     pub async fn acknowledge(mut self, id: Uuid, ok: bool) -> Result<(), Error> {
         if !ok {

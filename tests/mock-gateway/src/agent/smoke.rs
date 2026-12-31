@@ -3,12 +3,16 @@
 use super::*;
 use contracts::rollout::{ReleasePin, SmokeReceipt};
 
-fn authorize(h: &HeaderMap) -> Result<(), StatusCode> {
+fn authorize(h: &HeaderMap) -> Result<&'static str, StatusCode> {
     if h.get("x-fixture-actor").is_some_and(|v| v == "smoke")
         && h.get("x-fixture-environment")
             .is_some_and(|v| v == "target-fixture")
     {
-        Ok(())
+        match h.get("x-fixture-alias") {
+            None => Ok(crate::AGENT),
+            Some(v) if v == contracts::rollout::WORKFLOW => Ok(contracts::rollout::WORKFLOW),
+            _ => Err(StatusCode::FORBIDDEN),
+        }
     } else {
         Err(StatusCode::FORBIDDEN)
     }
@@ -20,9 +24,9 @@ pub(super) async fn submit(
     Json(pin): Json<ReleasePin>,
 ) -> Response {
     f.respond(Operation::Smoke, |w| {
-        authorize(&h)?;
+        let alias = authorize(&h)?;
         let key = key(&h)?;
-        if key != pin.job_id.to_string() || !w.ready_for_smoke(&pin) {
+        if key != pin.job_id.to_string() || !w.ready_for_alias(&pin, alias) {
             return Err(StatusCode::CONFLICT);
         }
         let receipt = w
@@ -46,9 +50,9 @@ pub(super) async fn lookup(
     Path(key): Path<String>,
 ) -> Response {
     f.respond(Operation::LookupSmoke, |w| {
-        authorize(&h)?;
+        let alias = authorize(&h)?;
         let receipt = w.smoke.get(&key).ok_or(StatusCode::NOT_FOUND)?;
-        if !w.ready_for_smoke(&receipt.pin) {
+        if !w.ready_for_alias(&receipt.pin, alias) {
             return Err(StatusCode::CONFLICT);
         }
         Ok(json!(receipt))

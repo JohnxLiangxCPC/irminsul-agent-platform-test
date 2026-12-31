@@ -55,3 +55,40 @@ impl Authority {
         }
     }
 }
+
+/// Compare the complete read-only fixture, including the actual schemas,
+/// limits, model ceilings and tool destinations. The sandbox-only writer
+/// and the environment-specific grant are outside this portable profile.
+pub const IMAGE: &str = "irminsul/workflow-runtime:fixture-v1.4";
+impl Authority {
+    pub fn read_profile(&self, image: &str) -> Option<String> {
+        if !self.policy.gates.is_empty() {
+            return None;
+        }
+        let models: Vec<_> = self
+            .catalog
+            .models
+            .iter()
+            .map(|m| (&m.alias, m.max_output_tokens, m.tool_calling))
+            .collect();
+        let mut reads = Vec::new();
+        for t in &self.catalog.tools {
+            if t.effect != Some(contracts::catalog::Effect::Read) {
+                continue;
+            }
+            let schema = self.schemas.get(&(t.namespace.clone(), t.name.clone()))?;
+            reads.push((
+                &t.namespace,
+                &t.name,
+                &t.target_id,
+                t.schema_digest?,
+                schema,
+            ));
+        }
+        let mut value = json!({"image":image,"tenant":self.catalog.scope.tenant,"project":self.catalog.scope.project,
+            "models":models,"reads":reads,"specialist":self.policy.specialist,"policy":self.policy.version,
+            "limits":self.policy.limits,"output":self.policy.max_output_tokens,"bytes":self.policy.max_read_bytes});
+        value.sort_all_objects();
+        Some(definition::content_digest(value.to_string().as_bytes()))
+    }
+}

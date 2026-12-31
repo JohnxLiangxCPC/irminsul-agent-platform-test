@@ -3,6 +3,7 @@
 pub mod evaluation;
 pub mod promotion;
 pub mod rollout;
+pub mod workflow;
 use contracts::{catalog::ProjectScope, pr};
 use definition::{CompileError, Policy, ResolvedSkill, Snapshot, content_digest};
 use serde_json::{Value, json};

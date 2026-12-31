@@ -70,3 +70,18 @@ pub struct SmokeReceipt {
     pub pin: ReleasePin,
     pub completed: bool,
 }
+
+/// A separate synthetic target. Its capabilities and path are server-owned.
+pub const WORKFLOW: &str = "workflow-assistant";
+
+pub fn workflow_card(address: std::net::SocketAddr, version: uuid::Uuid) -> serde_json::Value {
+    assert!(address.ip().is_loopback() && address.port() != 0);
+    serde_json::json!({
+        "name":WORKFLOW,"description":"Run the approved read-only workflow.","version":version,
+        "supportedInterfaces":[{"url":format!("http://{address}/a2a/workflow"),
+            "protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
+        "capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
+        "skills":[{"id":"run-workflow","name":"Run workflow",
+            "description":"Submit a structured workflow request.","tags":["workflow"]}]
+    })
+}

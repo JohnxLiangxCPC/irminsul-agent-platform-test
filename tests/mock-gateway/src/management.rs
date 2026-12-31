@@ -40,10 +40,14 @@ pub(super) struct Registration {
     expires_at: Option<i64>,
 }
 
+fn public(name: &str) -> bool {
+    matches!(name, crate::AGENT | contracts::rollout::WORKFLOW)
+}
+
 impl Registration {
     fn view(&self) -> Value {
         json!({"id":self.id, "name":self.candidate.name, "digest":self.candidate.digest,
-            "status":self.status, "visibility":if self.candidate.name==crate::AGENT {"public"}else{"private"}, "operation":self.key,
+            "status":self.status, "visibility":if public(&self.candidate.name) {"public"}else{"private"}, "operation":self.key,
             "revision":self.revision, "nodes":self.nodes})
     }
 }
@@ -73,7 +77,7 @@ async fn register(
     f.respond(Operation::Register, |world| {
         publisher(&h)?;
         let key = key(&h)?;
-        if target(&h) != (candidate.name == crate::AGENT) {
+        if target(&h) != public(&candidate.name) {
             return Err(StatusCode::FORBIDDEN);
         }
         if let Some(r) = world.registrations.iter().find(|r| r.key == key) {
@@ -112,7 +116,7 @@ async fn lookup(State(f): State<Fixture>, h: HeaderMap, Path(key): Path<String>)
         world
             .registrations
             .iter()
-            .find(|r| r.key == key && target(&h) == (r.candidate.name == crate::AGENT))
+            .find(|r| r.key == key && target(&h) == public(&r.candidate.name))
             .map(Registration::view)
             .ok_or(StatusCode::NOT_FOUND)
     })
@@ -140,12 +144,18 @@ fn revision(f: Fixture, h: HeaderMap, id: String, op: Operation, body: Value) ->
         let r = world
             .registrations
             .iter_mut()
-            .find(|r| r.id == id && target(&h) == (r.candidate.name == crate::AGENT))
+            .find(|r| r.id == id && target(&h) == public(&r.candidate.name))
             .ok_or(StatusCode::NOT_FOUND)?;
         let card = body.get("agentCard");
         if op == Operation::Validate
             && (target(&h) || r.candidate.name.starts_with("pr-summarizer-preview-"))
             && (card.is_none() || card != world.runtime_card.as_ref())
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+        if r.candidate.name == contracts::rollout::WORKFLOW
+            && op == Operation::Validate
+            && body["agentCard"]["name"] != contracts::rollout::WORKFLOW
         {
             return Err(StatusCode::CONFLICT);
         }
@@ -195,9 +205,17 @@ async fn publish(
 
 impl crate::World {
     pub(super) fn ready_for_smoke(&self, pin: &contracts::rollout::ReleasePin) -> bool {
+        self.ready_for_alias(pin, crate::AGENT)
+    }
+
+    pub(super) fn ready_for_alias(
+        &self,
+        pin: &contracts::rollout::ReleasePin,
+        alias: &str,
+    ) -> bool {
         use contracts::rollout::NODES;
         self.registrations.iter().any(|r| {
-            r.candidate.name == crate::AGENT
+            r.candidate.name == alias
                 && r.status == "pending"
                 && r.id == pin.registration_id
                 && r.version.as_ref() == Some(&pin.version_id.to_string())

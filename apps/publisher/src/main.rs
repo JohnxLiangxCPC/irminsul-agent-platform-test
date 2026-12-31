@@ -13,6 +13,8 @@ use uuid::Uuid;
 enum Command<'a> {
     Prepare(Uuid, Request<'a>),
     Dispatch(Uuid, bool),
+    Workflow(Uuid, Option<(&'a str, i64, Uuid)>),
+    WorkflowDispatch(Uuid, bool),
 }
 
 fn id(value: &str) -> Result<Uuid, &'static str> {
@@ -26,6 +28,22 @@ async fn main() -> Result<(), &'static str> {
         return container().await;
     }
     let command = match args.as_slice() {
+        [mode, version] if mode == "review-workflow-fixture" => {
+            Command::Workflow(id(version)?, None)
+        }
+        [mode, version, digest, expiry, key] if mode == "approve-workflow-fixture" => {
+            Command::Workflow(
+                id(version)?,
+                Some((
+                    digest,
+                    expiry.parse().map_err(|_| "expected Unix expiry")?,
+                    id(key)?,
+                )),
+            )
+        }
+        [mode, job] if mode == "dispatch-workflow-fixture" || mode == "verify-workflow-fixture" => {
+            Command::WorkflowDispatch(id(job)?, mode == "verify-workflow-fixture")
+        }
         [mode, job] if mode == "dispatch-fixture" => Command::Dispatch(id(job)?, false),
         [mode, job] if mode == "dispatch-target-fixture" => Command::Dispatch(id(job)?, true),
         [mode, version] if mode == "review-fixture" => {
@@ -48,7 +66,7 @@ async fn main() -> Result<(), &'static str> {
         ),
         _ => {
             return Err(
-                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY, queue-fixture VERSION APPROVAL KEY dispatch-fixture JOB or dispatch-target-fixture JOB",
+                "expected review-fixture VERSION, approve-fixture VERSION DIGEST EXPIRY KEY, queue-fixture VERSION APPROVAL KEY dispatch-fixture JOB dispatch-target-fixture JOB or a workflow fixture command",
             );
         }
     };
@@ -73,9 +91,36 @@ async fn main() -> Result<(), &'static str> {
         identity: &identity,
         runtime,
     };
+    let workflow_target = || {
+        let address = env::var("IRMINSUL_TARGET_RUNTIME_BIND")
+            .ok()
+            .and_then(|s| s.parse::<SocketAddr>().ok())
+            .filter(|a| a.ip().is_loopback() && a.port() != 0 && *a != runtime)
+            .ok_or("missing separate workflow target")?;
+        Ok::<_, &'static str>(publisher::workflow_target(address))
+    };
     let (version, request) = match command {
+        Command::Workflow(version, approval) => {
+            let target = workflow_target()?;
+            let result = if let Some((digest, expires, key)) = approval {
+                let job = store
+                    .approve_workflow(version, &target, digest, expires, key)
+                    .await
+                    .map_err(|_| "workflow approval denied")?;
+                json!({"jobId":job,"status":"queued"})
+            } else {
+                let review = store
+                    .review_workflow(version, &target)
+                    .await
+                    .map_err(|_| "workflow review unavailable")?;
+                json!({"manifest":review.manifest(),"reviewDigest":review.digest()})
+            };
+            println!("{result}");
+            return Ok(());
+        }
         Command::Prepare(version, request) => (version, request),
-        Command::Dispatch(job, public) => {
+        Command::Dispatch(job, _) | Command::WorkflowDispatch(job, _) => {
+            let public = !matches!(command, Command::Dispatch(_, false));
             let environment = if public {
                 publication::promotion::ENV
             } else {
@@ -96,19 +141,31 @@ async fn main() -> Result<(), &'static str> {
             let client = fixture::client(address, access(&identity.actor))
                 .map_err(|_| "invalid mock management binding")?;
             let state = if public {
-                let target = publication::promotion::FixtureTarget::new(
-                    env::var("IRMINSUL_TARGET_RUNTIME_BIND")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                        .ok_or("missing target runtime")?,
-                );
                 let addr = env::var("IRMINSUL_MOCK_AGENT_BIND")
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .ok_or("missing mock agent")?;
                 let smoke =
                     fixture::smoke(addr, access("smoke")).map_err(|_| "invalid smoke binding")?;
-                publisher::run_target(&store, &client, job, &target, &smoke).await
+                if let Command::WorkflowDispatch(_, verify) = command {
+                    let t = workflow_target()?;
+                    if verify {
+                        let pin = publisher::verify_workflow(&store, &client, job, &t, &smoke)
+                            .await
+                            .map_err(|_| "workflow registration not verified")?;
+                        println!("{}", json!({"status":"active","pin":pin}));
+                        return Ok(());
+                    }
+                    publisher::run_workflow(&store, &client, job, &t, &smoke).await
+                } else {
+                    let target = publication::promotion::FixtureTarget::new(
+                        env::var("IRMINSUL_TARGET_RUNTIME_BIND")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or("missing target runtime")?,
+                    );
+                    publisher::run_target(&store, &client, job, &target, &smoke).await
+                }
             } else {
                 publisher::run_fixture(&store, &client, job).await
             }

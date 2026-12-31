@@ -1,5 +1,6 @@
 //! One committed, fenced intent per management or smoke request. No network I/O
 //! occurs inside a database transaction.
+pub mod workflow;
 use super::{Receipt, ReleaseStore, Request};
 use crate::{Error, Role, ScopedTx};
 use contracts::rollout::{Registration, ReleasePin, SmokeReceipt};
@@ -187,23 +188,25 @@ impl ScopedTx {
         } else {
             "rollout_intent"
         };
+        let workflow = attempt.manifest()["action"] == publication::workflow::ACTION;
         let result = sqlx::query(
             "INSERT INTO irminsul.audit_events
              (tenant_id,project_id,event_id,actor_id,service,event_type,version_id,environment,
-              release_id,operation_id,reason_code,outcome)
-             VALUES ($1,$2,$3,$4,'publisher',$5,$6,$7,$8,$9,$10,$11)",
+              release_id,operation_id,reason_code,outcome,workflow)
+             VALUES ($1,$2,$3,$4,'publisher',$5,$6,$7,$8,$9,$10,$11,$12)",
         )
         .bind(&scope.tenant)
         .bind(&scope.project)
         .bind(event)
         .bind(&self.identity.actor)
         .bind(kind)
-        .bind(attempt.snapshot.version_id)
+        .bind((!workflow).then_some(attempt.snapshot.version_id))
         .bind(&attempt.snapshot.environment)
         .bind(attempt.job.to_string())
         .bind(attempt.id.to_string())
         .bind(attempt.phase.name())
         .bind(outcome)
+        .bind(workflow.then(|| serde_json::json!({"version":attempt.version()})))
         .execute(&mut *self.tx)
         .await?;
         if result.rows_affected() != 1 {
@@ -317,62 +320,14 @@ impl ReleaseStore<'_> {
         }
         let event = tx.new_event_id().await?;
         tx.check_review(&current, self, target, event).await?;
-        let mut phase = attempt.phase;
-        let mut registration = current.registration_id;
-        let mut revision = current.revision;
-        let mut receipts = None;
-        let mut smoke_receipt = None;
-        let progress = match observation {
-            Observation::Unavailable if phase == Phase::Status => Progress::Pending,
-            Observation::Unavailable => Progress::Unknown,
-            Observation::Smoke(r)
-                if phase == Phase::Smoke
-                    && r.completed
-                    && r.task_id == format!("smoke-{}", attempt.job)
-                    && attempt.pin().as_ref() == Some(&r.pin) =>
-            {
-                smoke_receipt = Some(serde_json::json!(r));
-                Progress::Completed
-            }
-            Observation::Response(r) if attempt.matches(&r) => {
-                let decision = assess_for(
-                    phase,
-                    &r,
-                    if target.is_some() {
-                        "public"
-                    } else {
-                        "private"
-                    },
-                );
-                // Store only receipts for the configured nodes and pinned revision.
-                if phase == Phase::Status
-                    && r.nodes.len() <= contracts::rollout::NODES.len()
-                    && r.nodes.iter().all(|n| {
-                        contracts::rollout::NODES.contains(&n.node.as_str())
-                            && n.revision == r.revision
-                            && n.digest == r.digest
-                    })
-                {
-                    receipts = Some(serde_json::json!(r.nodes));
-                }
-                match decision {
-                    Decision::Advance(next) => {
-                        phase = next;
-                        registration = Some(r.id);
-                        revision = Some(r.revision);
-                        Progress::Continue
-                    }
-                    Decision::Preview if target.is_some() => {
-                        phase = Phase::Smoke;
-                        Progress::Continue
-                    }
-                    Decision::Preview => Progress::Preview,
-                    Decision::Pending => Progress::Pending,
-                    Decision::Blocked => Progress::Blocked,
-                }
-            }
-            _ => Progress::Blocked,
-        };
+        let ResultState {
+            phase,
+            registration,
+            revision,
+            receipts,
+            smoke_receipt,
+            progress,
+        } = attempt.resolve(observation, target.is_some());
         let (state, deployment) = match progress {
             Progress::Continue | Progress::Pending => ("pending", None),
             Progress::Unknown => ("unknown", None),
@@ -484,5 +439,75 @@ impl ReleaseStore<'_> {
             .fetch_optional(&mut *scoped.tx).await?;
         scoped.commit().await?;
         Ok(job)
+    }
+}
+
+struct ResultState {
+    phase: Phase,
+    registration: Option<String>,
+    revision: Option<i64>,
+    receipts: Option<Value>,
+    smoke_receipt: Option<Value>,
+    progress: Progress,
+}
+impl Attempt {
+    fn resolve(&self, observation: Observation, public: bool) -> ResultState {
+        let mut phase = self.phase;
+        let mut registration = self.snapshot.registration_id.clone();
+        let mut revision = self.snapshot.revision;
+        let mut receipts = None;
+        let mut smoke_receipt = None;
+        let progress = match observation {
+            Observation::Unavailable if phase == Phase::Status => Progress::Pending,
+            Observation::Unavailable => Progress::Unknown,
+            Observation::Smoke(r)
+                if phase == Phase::Smoke
+                    && r.completed
+                    && r.task_id == format!("smoke-{}", self.job)
+                    && self.pin().as_ref() == Some(&r.pin) =>
+            {
+                smoke_receipt = Some(serde_json::json!(r));
+                Progress::Completed
+            }
+            Observation::Response(r) if self.matches(&r) => {
+                let decision = assess_for(phase, &r, if public { "public" } else { "private" });
+                // Store only receipts for the configured nodes and pinned revision.
+                if phase == Phase::Status
+                    && r.nodes.len() <= contracts::rollout::NODES.len()
+                    && r.nodes.iter().all(|n| {
+                        contracts::rollout::NODES.contains(&n.node.as_str())
+                            && n.revision == r.revision
+                            && n.digest == r.digest
+                    })
+                {
+                    receipts = Some(serde_json::json!(r.nodes));
+                }
+                match decision {
+                    Decision::Advance(next) => {
+                        phase = next;
+                        registration = Some(r.id);
+                        revision = Some(r.revision);
+                        Progress::Continue
+                    }
+                    Decision::Preview if public => {
+                        phase = Phase::Smoke;
+                        Progress::Continue
+                    }
+                    Decision::Preview => Progress::Preview,
+                    Decision::Pending => Progress::Pending,
+                    Decision::Blocked => Progress::Blocked,
+                }
+            }
+            _ => Progress::Blocked,
+        };
+
+        ResultState {
+            phase,
+            registration,
+            revision,
+            receipts,
+            smoke_receipt,
+            progress,
+        }
     }
 }

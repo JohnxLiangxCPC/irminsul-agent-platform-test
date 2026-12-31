@@ -99,7 +99,7 @@ impl<T: Transport> PublisherClient<T> {
     ) -> Result<Registration, Error> {
         if !identifier(name)
             || if self.target() {
-                name != contracts::pr::AGENT
+                !matches!(name, contracts::pr::AGENT | contracts::rollout::WORKFLOW)
             } else {
                 !name.starts_with("pr-summarizer-preview-")
             }

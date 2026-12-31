@@ -111,6 +111,39 @@ impl<G: Gateways> Runtime<G> {
         if s.digest() != c.digest || (s.delegates() && !db.can_delegate(&c.author).await?) {
             return Ok(false);
         }
+        // Each simulated private node restores the exact image against its
+        // own fixture configuration before this registration is acknowledged.
+        let portable = !s.graph().nodes.values().any(|n| {
+            matches!(
+                n,
+                workflow::Node::McpWrite { .. }
+                    | workflow::Node::Skill { .. }
+                    | workflow::Node::Wait { .. }
+                    | workflow::Node::HumanApproval { .. }
+            )
+        });
+        let mut nodes = Vec::new();
+        if portable {
+            for node in contracts::rollout::NODES {
+                let peer = workflow::fixture::Authority::fixture();
+                let restored = Snapshot::restore(
+                    s.canonical(),
+                    s.digest(),
+                    &Environment {
+                        scope: &self.id.scope,
+                        catalog: &peer.catalog,
+                        schemas: &peer.schemas,
+                        policy: &peer.policy,
+                    },
+                );
+                if !matches!(restored,Ok((_,ref pinned)) if pinned==&b) {
+                    return Ok(false);
+                }
+                nodes.push(
+                    json!({"node":node,"revision":c.revision,"digest":s.digest(),"accepted":true}),
+                );
+            }
+        }
         db.register(
             c.candidate,
             Version {
@@ -122,6 +155,10 @@ impl<G: Gateways> Runtime<G> {
             },
         )
         .await?;
+        if portable && let Some(profile) = auth.read_profile(workflow::fixture::IMAGE) {
+            db.private_checks(c.candidate, &profile, s.delegates(), json!(nodes))
+                .await?;
+        }
         Ok(true)
     }
 

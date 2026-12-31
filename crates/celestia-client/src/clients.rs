@@ -78,6 +78,25 @@ impl<T: Transport> UserClient<T> {
         pin: &contracts::rollout::ReleasePin,
         lookup: bool,
     ) -> Result<contracts::rollout::SmokeReceipt, Error> {
+        self.synthetic_smoke(pin, lookup, false).await
+    }
+
+    #[cfg(feature = "publisher")]
+    pub async fn workflow_smoke(
+        &self,
+        pin: &contracts::rollout::ReleasePin,
+        lookup: bool,
+    ) -> Result<contracts::rollout::SmokeReceipt, Error> {
+        self.synthetic_smoke(pin, lookup, true).await
+    }
+
+    #[cfg(feature = "publisher")]
+    async fn synthetic_smoke(
+        &self,
+        pin: &contracts::rollout::ReleasePin,
+        lookup: bool,
+        workflow: bool,
+    ) -> Result<contracts::rollout::SmokeReceipt, Error> {
         let a = self.access();
         if a.environment != "target-fixture"
             || a.connection_ref != "target-fixture"
@@ -88,7 +107,7 @@ impl<T: Transport> UserClient<T> {
             return Err(Error::Denied);
         }
         let path = "/api/v1/tasks/smoke";
-        let request = if lookup {
+        let mut request = if lookup {
             Request::get(format!("{path}/{}", pin.job_id)).body(vec![])
         } else {
             Request::post(path)
@@ -97,6 +116,12 @@ impl<T: Transport> UserClient<T> {
                 .body(serde_json::to_vec(pin).map_err(|_| Error::Binding)?)
         }
         .map_err(|_| Error::Binding)?;
+        if workflow {
+            request.headers_mut().insert(
+                "x-fixture-alias",
+                http::HeaderValue::from_static(contracts::rollout::WORKFLOW),
+            );
+        }
         let bytes = self.0.send(Gateway::Agent, request).await?;
         serde_json::from_slice(&bytes).map_err(|_| Error::Malformed)
     }

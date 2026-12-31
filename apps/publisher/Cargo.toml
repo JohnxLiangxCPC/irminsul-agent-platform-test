@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+workflow = { path = "../../crates/workflow" }
 celestia-client = { path = "../../crates/celestia-client", features = ["publisher"] }
 publication = { path = "../../crates/publication" }
 http = "1"
@@ -19,6 +20,7 @@ tokio = { version = "1", features = ["macros", "net", "rt", "time", "signal"] }
 uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+workflow-runtime = { path = "../workflow-runtime" }
 memory = { path = "../../crates/memory" }
 api = { path = "../api" }
 agent-runtime = { path = "../agent-runtime" }
