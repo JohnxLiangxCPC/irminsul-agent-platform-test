@@ -9,6 +9,7 @@ import {
   Sparkles,
   UserCheck,
   FileSearch,
+  Split,
   Timer,
   ClipboardCheck,
   Stamp,
@@ -52,6 +53,7 @@ export const icons = {
   map: Braces,
   mcpRead: Wrench,
   specialist: FileSearch,
+  parallel: Split,
 };
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 

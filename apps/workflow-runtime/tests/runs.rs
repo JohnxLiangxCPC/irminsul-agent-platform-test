@@ -46,6 +46,7 @@ struct Double {
     cancellations: Mutex<Vec<Uuid>>,
     revoked: AtomicBool,
     drift: AtomicBool,
+    paused_branches: Mutex<Vec<String>>,
     pause: AtomicBool,
     entered: Notify,
     resume: Notify,
@@ -82,7 +83,11 @@ impl Gateways for Double {
     async fn dispatch(&self, r: Request) -> Reply {
         assert!(r.cost_limit > 0);
         self.calls.lock().unwrap().push(r.clone());
-        if self.pause.swap(false, SeqCst) {
+        if self.pause.swap(false, SeqCst)
+            || r.branch
+                .as_ref()
+                .is_some_and(|b| self.paused_branches.lock().unwrap().contains(b))
+        {
             self.entered.notify_one();
             self.resume.notified().await;
         }
@@ -297,6 +302,9 @@ async fn private_pr_branches_and_signed_control(owner: PgPool) {
 
 #[path = "runs/loops.rs"]
 mod loops;
+
+#[path = "runs/parallel.rs"]
+mod parallel;
 
 #[path = "runs/ai.rs"]
 mod ai;

@@ -182,7 +182,8 @@ fn portable(s: &Snapshot) -> bool {
     !s.graph().nodes.values().any(|n| {
         matches!(
             n,
-            workflow::Node::McpWrite { .. }
+            workflow::Node::Parallel { .. }
+                | workflow::Node::McpWrite { .. }
                 | workflow::Node::Skill { .. }
                 | workflow::Node::Wait { .. }
                 | workflow::Node::HumanApproval { .. }

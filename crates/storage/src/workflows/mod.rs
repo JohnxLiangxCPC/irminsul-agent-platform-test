@@ -7,6 +7,8 @@ pub use approvals::*;
 pub use delivery::TriggerEvent;
 pub use triggers::{Intake, Trigger};
 mod journal;
+mod parallel;
+pub use parallel::*;
 mod skills;
 mod specialist;
 mod studio;
@@ -35,6 +37,7 @@ pub struct Version {
 
 #[derive(sqlx::FromRow)]
 pub struct Run {
+    pub parallel: bool,
     pub release_pin: Option<Json<ReleasePin>>,
     pub run_id: Uuid,
     pub version_id: Uuid,
@@ -301,7 +304,7 @@ impl Store {
             let Some(id) = due else { return Ok(None) };
             id
         };
-        Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,
+        Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,coalesce(a.gateway='parallel',false) AS parallel,
             EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
                 WHERE b.candidate=r.version_id AND b.revoked) AS skill_revoked,
             floor(extract(epoch FROM (r.deadline-clock_timestamp()))*1000)::bigint AS remaining_ms,

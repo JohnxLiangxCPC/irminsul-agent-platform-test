@@ -20,6 +20,7 @@ const phases = {
   timed_out: "已逾時",
 };
 const reasons: Record<string, string> = {
+  joined: "所有分支已合併",
   timer_started: "開始等待",
   timer_elapsed: "等待結束",
   approval_requested: "已送交人工核准",
@@ -163,6 +164,20 @@ function History({ view }: { view: Preview }) {
                   {limits.maxCostUnits - v.cost} 費用單位
                 </small>
               </summary>
+              {v.branches?.map((b) => (
+                <div key={b.attemptId} class="wf-record">
+                  <strong>
+                    {b.name} · {b.gateway} · {b.outcome ?? "執行中"}
+                  </strong>
+                  <small>
+                    {!b.outcome || b.outcome === "stopped" ? "預留" : "用量"} {b.tokens} Token · {b.cost}{" "}
+                    費用單位
+                  </small>
+                  <small>操作 {b.operation}</small>
+                  <small>嘗試 {b.attemptId}</small>
+                  {b.receipt && <small>回執 {b.receipt}</small>}
+                </div>
+              ))}
               <dl>
                 {[
                   ["造訪", v.visit],
@@ -220,6 +235,9 @@ export function Trial({
   const hasSpecialist = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "specialist");
   const hasWrite = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpWrite");
   const hasRead = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpRead");
+  const forkReads = Object.values(graph?.nodes ?? {}).some(
+    (n) => n?.kind === "parallel" && Object.values(n.branches).some((b) => b?.kind === "mcpRead"),
+  );
   const [input, setInput] = useState<Record<string, Scalar>>({});
   const [scenario, setScenario] = useState<Scenario>("default");
   const [id, setId] = useState(task);
@@ -372,9 +390,12 @@ export function Trial({
                       ? hasAI
                       : k === "default" ||
                         k === "invalid" ||
-                        (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
+                        (forkReads && k === "denied") ||
+                        (hasRead
+                          ? ["retry", "denied"].includes(k)
+                          : !forkReads && !["retry", "denied"].includes(k)),
               )
-              .map(([k, label]) => [k, k === "default" && hasRead ? "一般" : label])}
+              .map(([k, label]) => [k, k === "default" && (hasRead || forkReads) ? "一般" : label])}
             set={(v) => setScenario(v as Scenario)}
           />
           <button class="primary" onClick={run}>

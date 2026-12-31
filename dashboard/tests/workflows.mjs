@@ -63,6 +63,44 @@ async function run(scenario, phase) {
   await page.waitForURL((url) => url.href !== previous);
   await history.locator('[data-phase="' + phase + '"]').waitFor();
 }
+async function parallel() {
+  await page.setViewportSize({ width: 1360, height: 960 });
+  await field("切換流程").selectOption("parallel-pr");
+  await click("節點 彙整審查資料");
+  await shown("全部成功後合併");
+  await field("新增分支名稱").fill("extra");
+  await click("新增分支");
+  await field("新增合併欄位名稱").fill("patch");
+  await click("新增合併欄位");
+  await field("patch 來源").selectOption("extra.text");
+  await field("diff 來源").selectOption("research.notes");
+  assert.match(await page.locator("body").innerText(), /請合併 read 的輸出/);
+  await field("diff 來源").selectOption("read.text");
+  await shot("parallel");
+  await save();
+  await register();
+  await run("default", "succeeded");
+  await shown("Synthetic PR report");
+  await shown("Check the previous deployment.");
+  const join = history.locator(".wf-visit details").filter({ hasText: "所有分支已合併" });
+  await join.locator("summary").click();
+  const branches = join.locator(".wf-record");
+  assert.equal(await branches.count(), 3);
+  for (const [i, name] of ["extra", "read", "research"].entries()) {
+    const row = await branches.nth(i).innerText();
+    assert.ok(row.startsWith(name + " · "));
+    assert.match(row, /completed/);
+    assert.match(row, /回執 [0-9a-f-]{36}/);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("parallel-mobile");
+  await run("denied", "failed");
+  assert.match(await history.innerText(), /閘道拒絕/);
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+  await run("invalid", "review_required");
+  assert.match(await history.innerText(), /回傳內容不符合結構/);
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+}
 async function specialist() {
   await field("切換流程").selectOption("pr-specialist");
   await click("節點 委派專家");
@@ -348,12 +386,13 @@ try {
   await decisions();
   await approvals();
   await specialist();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 20);
+  await parallel();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 23);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, twenty private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, 23 private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

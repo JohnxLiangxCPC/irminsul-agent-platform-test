@@ -1148,6 +1148,21 @@ components:
         gateway: { type: [string, 'null'] }
         childTask: { type: [string, 'null'], format: uuid }
         childVersion: { type: [string, 'null'], format: uuid }
+        branches:
+          type: array
+          maxItems: 4
+          items:
+            type: object
+            required: [name, operation, attemptId, gateway, outcome, receipt, tokens, cost]
+            properties:
+              name: { type: string }
+              operation: { type: string, format: uuid }
+              attemptId: { type: string, format: uuid }
+              gateway: { type: string, enum: [llm, mcp] }
+              outcome: { type: [string, 'null'] }
+              receipt: { type: [string, 'null'], format: uuid }
+              tokens: { type: integer }
+              cost: { type: integer }
         target: { type: [string, 'null'] }
         rule: { type: [string, 'null'] }
         reason: { type: [string, 'null'] }

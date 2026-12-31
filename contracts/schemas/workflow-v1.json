@@ -215,8 +215,60 @@
         "escalate": {"$ref": "#/$defs/edge"}
       }
     },
+    "branch": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "alias", "instructions", "input", "fields"],
+          "properties": {
+            "kind": {"const": "model"},
+            "alias": {"$ref": "#/$defs/alias"},
+            "instructions": {"type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S"},
+            "input": {"$ref": "#/$defs/input"},
+            "fields": {"$ref": "#/$defs/fields"},
+            "maxOutputTokens": {"type": "integer", "minimum": 1, "maximum": 100000}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "namespace", "tool", "input"],
+          "properties": {
+            "kind": {"const": "mcpRead"},
+            "namespace": {"$ref": "#/$defs/alias"},
+            "tool": {"$ref": "#/$defs/alias"},
+            "input": {"$ref": "#/$defs/input"},
+            "maxBytes": {"type": "integer", "minimum": 1, "maximum": 32768}
+          }
+        }
+      ]
+    },
     "node": {
       "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "branches", "merge", "next"],
+          "properties": {
+            "kind": {"const": "parallel"},
+            "branches": {
+              "type": "object", "minProperties": 2, "maxProperties": 4,
+              "propertyNames": {"$ref": "#/$defs/id"},
+              "additionalProperties": {"$ref": "#/$defs/branch"}
+            },
+            "merge": {
+              "type": "object", "additionalProperties": false,
+              "required": ["mode", "fields"],
+              "properties": {
+                "mode": {"const": "all"},
+                "fields": {
+                  "type": "object", "minProperties": 2, "maxProperties": 32,
+                  "propertyNames": {"$ref": "#/$defs/id"},
+                  "additionalProperties": {"$ref": "#/$defs/path"}
+                }
+              }
+            },
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

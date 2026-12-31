@@ -13,6 +13,7 @@ import type {
 import approvalGuide from "../../../../spec/fixtures/workflows/approval-guide.json";
 import aiGuide from "../../../../spec/fixtures/workflows/ai-guide.json";
 import guide from "../../../../spec/fixtures/workflows/revise-guide.json";
+import parallel from "../../../../spec/fixtures/workflows/parallel-pr.json";
 import specialist from "../../../../spec/fixtures/workflows/pr-specialist.json";
 import pr from "../../../../spec/fixtures/workflows/pr-risk.json";
 
@@ -26,6 +27,7 @@ export const kinds: Record<Kind, string> = {
   model: "模型",
   skill: "Skill",
   mcpRead: "唯讀工具",
+  parallel: "平行分支",
   specialist: "專家代理",
   map: "欄位對應",
   condition: "條件",
@@ -39,6 +41,7 @@ export const kinds: Record<Kind, string> = {
 };
 export const titles: Record<string, string> = {
   start: "接收輸入",
+  gather: "彙整審查資料",
   research: "研究需求",
   writer: "撰寫草稿",
   review: "審查與評分",
@@ -59,8 +62,9 @@ export const title = (id: string) => (Object.hasOwn(titles, id) ? titles[id] : i
 export const validId = (s: string) =>
   /^[a-z][a-zA-Z0-9_-]{0,63}$/.test(s) &&
   !["constructor", "prototype", "toString", "valueOf", "hasOwnProperty"].includes(s);
-export const starter = (name: string) =>
-  structuredClone(
+export const starter = (name: string) => {
+  if (name === "parallel-pr") return structuredClone(parallel) as Workflow;
+  return structuredClone(
     name === "pr-specialist"
       ? specialist
       : name === "approval-guide"
@@ -89,6 +93,7 @@ export const starter = (name: string) =>
                   },
                 },
   ) as Workflow;
+};
 
 export const outcomes = ["approve", "revise", "research", "escalate"] as const;
 export type Recommendation = (typeof outcomes)[number];
@@ -135,6 +140,7 @@ export function layers(g: Graph) {
 export function outputs(n: Node): string[] {
   if ("fields" in n) return Object.keys(n.fields);
   if (n.kind === "mcpRead") return ["text"];
+  if (n.kind === "parallel") return Object.keys(n.merge.fields);
   if (n.kind === "specialist") return ["report"];
   if (n.kind === "mcpWrite") return ["status"];
   if (n.kind === "map" || n.kind === "humanApproval") return Object.keys(n.input);
@@ -190,7 +196,9 @@ export function convertDecision(g: Graph, id: string): Graph | undefined {
   if (
     exit?.kind !== "output" ||
     Object.hasOwn(copy.nodes, "approval") ||
-    Object.entries(copy.nodes).some(([key, other]) => key !== id && other && forward(other).includes(loop.exit))
+    Object.entries(copy.nodes).some(
+      ([key, other]) => key !== id && other && forward(other).includes(loop.exit),
+    )
   )
     return;
   const template = (aiGuide as Workflow).spec.nodes.review;
@@ -210,6 +218,8 @@ export function convertDecision(g: Graph, id: string): Graph | undefined {
 export function node(kind: PaletteKind, next: string): Node {
   const input = { text: { from: "start.text" } };
   switch (kind) {
+    case "parallel":
+      return { ...structuredClone(parallel.spec.nodes.gather), next } as Node;
     case "wait":
       return { kind, seconds: 1, next };
     case "map":
@@ -291,6 +301,12 @@ export function example(e: Edge, g: Graph, id: string) {
   if (target && g.nodes[target]?.kind === "humanReview") return "送交人工審查";
   return ("reenter" in e ? "返回 " : "前往 ") + (target ? title(target) : "未連接");
 }
+export type Fork = Extract<Node, { kind: "parallel" }>;
+export function sources(n: Fork) {
+  return Object.entries(n.branches).flatMap(([name, b]) =>
+    (b?.kind === "model" ? Object.keys(b.fields) : ["text"]).map((key) => name + "." + key),
+  );
+}
 export function problem(g: Graph): string | undefined {
   const versions = new Map<string, string>();
   for (const [id, n] of Object.entries(g.nodes)) {
@@ -304,6 +320,19 @@ export function problem(g: Graph): string | undefined {
         (g.nodes[n.next]?.kind !== "mcpWrite" || (loopOf(g, id)?.context?.mode ?? "feedback") !== "feedback")
       )
         return label + "核准後僅可寫入測試目標，退回需使用回饋模式";
+    }
+    if (n.kind === "parallel") {
+      const names = Object.keys(n.branches),
+        refs = paths(g, id),
+        merged = Object.values(n.merge.fields);
+      if (names.length < 2 || names.length > 4) return label + "請設定 2 至 4 個分支";
+      for (const [name, b] of Object.entries(n.branches)) {
+        if (!b || Object.values(b.input).some((v) => !v || ("from" in v && !refs.includes(v.from))))
+          return label + name + " 請指定有效的上游欄位";
+        if (!merged.some((v) => v?.startsWith(name + "."))) return label + "請合併 " + name + " 的輸出";
+      }
+      const valid = sources(n);
+      if (merged.some((v) => !v || !valid.includes(v))) return label + "請選擇有效的合併來源";
     }
     if (n.kind === "skill") {
       const { name, version } = n.binding;
@@ -390,6 +419,7 @@ export function problem(g: Graph): string | undefined {
 }
 export const diagnostics: Record<string, string> = {
   "invalid AI decision contract or review gate": "請確認審查輸出結構、四條決策路由及人工審查出口。",
+  "invalid parallel branch or merge": "請檢查分支欄位，並為每個分支指定合併來源。",
   "invalid workflow document": "請檢查節點名稱、必要欄位、結構與數值上限。",
   "inline credentials and URLs are prohibited": "內容不能含有憑證或網址。",
   "forward graph must be connected, acyclic and have an output": "請接通所有節點，循環須使用明確的返回線。",

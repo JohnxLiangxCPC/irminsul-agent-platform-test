@@ -34,6 +34,7 @@ pub enum Call {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub branch: Option<String>,
     pub release: Option<(contracts::rollout::ReleasePin, std::net::SocketAddr)>,
     pub scenario: String,
     pub ordinal: i32,
@@ -195,7 +196,7 @@ impl Gateways for Sandbox {
                 (json!("Review the recovery steps."), 12)
             }
             Call::Model { alias, fields, .. } if alias == "review-fast" => (
-                match r.node.as_str() {
+                match r.branch.as_deref().unwrap_or(&r.node) {
                     "risk" => {
                         json!({"level":if r.input["diff"]=="retry change" {"high"}else{"low"},"report":"Synthetic PR report"})
                     }

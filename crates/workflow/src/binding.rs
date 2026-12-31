@@ -61,6 +61,55 @@ impl Environment<'_> {
         Ok(())
     }
 
+    fn tool(
+        &self,
+        namespace: &str,
+        tool: &str,
+        input: &Input,
+        types: &Shapes,
+        write: bool,
+    ) -> Result<(String, String), Error> {
+        let mut matches = self
+            .catalog
+            .tools
+            .iter()
+            .filter(|t| t.namespace == namespace && t.name == tool);
+        let selected = matches.next().ok_or(Error::Tool)?;
+        if matches.next().is_some()
+            || selected.effect != Some(if write { Effect::Write } else { Effect::Read })
+            || (write
+                && (self.scope.tenant != "demo"
+                    || self.scope.project != "review"
+                    || self.catalog.connection_ref != "sandbox"
+                    || selected.target_id != crate::fixture::WRITE_TARGET))
+            || selected.target_id.trim().is_empty()
+        {
+            return Err(Error::Tool);
+        }
+        let mut schema = self
+            .schemas
+            .get(&(namespace.into(), tool.into()))
+            .ok_or(Error::Tool)?
+            .clone();
+        schema.sort_all_objects();
+        let bytes = serde_json::to_vec(&schema).map_err(|_| Error::Tool)?;
+        let pin = content_digest(&bytes);
+        if pin
+            != format!(
+                "sha256:{}",
+                hex::encode(selected.schema_digest.ok_or(Error::Tool)?)
+            )
+        {
+            return Err(Error::Schema);
+        }
+        if write && pin != crate::fixture::WRITE_SCHEMA {
+            return Err(Error::Schema);
+        }
+        check_arguments(&schema, input, types)?;
+
+        Ok((pin, selected.target_id.clone()))
+    }
+
     pub(crate) fn resolve(
         &self,
         graph: &Graph,
@@ -126,6 +175,32 @@ impl Environment<'_> {
         }
         for (id, node) in &graph.nodes {
             match node {
+                Node::Parallel { branches, .. } => {
+                    for (name, branch) in branches {
+                        match branch {
+                            crate::Branch::Model {
+                                alias,
+                                max_output_tokens,
+                                ..
+                            } => self.model(alias, *max_output_tokens, &limits)?,
+                            crate::Branch::McpRead {
+                                namespace,
+                                tool,
+                                input,
+                                max_bytes,
+                            } => {
+                                if *max_bytes > self.policy.max_read_bytes {
+                                    return Err(Error::Budget);
+                                }
+                                let (pin, target) =
+                                    self.tool(namespace, tool, input, types, false)?;
+                                let key = format!("{id}.{name}");
+                                pins.insert(key.clone(), pin);
+                                targets.insert(key, target);
+                            }
+                        }
+                    }
+                }
                 Node::Model {
                     alias,
                     max_output_tokens,
@@ -165,45 +240,9 @@ impl Environment<'_> {
                     {
                         return Err(Error::Budget);
                     }
-                    let mut matches = self
-                        .catalog
-                        .tools
-                        .iter()
-                        .filter(|t| t.namespace == *namespace && t.name == *tool);
-                    let selected = matches.next().ok_or(Error::Tool)?;
-                    if matches.next().is_some()
-                        || selected.effect != Some(if write { Effect::Write } else { Effect::Read })
-                        || (write
-                            && (self.scope.tenant != "demo"
-                                || self.scope.project != "review"
-                                || self.catalog.connection_ref != "sandbox"
-                                || selected.target_id != crate::fixture::WRITE_TARGET))
-                        || selected.target_id.trim().is_empty()
-                    {
-                        return Err(Error::Tool);
-                    }
-                    let mut schema = self
-                        .schemas
-                        .get(&(namespace.clone(), tool.clone()))
-                        .ok_or(Error::Tool)?
-                        .clone();
-                    schema.sort_all_objects();
-                    let bytes = serde_json::to_vec(&schema).map_err(|_| Error::Tool)?;
-                    let pin = content_digest(&bytes);
-                    if pin
-                        != format!(
-                            "sha256:{}",
-                            hex::encode(selected.schema_digest.ok_or(Error::Tool)?)
-                        )
-                    {
-                        return Err(Error::Schema);
-                    }
-                    if write && pin != crate::fixture::WRITE_SCHEMA {
-                        return Err(Error::Schema);
-                    }
-                    check_arguments(&schema, input, types)?;
+                    let (pin, target) = self.tool(namespace, tool, input, types, write)?;
                     pins.insert(id.clone(), pin);
-                    targets.insert(id.clone(), selected.target_id.clone());
+                    targets.insert(id.clone(), target);
                 }
                 _ => {}
             }

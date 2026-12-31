@@ -111,9 +111,18 @@ impl Store {
     /// The persisted attempt UUID is the lease token. Do not return it to
     /// a dispatcher until the reservation, intent and outbox have committed.
     pub async fn reserve(&mut self, r: &Run, intent: Intent) -> Result<Uuid, Error> {
+        self.reserve_count(r, intent, 1).await
+    }
+
+    pub(super) async fn reserve_count(
+        &mut self,
+        r: &Run,
+        intent: Intent,
+        count: i32,
+    ) -> Result<Uuid, Error> {
         let attempt = self.uuid().await?;
         one(sqlx::query(
-            "UPDATE irminsul.workflow_runs SET state='running',attempts=attempts+1,
+            "UPDATE irminsul.workflow_runs SET state='running',attempts=attempts+$6,
             tokens=tokens+$4,cost=cost+$5,fence=$3,due=clock_timestamp()+interval '30 seconds'
             WHERE run_id=$1 AND revision=$2 AND state IN ('ready','retry_wait')
             AND deadline>clock_timestamp() AND due<=clock_timestamp()",
@@ -123,6 +132,7 @@ impl Store {
         .bind(attempt)
         .bind(intent.reserve.tokens)
         .bind(intent.reserve.cost)
+        .bind(count)
         .execute(&mut *self.0.tx)
         .await?
         .rows_affected())?;
@@ -150,7 +160,10 @@ impl Store {
 
     /// Recovery and cancellation retain the entire reservation for any
     /// unresolved attempt. Only a verified reply can release unused capacity.
-    pub async fn advance(mut self, r: &Run, t: Transition) -> Result<(), Error> {
+    pub async fn advance(mut self, r: &Run, mut t: Transition) -> Result<(), Error> {
+        if r.parallel {
+            t.usage = Some(self.close_parallel(r, t.next.is_some()).await?);
+        }
         if r.state == "waiting" {
             self.close_approval(r).await?;
         }

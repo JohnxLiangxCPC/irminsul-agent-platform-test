@@ -17,13 +17,14 @@ const pages = [
 const templates: Record<string, string> = {
   "revise-guide": "指南修訂迴圈",
   "pr-risk": "PR 風險分流",
+  "parallel-pr": "PR 平行審查",
   "pr-specialist": "PR 專家審查",
   "ai-guide": "AI 指南審查",
   "approval-guide": "指南人工核准",
 };
 function initial(name: string) {
   const nodes = starter(name).spec.nodes;
-  return nodes.route ? "route" : nodes.check ? "check" : "start";
+  return nodes.route ? "route" : nodes.check ? "check" : nodes.gather ? "gather" : "start";
 }
 
 export function Workflows({ id, task }: { id?: string; task?: string }) {

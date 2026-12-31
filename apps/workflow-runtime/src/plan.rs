@@ -36,7 +36,44 @@ pub(super) struct Cursor {
     sources: BTreeMap<String, Uuid>,
 }
 
+pub(super) struct BranchPlan {
+    pub input: Value,
+    pub call: Call,
+    pub reserve: Usage,
+    pub name: String,
+}
+
+// Fixture tariff: one unit per aggregate model token or tool operation.
+// Reserve a byte per possible input token plus framing and the output cap.
+fn charge(call: &Call, input: &Value, context: &Value) -> Result<Usage, workflow::Error> {
+    let extra = match call {
+        Call::Specialist { .. } => {
+            return Ok(Usage {
+                tokens: 4096,
+                cost: 4096,
+            });
+        }
+        Call::Read { .. } | Call::Write { .. } => return Ok(Usage { tokens: 0, cost: 1 }),
+        Call::Model {
+            instructions,
+            fields,
+            max_output_tokens,
+            ..
+        } => instructions.len() + fields.to_string().len() + *max_output_tokens as usize,
+        Call::Summary {
+            max_output_tokens, ..
+        } => *max_output_tokens as usize,
+    };
+    let tokens = i32::try_from(extra + input.to_string().len() + context.to_string().len() + 64)
+        .map_err(|_| workflow::Error::Budget)?;
+    Ok(Usage {
+        tokens,
+        cost: i64::from(tokens),
+    })
+}
+
 pub(super) struct Plan {
+    pub branches: Vec<BranchPlan>,
     pub approval: Option<String>,
     pub next: Transition,
     pub call: Option<Call>,
@@ -68,6 +105,7 @@ impl Plan {
         use workflow::Error;
         let node = s.graph().nodes.get(&r.node).ok_or(Error::Path)?;
         let mut p = Self {
+            branches: vec![],
             approval: None,
             next: Transition::stop(r, "ready", "next"),
             call: None,
@@ -143,6 +181,45 @@ impl Plan {
                 p.next.output = Some(json!({}));
             }
             Node::HumanApproval { .. } if returned.is_none() => {}
+            Node::Parallel { branches, .. } => {
+                let inputs = s.fork(&r.node, path)?;
+                for (name, branch) in branches {
+                    let input = json!(inputs[name]);
+                    let call = match branch {
+                        workflow::Branch::Model {
+                            alias,
+                            instructions,
+                            fields,
+                            max_output_tokens,
+                            ..
+                        } => Call::Model {
+                            alias: alias.clone(),
+                            instructions: instructions.clone(),
+                            fields: json!(fields),
+                            max_output_tokens: *max_output_tokens,
+                        },
+                        workflow::Branch::McpRead { max_bytes, .. } => {
+                            let key = format!("{}.{name}", r.node);
+                            Call::Read {
+                                target: b.deployment.targets.get(&key).ok_or(Error::Tool)?.clone(),
+                                schema: s.schema_pin(&key).ok_or(Error::Schema)?.into(),
+                                max_bytes: *max_bytes,
+                            }
+                        }
+                    };
+                    let reserve = charge(&call, &input, &Value::Null)?;
+                    p.reserve.tokens += reserve.tokens;
+                    p.reserve.cost += reserve.cost;
+                    p.branches.push(BranchPlan {
+                        name: name.clone(),
+                        call,
+                        input,
+                        reserve,
+                    });
+                }
+                p.next.reason = "joined";
+                p.next.strategy = Some("all");
+            }
             Node::Specialist { version, .. } => {
                 p.input = json!(s.map(&r.node, path)?);
                 p.call = Some(Call::Specialist { version: *version });
@@ -317,46 +394,17 @@ impl Plan {
             });
         }
         p.next.cursor = json!(cursor);
-        // Fixture tariff: one cost unit per aggregate model token, one per
-        // read. Reserve a byte per possible input token plus the output cap.
         if let Some(call) = &p.call {
-            let extra = match call {
-                Call::Specialist { .. } => {
-                    // Reserve the complete one-hop allowance from the parent.
-                    p.reserve = Usage {
-                        tokens: 4096,
-                        cost: 4096,
-                    };
-                    return Ok(p);
-                }
-                Call::Read { .. } | Call::Write { .. } => {
-                    p.reserve.cost = 1;
-                    return Ok(p);
-                }
-                Call::Model {
-                    instructions,
-                    fields,
-                    max_output_tokens,
-                    ..
-                } => instructions.len() + fields.to_string().len() + *max_output_tokens as usize,
-                Call::Summary {
-                    max_output_tokens, ..
-                } => *max_output_tokens as usize,
-            };
-            let tokens =
-                i32::try_from(extra + p.input.to_string().len() + p.context.to_string().len() + 64)
-                    .map_err(|_| Error::Budget)?;
-            p.reserve = Usage {
-                tokens,
-                cost: i64::from(tokens),
-            };
+            p.reserve = charge(call, &p.input, &p.context)?;
         }
         Ok(p)
     }
 
     pub fn blocked(&self, r: &Run, b: &Binding) -> Option<&'static str> {
         let limits = &b.deployment.limits;
-        if r.attempts >= limits.max_attempts as i32 || r.ordinal >= self.retry.max_attempts as i32 {
+        if r.attempts + self.branches.len() as i32 >= limits.max_attempts as i32
+            || r.ordinal >= self.retry.max_attempts as i32
+        {
             Some("attempt_limit")
         } else if i64::from(r.tokens) + i64::from(self.reserve.tokens)
             > i64::from(limits.max_tokens)

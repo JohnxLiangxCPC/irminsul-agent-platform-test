@@ -1,0 +1,53 @@
+{
+  "apiVersion": "irminsul.celestia.dev/v1",
+  "kind": "Workflow",
+  "metadata": {"name": "parallel-pr"},
+  "spec": {
+    "entry": "start",
+    "gates": ["gather", "risk"],
+    "output": {
+      "report": {"type": "text", "maxBytes": 2048},
+      "notes": {"type": "text", "maxBytes": 1024}
+    },
+    "nodes": {
+      "start": {
+        "kind": "input",
+        "fields": {"number": {"type": "integer", "min": 1, "max": 1000000}},
+        "next": "gather"
+      },
+      "gather": {
+        "kind": "parallel",
+        "branches": {
+          "read": {
+            "kind": "mcpRead", "namespace": "engineering", "tool": "github__read_pr",
+            "input": {"number": {"from": "start.number"}},
+            "maxBytes": 8192
+          },
+          "research": {
+            "kind": "model", "alias": "review-fast",
+            "instructions": "List release safety checks to consider for this pull request.",
+            "input": {"number": {"from": "start.number"}},
+            "fields": {"notes": {"type": "text", "maxBytes": 1024}},
+            "maxOutputTokens": 256
+          }
+        },
+        "merge": {"mode": "all", "fields": {"diff": "read.text", "notes": "research.notes"}},
+        "next": "risk"
+      },
+      "risk": {
+        "kind": "model", "alias": "review-fast",
+        "instructions": "Review the change against the safety checks. Return the risk level and report.",
+        "input": {"diff": {"from": "gather.diff"}, "checks": {"from": "gather.notes"}},
+        "fields": {
+          "level": {"type": "choice", "values": ["low", "high"]},
+          "report": {"type": "text", "maxBytes": 2048}
+        },
+        "next": "done"
+      },
+      "done": {
+        "kind": "output",
+        "input": {"notes": {"from": "gather.notes"}, "report": {"from": "risk.report"}}
+      }
+    }
+  }
+}

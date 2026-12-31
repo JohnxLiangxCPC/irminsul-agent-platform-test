@@ -1,3 +1,4 @@
+mod parallel;
 use super::{
     gateway::{Call, Reply, Request},
     plan::{Cursor, Local, Plan},
@@ -25,10 +26,17 @@ pub(super) fn expired(r: &Run) -> Option<Transition> {
 }
 
 impl<G: Gateways> Runtime<G> {
-    pub(super) async fn stop(&self, db: Store, r: &Run, t: Transition) -> Result<(), Error> {
+    pub(super) async fn stop(&self, mut db: Store, r: &Run, t: Transition) -> Result<(), Error> {
+        let operations = if r.parallel {
+            db.pending_operations(r).await?
+        } else if r.fence.is_some() {
+            vec![r.operation_id]
+        } else {
+            vec![]
+        };
         db.advance(r, t).await?;
-        if r.fence.is_some() {
-            self.gateway.cancel(r.operation_id)
+        for operation in operations {
+            self.gateway.cancel(operation)
         }
         Ok(())
     }
@@ -100,6 +108,10 @@ impl<G: Gateways> Runtime<G> {
             db.advance(&r, hold(&r, reason)).await?;
             return Ok(true);
         }
+        if !p.branches.is_empty() {
+            self.parallel(db, &r, p).await?;
+            return Ok(true);
+        }
         let gateway = match p.call {
             Some(Call::Read { .. } | Call::Write { .. }) => Some("mcp"),
             Some(Call::Specialist { .. }) => Some("agent"),
@@ -153,6 +165,7 @@ impl<G: Gateways> Runtime<G> {
         let scenario = db.scenario(&current).await?;
         db.commit().await?;
         let request = Request {
+            branch: None,
             release: r.release().cloned().zip(self.published),
             ordinal: current.ordinal,
             scenario,
@@ -257,7 +270,7 @@ impl<G: Gateways> Runtime<G> {
             db.commit().await?;
             return Ok(None);
         }
-        if current.child_task.is_some() && db.cancelled(&current).await? {
+        if (current.parallel || current.child_task.is_some()) && db.cancelled(&current).await? {
             self.stop(
                 db,
                 &current,

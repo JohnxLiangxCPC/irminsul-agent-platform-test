@@ -342,5 +342,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (20, 1, 0));
+    assert_eq!(runs, (23, 1, 0));
 }

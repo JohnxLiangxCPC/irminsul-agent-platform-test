@@ -4,6 +4,8 @@ mod ai;
 mod approval;
 #[path = "contract/bindings.rs"]
 mod bindings;
+#[path = "contract/parallel.rs"]
+mod parallel;
 #[path = "contract/reentry.rs"]
 mod reentry;
 #[path = "contract/specialist.rs"]

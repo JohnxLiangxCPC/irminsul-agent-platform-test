@@ -120,6 +120,18 @@ impl Dag {
             let field = |path: &str| self.field(&types, id, path);
             let node = &graph.nodes[id];
             let shape = match node {
+                Node::Parallel {
+                    branches, merge, ..
+                } => {
+                    for branch in branches.values() {
+                        for source in branch.input().values() {
+                            if let Source::From(path) = source {
+                                field(path)?;
+                            }
+                        }
+                    }
+                    merge.shape(branches)?
+                }
                 Node::Input { fields, .. }
                 | Node::Model { fields, .. }
                 | Node::Skill { fields, .. } => fields.clone(),
@@ -332,7 +344,7 @@ impl Dag {
     }
 }
 
-fn check_fields(fields: &Fields) -> Result<(), Error> {
+pub(crate) fn check_fields(fields: &Fields) -> Result<(), Error> {
     if fields
         .values()
         .any(|f| matches!(f,Field::Integer{min,max} if min>max))

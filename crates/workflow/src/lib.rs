@@ -5,6 +5,7 @@ mod binding;
 pub mod fixture;
 mod graph;
 mod json;
+mod parallel;
 mod skills;
 mod specialist;
 use definition::{ResolvedSkill, SkillPin};
@@ -33,6 +34,8 @@ static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
 /// Stable diagnostics without author text, tool arguments or model output.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("invalid parallel branch or merge")]
+    Parallel,
     #[error("invalid or unavailable Skill release")]
     Skill,
     #[error("Skill requires a mapped read tool")]
@@ -98,6 +101,13 @@ fn parse(value: Value) -> Result<Document, Error> {
     }
     let mut document: Document = serde_json::from_value(value).map_err(|_| Error::Format)?;
     for node in document.spec.nodes.values_mut() {
+        if let Node::Parallel { branches, .. } = node {
+            for branch in branches.values_mut() {
+                if let Branch::Model { instructions, .. } = branch {
+                    *instructions = instructions.replace("\r\n", "\n").replace('\r', "\n");
+                }
+            }
+        }
         if let Node::Model { instructions, .. } = node {
             *instructions = instructions.replace("\r\n", "\n").replace('\r', "\n");
         }
@@ -142,6 +152,14 @@ fn compile_document(
         .any(|n| matches!(n, Node::Specialist { .. }))
     {
         content["runtimeCompatibility"] = json!("irminsul-workflow/v1.4");
+    }
+    if document
+        .spec
+        .nodes
+        .values()
+        .any(|n| matches!(n, Node::Parallel { .. }))
+    {
+        content["runtimeCompatibility"] = json!("irminsul-workflow/v2");
     }
     content.sort_all_objects();
     let canonical = serde_json::to_vec(&content).map_err(|_| Error::Format)?;

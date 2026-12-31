@@ -97,6 +97,11 @@ pub enum Source {
     rename_all_fields = "camelCase"
 )]
 pub enum Node {
+    Parallel {
+        branches: BTreeMap<String, Branch>,
+        merge: Merge,
+        next: String,
+    },
     Input {
         fields: Fields,
         next: String,
@@ -188,6 +193,43 @@ pub struct AiRoutes {
     pub revise: Edge,
     pub research: Edge,
     pub escalate: Edge,
+}
+
+/// Branches are independent leaves. They cannot route, retry, write or
+/// consume a sibling's result. Only the explicit join can leave the fork.
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Branch {
+    Model {
+        alias: String,
+        instructions: String,
+        input: Input,
+        fields: Fields,
+        #[serde(default = "output_tokens")]
+        max_output_tokens: u32,
+    },
+    McpRead {
+        namespace: String,
+        tool: String,
+        input: Input,
+        #[serde(default = "read_bytes")]
+        max_bytes: usize,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Merge {
+    pub mode: MergeMode,
+    pub fields: BTreeMap<String, String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeMode {
+    All,
 }
 
 fn output_tokens() -> u32 {
@@ -292,6 +334,7 @@ impl Node {
     pub fn next(&self) -> Option<&str> {
         match self {
             Self::Input { next, .. }
+            | Self::Parallel { next, .. }
             | Self::Map { next, .. }
             | Self::Model { next, .. }
             | Self::Skill { next, .. }

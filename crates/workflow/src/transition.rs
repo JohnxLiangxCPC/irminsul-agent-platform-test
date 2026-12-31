@@ -71,7 +71,7 @@ fn lookup<'a>(path: &'a [Visit], reference: &str) -> Result<(Uuid, &'a Value), E
     Ok((visit.id, visit.output.get(field).ok_or(Error::Mapping)?))
 }
 
-fn check(fields: &Fields, output: &Record) -> Result<(), Error> {
+pub(crate) fn check(fields: &Fields, output: &Record) -> Result<(), Error> {
     if fields.len() != output.len()
         || fields
             .iter()
@@ -83,8 +83,11 @@ fn check(fields: &Fields, output: &Record) -> Result<(), Error> {
 }
 
 fn project(node: &Node, path: &[Visit]) -> Result<Record, Error> {
-    node.input()
-        .ok_or(Error::Mapping)?
+    project_input(node.input().ok_or(Error::Mapping)?, path)
+}
+
+pub(crate) fn project_input(input: &crate::Input, path: &[Visit]) -> Result<Record, Error> {
+    input
         .iter()
         .map(|(key, s)| {
             let value = match s {

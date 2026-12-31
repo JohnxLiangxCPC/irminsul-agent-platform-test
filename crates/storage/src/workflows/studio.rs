@@ -332,6 +332,11 @@ impl Store {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('node',s.node,'region',s.region,'iteration',s.iteration,
             'visit',s.visit_id,'operation',s.operation_id,'revision',c.revision,'state',coalesce(after.state,r.state),
             'attempt',a.ordinal,'attemptId',a.attempt_id,'gateway',a.gateway,'receipt',a.receipt,'childTask',a.child_task,'childVersion',a.child_version,
+            'branches',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',b.name,'operation',b.operation_id,
+                'attemptId',b.attempt_id,'gateway',b.gateway,'outcome',b.outcome,'receipt',b.receipt,
+                'tokens',coalesce(b.tokens,b.reserved_tokens),'cost',coalesce(b.cost,b.reserved_cost))
+                ORDER BY b.name COLLATE \"C\") FROM irminsul.workflow_branches b
+                WHERE b.run_id=r.run_id AND b.parent_attempt=a.attempt_id),'[]'),
             'signal',CASE WHEN c.state='waiting' AND tr.rule IS NOT NULL THEN tr.source_event_id END,
             'reason',tr.reason,'rule',tr.rule,'strategy',tr.strategy,'target',dest.node,
             'attempts',coalesce(after.attempts,r.attempts),'tokens',coalesce(after.tokens,r.tokens),
