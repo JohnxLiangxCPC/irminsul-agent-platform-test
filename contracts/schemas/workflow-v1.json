@@ -311,6 +311,41 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["kind", "seconds", "next"],
+          "properties": {
+            "kind": {"const": "wait"},
+            "seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "input", "timeoutSeconds", "onReturn", "next"],
+          "properties": {
+            "kind": {"const": "humanApproval"},
+            "input": {"$ref": "#/$defs/input"},
+            "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
+            "onReturn": {"type": "object", "additionalProperties": false, "required": ["reenter"],
+                         "properties": {"reenter": {"$ref": "#/$defs/id"}}},
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "namespace", "tool", "input", "next"],
+          "properties": {
+            "kind": {"const": "mcpWrite"},
+            "namespace": {"const": "sandbox"},
+            "tool": {"const": "record_guide"},
+            "input": {"$ref": "#/$defs/input"},
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["kind", "source", "routes"],
           "properties": {
             "kind": {"const": "aiDecision"},

@@ -13,6 +13,8 @@ use storage::Identity;
 use tower::ServiceExt;
 use workflow_runtime::{Runtime, gateway::Sandbox};
 
+#[path = "studio/approvals.rs"]
+mod approvals;
 #[path = "studio/skills.rs"]
 mod skills;
 
@@ -29,6 +31,7 @@ struct Harness {
 impl Harness {
     async fn new(owner: &PgPool) -> Self {
         sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
+            ('demo','review','author','workflow_approver'),
             ('demo','review','author','author'),('demo','review','alice','author'),
             ('demo','review','workflow-runtime','workflow'),
             ('demo','review','peer','skill_reviewer'), ('demo','review','maint','skill_maintainer'),
@@ -57,7 +60,11 @@ impl Harness {
         Self {
             app,
             worker_pool: pool.clone(),
-            worker: Arc::new(Runtime::new(pool, Arc::new(Sandbox)).await.unwrap()),
+            worker: Arc::new(
+                Runtime::new(pool.clone(), Arc::new(Sandbox::new(pool)))
+                    .await
+                    .unwrap(),
+            ),
         }
     }
     fn router(&self, actor: &str) -> Router {
@@ -328,5 +335,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (15, 1, 0));
+    assert_eq!(runs, (17, 1, 0));
 }

@@ -1,5 +1,7 @@
 #[path = "contract/ai.rs"]
 mod ai;
+#[path = "contract/approval.rs"]
+mod approval;
 #[path = "contract/bindings.rs"]
 mod bindings;
 #[path = "contract/reentry.rs"]

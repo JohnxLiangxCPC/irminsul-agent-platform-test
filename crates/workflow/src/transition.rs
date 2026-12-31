@@ -139,6 +139,7 @@ impl Snapshot {
                         | Node::Model { .. }
                         | Node::Skill { .. }
                         | Node::McpRead { .. }
+                        | Node::McpWrite { .. }
                 )
             )
         {
@@ -157,7 +158,7 @@ impl Snapshot {
         Ok(record)
     }
 
-    fn path(&self, id: &str, path: &[Visit]) -> Result<&Node, Error> {
+    pub fn path(&self, id: &str, path: &[Visit]) -> Result<&Node, Error> {
         let graph = self.graph();
         if path.len() >= graph.nodes.len() {
             return Err(Error::Path);
@@ -170,7 +171,9 @@ impl Snapshot {
             }
             let node = &graph.nodes[expected];
             check(&self.shapes[expected], &v.output)?;
-            if matches!(node, Node::Map { .. }) && project(node, &path[..i])? != v.output {
+            if matches!(node, Node::Map { .. } | Node::HumanApproval { .. })
+                && project(node, &path[..i])? != v.output
+            {
                 return Err(Error::Path);
             }
             expected = match node.next() {
@@ -218,7 +221,12 @@ impl Snapshot {
         } else if counter != Counter::default() {
             return Err(Error::Path);
         }
-        let (rule, edge) = select(node, path)?;
+        // Human decisions reach this function only for an authenticated
+        // return. Forward progress requires separate persisted approval.
+        let (rule, edge) = match node {
+            Node::HumanApproval { on_return, .. } => ("human_revision", on_return),
+            _ => select(node, path)?,
+        };
         let action = match edge {
             Edge::Next(next) => Action::Next(next),
             Edge::Outcome(_) if matches!(node, Node::AiDecision { .. }) => {

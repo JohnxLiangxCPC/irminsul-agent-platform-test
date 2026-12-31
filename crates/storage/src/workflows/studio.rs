@@ -305,6 +305,7 @@ impl Store {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('node',s.node,'region',s.region,'iteration',s.iteration,
             'visit',s.visit_id,'operation',s.operation_id,'revision',c.revision,'state',coalesce(after.state,r.state),
             'attempt',a.ordinal,'attemptId',a.attempt_id,'gateway',a.gateway,'receipt',a.receipt,
+            'signal',CASE WHEN c.state='waiting' AND tr.rule IS NOT NULL THEN tr.source_event_id END,
             'reason',tr.reason,'rule',tr.rule,'strategy',tr.strategy,'target',dest.node,
             'attempts',coalesce(after.attempts,r.attempts),'tokens',coalesce(after.tokens,r.tokens),
             'cost',coalesce(after.cost,r.cost))
@@ -314,7 +315,7 @@ impl Store {
             LEFT JOIN irminsul.workflow_transitions tr ON tr.run_id=r.run_id AND tr.revision=c.revision+1
             LEFT JOIN irminsul.workflow_steps dest ON dest.run_id=r.run_id AND dest.visit_id=tr.next_visit
             LEFT JOIN irminsul.workflow_checkpoints after ON after.run_id=r.run_id AND after.revision=tr.revision
-            WHERE r.run_id=$1 AND c.state IN ('ready','retry_wait') ORDER BY c.revision LIMIT 101")
+            WHERE r.run_id=$1 AND c.state IN ('ready','retry_wait','waiting') ORDER BY c.revision LIMIT 201")
             .bind(r.run_id).fetch_all(&mut *self.0.tx).await?)
     }
 }

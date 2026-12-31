@@ -152,6 +152,22 @@ pub enum Node {
         source: String,
         routes: AiRoutes,
     },
+    Wait {
+        seconds: u32,
+        next: String,
+    },
+    HumanApproval {
+        input: Input,
+        timeout_seconds: u32,
+        on_return: Edge,
+        next: String,
+    },
+    McpWrite {
+        namespace: String,
+        tool: String,
+        input: Input,
+        next: String,
+    },
     HumanReview {
         input: Input,
     },
@@ -273,6 +289,9 @@ impl Node {
             | Self::Map { next, .. }
             | Self::Model { next, .. }
             | Self::Skill { next, .. }
+            | Self::Wait { next, .. }
+            | Self::HumanApproval { next, .. }
+            | Self::McpWrite { next, .. }
             | Self::McpRead { next, .. } => Some(next),
             _ => None,
         }
@@ -283,6 +302,8 @@ impl Node {
             Self::Map { input, .. }
             | Self::Model { input, .. }
             | Self::Skill { input, .. }
+            | Self::HumanApproval { input, .. }
+            | Self::McpWrite { input, .. }
             | Self::McpRead { input, .. }
             | Self::HumanReview { input }
             | Self::Output { input } => Some(input),
@@ -295,6 +316,7 @@ impl Node {
             Self::Condition {
                 then, otherwise, ..
             } => vec![then, otherwise],
+            Self::HumanApproval { on_return, .. } => vec![on_return],
             Self::AiDecision { routes, .. } => vec![
                 &routes.approve,
                 &routes.revise,

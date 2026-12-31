@@ -153,6 +153,38 @@ export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
             }
           />
         )}
+        {n.kind === "wait" && (
+          <Num
+            label="等待秒數"
+            min={1}
+            max={600}
+            value={n.seconds}
+            set={(seconds) =>
+              change((_, node) => {
+                if (node.kind === "wait") node.seconds = seconds;
+              })
+            }
+          />
+        )}
+        {n.kind === "humanApproval" && (
+          <>
+            <Num
+              label="核准期限（秒）"
+              min={1}
+              max={600}
+              value={n.timeoutSeconds}
+              set={(seconds) =>
+                change((_, node) => {
+                  if (node.kind === "humanApproval") node.timeoutSeconds = seconds;
+                })
+              }
+            />
+            <p>核准僅適用於本次草稿。退回時會把意見交給撰寫節點並重新評分。拒絕或逾時將結束流程。</p>
+          </>
+        )}
+        {n.kind === "mcpWrite" && (
+          <p>僅在核准後將該版草稿記錄至 sandbox.record_guide。每個任務最多寫入一次，結果不明時須核對紀錄。</p>
+        )}
         {n.kind === "humanReview" && <p>此節點只保留待審查的內容。流程在此暫停，沒有自動執行的下一步。</p>}
         {n.kind === "output" && (
           <FieldsEdit

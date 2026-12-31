@@ -28,7 +28,7 @@ def install(dev, directory):
             stdin=f"""
         CREATE ROLE irminsul_workflow LOGIN IN ROLE irminsul_app PASSWORD '{password}';
         INSERT INTO irminsul.project_roles VALUES
-            ('demo','review','alice','author'), ('demo','review','workflow-runtime','workflow');
+            ('demo','review','author','workflow_approver'), ('demo','review','alice','author'), ('demo','review','workflow-runtime','workflow');
         INSERT INTO irminsul.connections(tenant_id,project_id,slug,secret_ref)
             VALUES ('demo','review','sandbox','secret://fixture') ON CONFLICT DO NOTHING;
         INSERT INTO irminsul.connection_grants

@@ -53,7 +53,7 @@ pub(super) async fn release(h: &Harness, version: &str, read: bool, prior: i64) 
         .unwrap();
     (receipt.release_id.unwrap(), draft.digest)
 }
-async fn revoke(h: &Harness, pin: &(Uuid, String)) {
+pub(super) async fn revoke(h: &Harness, pin: &(Uuid, String)) {
     let note = json!({"releaseId":pin.0,"digest":pin.1,"reason":"Retire private test fixture."});
     registry(h, &actor("maint"))
         .revoke(
@@ -113,7 +113,7 @@ impl Gateways for Probe {
                 self.released.notified().await
             }
         }
-        Sandbox.dispatch(r).await
+        Sandbox::default().dispatch(r).await
     }
 }
 

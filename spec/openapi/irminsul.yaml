@@ -83,7 +83,7 @@ paths:
               additionalProperties: false
               properties:
                 input: { type: object, additionalProperties: true }
-                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid, ai-escalate, ai-conflict, ai-unauthorized, ai-forged] }
+                scenario: { type: string, enum: [default, pass, alternating, stalled, retry, denied, invalid, ai-escalate, ai-conflict, ai-unauthorized, ai-forged, write-unknown, write-denied] }
       responses:
         '200':
           description: Idempotent private task request
@@ -94,6 +94,40 @@ paths:
                 required: [task_id]
                 properties:
                   task_id: { type: string, format: uuid }
+  /api/v1/workflows/tests/{id}/decision:
+    post:
+      operationId: decideWorkflow
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [run_id, version_id, visit_id, revision, action_digest, decision]
+              properties:
+                run_id: { type: string, format: uuid }
+                version_id: { type: string, format: uuid }
+                visit_id: { type: string, format: uuid }
+                revision: { type: integer }
+                action_digest: { type: string }
+                decision: { type: string, enum: [approve, return, reject] }
+                feedback: { type: string, description: Required only on return and limited to 512 UTF-8 bytes }
+      responses:
+        '200':
+          description: Decision queued for reauthorization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: boolean }
+        '403': { description: Missing approval permission }
+        '409': { description: Invalid, duplicate, expired or stale response }
   /api/v1/workflows/tests/{id}:
     parameters:
       - { $ref: '#/components/parameters/Id' }
@@ -988,8 +1022,19 @@ components:
         task_id: { type: string, format: uuid }
         candidate: { type: string, format: uuid }
         run_id: { type: [string, 'null'] }
-        phase: { type: string, enum: [queued, working, succeeded, failed, review_required, cancelled, timed_out] }
+        phase: { type: string, enum: [queued, working, succeeded, failed, review_required, cancelled, timed_out, rejected] }
         stopping: { type: boolean }
+        approval:
+          type: object
+          required: [run_id, version_id, visit_id, revision, action_digest, draft, expires_at]
+          properties:
+            run_id: { type: string, format: uuid }
+            version_id: { type: string, format: uuid }
+            visit_id: { type: string, format: uuid }
+            revision: { type: integer }
+            action_digest: { type: string }
+            draft: { type: string }
+            expires_at: { type: string, format: date-time }
         activity:
           type: [object, 'null']
           required: [visits, revision, limits, remainingMs]
@@ -1004,13 +1049,14 @@ components:
                 maxAttempts: { type: integer }
                 maxTokens: { type: integer }
                 maxCostUnits: { type: integer }
-            visits: { type: array, maxItems: 101, items: { $ref: '#/components/schemas/WorkflowVisit' } }
+            visits: { type: array, maxItems: 201, items: { $ref: '#/components/schemas/WorkflowVisit' } }
     WorkflowVisit:
       type: object
       required: [node, visit, iteration, revision, state, attempts, tokens, cost, operation]
       properties:
         node: { type: string }
         visit: { type: string }
+        signal: { type: [string, 'null'] }
         state: { type: string }
         operation: { type: string }
         iteration: { type: integer }

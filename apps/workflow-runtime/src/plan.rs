@@ -3,8 +3,28 @@
 use super::{gateway::Call, *};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use storage::workflows::{Next, Run, Transition, Usage};
+use storage::workflows::{Next, Response, Run, Transition, Usage};
 use workflow::{Action, Context, Counter, Node, Overflow, Reason, Retry, Visit};
+
+#[derive(Default)]
+pub(super) struct Local {
+    pub input: Option<Value>,
+    pub response: Option<Response>,
+}
+
+fn digest(s: &Snapshot, b: &Binding, r: &Run, post: &str, input: &Value) -> String {
+    let bytes = json!({"version":r.version_id,"actor":r.subject,"operation":r.run_id,
+        "deployment":binding(b),"target":b.deployment.targets[post],"schema":s.schema_pin(post),
+        "node":post,"arguments":input})
+    .to_string();
+    format!(
+        "sha256:{}",
+        hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            bytes.as_bytes()
+        ))
+    )
+}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -17,6 +37,7 @@ pub(super) struct Cursor {
 }
 
 pub(super) struct Plan {
+    pub approval: Option<String>,
     pub next: Transition,
     pub call: Option<Call>,
     pub input: Value,
@@ -41,12 +62,13 @@ impl Plan {
         r: &Run,
         mut cursor: Cursor,
         path: &[Visit],
-        input: Option<Value>,
+        local: Local,
         skills: &WorkflowSkills,
     ) -> Result<Self, workflow::Error> {
         use workflow::Error;
         let node = s.graph().nodes.get(&r.node).ok_or(Error::Path)?;
         let mut p = Self {
+            approval: None,
             next: Transition::stop(r, "ready", "next"),
             call: None,
             input: Value::Null,
@@ -59,13 +81,75 @@ impl Plan {
         cursor.sources.clear();
         cursor.path.push(r.visit_id);
         let mut target = node.next();
+        let mut returned = None;
+        if let Node::HumanApproval {
+            next,
+            timeout_seconds,
+            ..
+        } = node
+        {
+            p.input = json!(s.map(&r.node, path)?);
+            let action = digest(s, b, r, next, &p.input);
+            if r.state != "waiting" {
+                p.approval = Some(action);
+                p.next.state = "waiting";
+                p.next.reason = "approval_requested";
+                p.next.backoff_ms = timeout_seconds * 1000;
+                return Ok(p);
+            }
+            let Some(response) = local.response else {
+                p.next = Transition::stop(r, "timed_out", "approval_expired");
+                return Ok(p);
+            };
+            if action != response.action_digest {
+                return Err(Error::Integrity);
+            }
+            p.next.signal = Some(response.signal_id);
+            p.next.rule = Some(response.decision.clone());
+            match response.decision.as_str() {
+                "approve" => {
+                    p.next.output = Some(p.input.take());
+                    p.next.reason = "approved";
+                }
+                "reject" => {
+                    p.next.state = "rejected";
+                    p.next.reason = "rejected";
+                    return Ok(p);
+                }
+                "return" => returned = Some(response.feedback.ok_or(Error::Mapping)?),
+                _ => return Err(Error::Rule),
+            }
+        }
         match node {
             Node::Input { .. } => {
                 if !path.is_empty() {
                     return Err(Error::Path);
                 }
-                let bytes = input.ok_or(Error::Mapping)?.to_string();
+                let bytes = local.input.ok_or(Error::Mapping)?.to_string();
                 p.next.output = Some(json!(s.result(&r.node, bytes.as_bytes())?));
+            }
+            Node::Wait { seconds, .. } => {
+                s.path(&r.node, path)?;
+                if r.state != "waiting" {
+                    p.next.state = "waiting";
+                    p.next.reason = "timer_started";
+                    p.next.backoff_ms = seconds * 1000;
+                    return Ok(p);
+                }
+                if r.lease_ms > 0 {
+                    return Err(Error::Path);
+                }
+                p.next.reason = "timer_elapsed";
+                p.next.output = Some(json!({}));
+            }
+            Node::HumanApproval { .. } if returned.is_none() => {}
+            Node::McpWrite { .. } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.call = Some(Call::Write {
+                    target: b.deployment.targets[&r.node].clone(),
+                    schema: s.schema_pin(&r.node).ok_or(Error::Schema)?.into(),
+                    digest: digest(s, b, r, &r.node, &p.input),
+                });
             }
             Node::HumanReview { .. } => {
                 // Validate the projected candidate. Only a separately authorized
@@ -128,7 +212,10 @@ impl Plan {
                     max_bytes: *max_bytes,
                 });
             }
-            Node::Condition { .. } | Node::Switch { .. } | Node::AiDecision { .. } => {
+            Node::HumanApproval { .. }
+            | Node::Condition { .. }
+            | Node::Switch { .. }
+            | Node::AiDecision { .. } => {
                 let counter = region(s, &r.node)
                     .and_then(|name| cursor.counters.get(&name).copied())
                     .unwrap_or_default();
@@ -151,6 +238,10 @@ impl Plan {
                         for (key, item) in ret.fields {
                             cursor.sources.insert(key.clone(), item.source_visit);
                             fields.insert(key, item.value);
+                        }
+                        if let Some(feedback) = returned {
+                            cursor.sources.insert("feedback".into(), r.visit_id);
+                            fields.insert("feedback".into(), json!(feedback));
                         }
                         let fields = json!(fields);
                         p.next.reason = "return";
@@ -216,6 +307,7 @@ impl Plan {
                 .map_or(1, |c| c.iteration as i32);
             p.next.next = Some(Next {
                 node: node.into(),
+                write: matches!(s.graph().nodes[node], Node::McpWrite { .. }),
                 region,
                 iteration,
             });
@@ -225,7 +317,7 @@ impl Plan {
         // read. Reserve a byte per possible input token plus the output cap.
         if let Some(call) = &p.call {
             let extra = match call {
-                Call::Read { .. } => {
+                Call::Read { .. } | Call::Write { .. } => {
                     p.reserve.cost = 1;
                     return Ok(p);
                 }

@@ -260,16 +260,53 @@ async function decisions() {
     assert.doesNotMatch(await history.innerText(), /Synthetic recovery|Verify rollback|送交人工審查/);
   }
 }
+async function approvals() {
+  await field("切換流程").selectOption("approval-guide");
+  await page.waitForURL("**/#workflows/approval-guide");
+  await click("節點 等待計時");
+  await field("等待秒數").fill("0");
+  assert.ok(await button("驗證").isDisabled());
+  await field("等待秒數").fill("1");
+  await click("節點 送交人工審查");
+  await field("核准期限（秒）").fill("120");
+  await save();
+  await register();
+  await run("pass", "working");
+  await shown("Recovery guide 1");
+  assert.ok(await button("退回修訂").isDisabled());
+  await field("退回意見").fill("請補上還原步驟");
+  assert.ok(await button("核准").isDisabled());
+  await shot("approval-mobile");
+  await click("退回修訂");
+  await shown("Recovery guide 2");
+  assert.equal(await field("退回意見").inputValue(), "");
+  await page.setViewportSize({ width: 1360, height: 960 });
+  await page.reload();
+  await shown("Recovery guide 2");
+  await shot("approval");
+  await click("核准");
+  await history.locator('[data-phase="succeeded"]').waitFor();
+  await shown("recorded");
+  assert.equal(await history.locator(".wf-review").count(), 0);
+  assert.doesNotMatch(await history.innerText(), /Recovery guide|請補上還原步驟/);
+  await run("pass", "working");
+  await shown("Recovery guide 1");
+  await click("拒絕");
+  await history.locator('[data-phase="rejected"]').waitFor();
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+  assert.equal(sent.filter(([m, p]) => m === "POST" && p.endsWith("/decision")).length, 3);
+}
 try {
   await guide();
   await pr();
   await bindings();
   await decisions();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 15);
+  await approvals();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 17);
   assert.equal(sent.filter(([method]) => method === "DELETE").length, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified fixed AI routes, Skill upgrade, fifteen private tasks and cancellation during re-entry",
+    "Workflow Studio verified fixed AI routes, Skill upgrade, human approvals, seventeen private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

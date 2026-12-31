@@ -17,6 +17,11 @@ pub enum Call {
         max_output_tokens: u32,
         max_bytes: usize,
     },
+    Write {
+        target: String,
+        schema: String,
+        digest: String,
+    },
     Read {
         target: String,
         schema: String,
@@ -69,7 +74,47 @@ pub trait Gateways: Send + Sync + 'static {
 
 /// Isolated, deterministic PR and guide fixtures for the opt-in image.
 /// Unsupported operations stop here. Only the fixture gateway owns answers.
-pub struct Sandbox;
+#[derive(Default)]
+pub struct Sandbox(Option<sqlx::PgPool>);
+
+impl Sandbox {
+    pub fn new(pool: sqlx::PgPool) -> Self {
+        Self(Some(pool))
+    }
+
+    async fn record(&self, r: &Request, digest: &str) -> Result<bool, storage::Error> {
+        let Some(pool) = &self.0 else {
+            return Ok(false);
+        };
+        let id = storage::Identity {
+            scope: contracts::pr::fixture_catalog().scope,
+            actor: "workflow-runtime".into(),
+        };
+        let mut db = storage::workflows::Store::begin(pool, &id).await?;
+        let run = db
+            .lock(Some(r.run))
+            .await?
+            .ok_or(storage::Error::NotFound)?;
+        let version = db.version(run.version_id).await?;
+        if run.subject != r.subject
+            || run.task_id != r.task
+            || run.visit_id != r.visit
+            || run.version_id != r.version
+            || run.operation_id != r.operation
+            || db.grant(&r.subject, "sandbox").await? != Some(version.connection_id)
+            || db.workflow_skills(r.version, true).await.is_err()
+        {
+            return Ok(false);
+        }
+        let Some(draft) = r.input["draft"].as_str() else {
+            return Ok(false);
+        };
+        if r.input != json!({"draft":draft}) {
+            return Ok(false);
+        }
+        db.record_guide(&run, r.attempt, draft, digest).await
+    }
+}
 impl Gateways for Sandbox {
     fn authority(&self) -> Authority {
         Authority::fixture()
@@ -98,6 +143,20 @@ impl Gateways for Sandbox {
             _ => &[65, 82, 95],
         };
         let (value, tokens) = match &r.call {
+            Call::Write {
+                target,
+                schema,
+                digest,
+            } if target == workflow::fixture::WRITE_TARGET
+                && schema == workflow::fixture::WRITE_SCHEMA
+                && r.scenario != "write-denied" =>
+            {
+                match self.record(&r, digest).await {
+                    Ok(false) => return Reply::Denied,
+                    Ok(true) if r.scenario != "write-unknown" => (json!({"status":"recorded"}), 0),
+                    _ => return Reply::Unknown,
+                }
+            }
             Call::Read { target, schema, .. }
                 if target == "fixture-pr-read"
                     && schema

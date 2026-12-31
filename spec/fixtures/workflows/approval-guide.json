@@ -1,0 +1,68 @@
+{
+  "apiVersion": "irminsul.celestia.dev/v1",
+  "kind": "Workflow",
+  "metadata": {"name": "approval-guide"},
+  "spec": {
+    "entry": "start",
+    "gates": ["review", "route", "approval", "post"],
+    "output": {"status": {"type": "choice", "values": ["recorded"]}},
+    "nodes": {
+      "start": {
+        "kind": "input", "fields": {"brief": {"type": "text", "maxBytes": 1024}},
+        "next": "pause"
+      },
+      "pause": {"kind": "wait", "seconds": 1, "next": "research"},
+      "research": {
+        "kind": "model", "alias": "review-fast", "instructions": "Identify the required deployment and recovery steps.",
+        "input": {"brief": {"from": "start.brief"}},
+        "fields": {"notes": {"type": "text", "maxBytes": 2048}}, "next": "writer"
+      },
+      "writer": {
+        "kind": "model", "alias": "review-fast", "instructions": "Draft a guide using the brief, research and any returned feedback.",
+        "input": {"brief": {"from": "start.brief"}, "notes": {"from": "research.notes"}},
+        "fields": {"draft": {"type": "text", "maxBytes": 4096}}, "next": "review"
+      },
+      "review": {
+        "kind": "model", "alias": "review-fast", "instructions": "Evaluate the draft against the brief. Recommend research at 0–59, revise at 60–89 or approve for human review at 90–100. Escalate uncertainty. Give a short reason and actionable feedback.",
+        "input": {"brief": {"from": "start.brief"}, "draft": {"from": "writer.draft"}},
+        "fields": {
+          "decision": {"type": "choice", "values": ["approve", "revise", "research", "escalate"]},
+          "score": {"type": "integer", "min": 0, "max": 100},
+          "reason": {"type": "text", "maxBytes": 512},
+          "feedback": {"type": "text", "maxBytes": 512}
+        },
+        "next": "route"
+      },
+      "route": {
+        "kind": "aiDecision", "source": "review.score",
+        "routes": {
+          "approve": {"next": "approval"},
+          "revise": {"reenter": "revise"},
+          "research": {"reenter": "research_again"},
+          "escalate": {"outcome": "review_required"}
+        }
+      },
+      "approval": {
+        "kind": "humanApproval", "input": {"draft": {"from": "writer.draft"}},
+        "timeoutSeconds": 180, "onReturn": {"reenter": "human_revision"}, "next": "post"
+      },
+      "post": {
+        "kind": "mcpWrite", "namespace": "sandbox", "tool": "record_guide",
+        "input": {"draft": {"from": "approval.draft"}}, "next": "done"
+      },
+      "done": {"kind": "output", "input": {"status": {"from": "post.status"}}}
+    },
+    "loops": {
+      "revise_guide": {
+        "entry": "research", "members": ["research", "writer", "review", "route", "approval"], "exit": "post",
+        "score": "review.score", "maxIterations": 5, "maxStalled": 3,
+        "context": {"mode": "feedback"}, "onLimit": "review_required",
+        "returns": {
+          "human_revision": {"from": "approval", "to": "writer", "carry": {"candidate": "writer.draft"}},
+          "research_again": {"from": "route", "to": "research", "carry": {"candidate": "writer.draft", "comments": "review.feedback"}},
+          "revise": {"from": "route", "to": "writer", "carry": {"candidate": "writer.draft", "comments": "review.feedback"}}
+        }
+      }
+    }
+  }
+}

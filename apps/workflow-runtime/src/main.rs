@@ -17,7 +17,7 @@ use workflow_runtime::{Runtime, gateway::Sandbox};
 async fn main() -> Result<(), &'static str> {
     let pool = connect("workflow").await?;
     let worker = Arc::new(
-        Runtime::new(pool.clone(), Arc::new(Sandbox))
+        Runtime::new(pool.clone(), Arc::new(Sandbox::new(pool.clone())))
             .await
             .map_err(|_| "workflow membership unavailable")?,
     );

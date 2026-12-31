@@ -124,6 +124,14 @@ fn compile_document(
     {
         content["runtimeCompatibility"] = json!("irminsul-workflow/v1.2");
     }
+    if document
+        .spec
+        .nodes
+        .values()
+        .any(|node| matches!(node, Node::Wait { .. } | Node::HumanApproval { .. }))
+    {
+        content["runtimeCompatibility"] = json!("irminsul-workflow/v1.3");
+    }
     content.sort_all_objects();
     let canonical = serde_json::to_vec(&content).map_err(|_| Error::Format)?;
     if canonical.len() > 2 * MAX_BYTES {

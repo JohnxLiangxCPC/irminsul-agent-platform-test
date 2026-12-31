@@ -186,6 +186,7 @@ impl<G: Gateways> Runtime<G> {
             ("TASK_STATE_CANCELED", "cancelled") => "cancelled",
             ("TASK_STATE_FAILED", "review_required") => "review_required",
             ("TASK_STATE_FAILED", "timed_out") => "timed_out",
+            ("TASK_STATE_FAILED", "rejected") => "rejected",
             ("TASK_STATE_FAILED", "failed") => "failed",
             // A worker may have advanced since GetTask. Ask again for its signed result.
             ("TASK_STATE_WORKING" | "TASK_STATE_SUBMITTED", _) => "working",

@@ -1,6 +1,6 @@
 //! A structured model review and a local decision are separate visits.
 //! The model supplies a recommendation. Only the frozen graph supplies edges.
-use crate::{AiRoutes, Edge, Error, Field, Fields, Graph, Node, Record};
+use crate::{AiRoutes, Edge, Error, Field, Fields, Graph, Node, Record, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Links = BTreeMap<String, BTreeSet<String>>;
@@ -44,8 +44,10 @@ pub(super) fn validate(graph: &Graph, parents: &Links, dominates: &Links) -> Res
         else {
             return Err(Error::AiDecision);
         };
-        if !matches!(graph.nodes.get(gate), Some(Node::HumanReview { .. }))
-            || parents[gate].len() != 1
+        if !matches!(
+            graph.nodes.get(gate),
+            Some(Node::HumanReview { .. } | Node::HumanApproval { .. })
+        ) || parents[gate].len() != 1
         {
             return Err(Error::AiDecision);
         }
@@ -66,15 +68,62 @@ pub(super) fn validate(graph: &Graph, parents: &Links, dominates: &Links) -> Res
         {
             return Err(Error::AiDecision);
         }
-    }
-    // Until an authorized human response is supported, every exit from
-    // an AI workflow must stop without returning an artifact.
-    for (id, node) in &graph.nodes {
-        if matches!(node, Node::HumanReview { .. }) && !gates.contains(id)
-            || matches!(node, Node::Output { .. }) && !gates.is_empty()
+        if let Node::HumanApproval {
+            input,
+            on_return: Edge::Reenter(edge),
+            ..
+        } = &graph.nodes[gate]
         {
-            return Err(Error::Gate);
+            let draft = format!("{writer}.draft");
+            if !matches!(&graph.nodes[writer],Node::Model{fields,..}|Node::Skill{fields,..}
+                if matches!(fields.get("draft"),Some(Field::Text{max_bytes:1..=4096})))
+                || target(edge)? != writer
+                || input.len() != 1
+                || !matches!(input.get("draft"),Some(Source::From(path)) if path == &draft)
+                || !matches!(graph.nodes[reviewer].input().and_then(|i|i.get("draft")),Some(Source::From(path)) if path == &draft)
+            {
+                return Err(Error::Gate);
+            }
         }
+    }
+    // The single fixture effect consumes only the exact reviewed projection.
+    // Its sole successor returns the confirmed outcome.
+    let mut result = None;
+    for (id, node) in &graph.nodes {
+        match node {
+            Node::HumanReview { .. } if !gates.contains(id) => return Err(Error::Gate),
+            Node::HumanApproval { next, .. }
+                if !gates.contains(id) || !matches!(graph.nodes[next], Node::McpWrite { .. }) =>
+            {
+                return Err(Error::Gate);
+            }
+            Node::McpWrite { input, next, .. } => {
+                let gate = parents[id].first().ok_or(Error::Gate)?;
+                let Some(Node::Output { input: output }) = graph.nodes.get(next) else {
+                    return Err(Error::Gate);
+                };
+                if result.replace(next).is_some()
+                    || parents[id].len() != 1
+                    || parents[next].len() != 1
+                    || !matches!(graph.nodes[gate], Node::HumanApproval { .. })
+                    || input.len() != 1
+                    || !matches!(input.get("draft"),Some(Source::From(path)) if path==&format!("{gate}.draft"))
+                    || output.len() != 1
+                    || !matches!(output.get("status"),Some(Source::From(path)) if path==&format!("{id}.status"))
+                {
+                    return Err(Error::Gate);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !gates.is_empty()
+        && graph
+            .nodes
+            .iter()
+            .any(|(id, n)| matches!(n, Node::Output { .. }) && Some(id) != result)
+    {
+        return Err(Error::Gate);
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use super::{
     gateway::{Call, Reply, Request},
-    plan::{Cursor, Plan},
+    plan::{Cursor, Local, Plan},
     *,
 };
 use std::time::Duration;
@@ -70,6 +70,11 @@ impl<G: Gateways> Runtime<G> {
             self.stop(db, &r, t).await?;
             return Ok(true);
         }
+        if db.cancelled(&r).await? {
+            self.stop(db, &r, Transition::stop(&r, "cancelled", "cancel"))
+                .await?;
+            return Ok(true);
+        }
         let mut p = match self.plan(&mut db, &r).await {
             Ok(p) => p,
             Err(Error::Definition(_)) => {
@@ -86,12 +91,17 @@ impl<G: Gateways> Runtime<G> {
                 return Ok(true);
             }
         };
+        if r.state == "waiting" {
+            // A resume consumes the original visit, without another attempt.
+            db.advance(&r, p.next).await?;
+            return Ok(true);
+        }
         if let Some(reason) = p.blocked_reason {
             db.advance(&r, hold(&r, reason)).await?;
             return Ok(true);
         }
         let gateway = match p.call {
-            Some(Call::Read { .. }) => Some("mcp"),
+            Some(Call::Read { .. } | Call::Write { .. }) => Some("mcp"),
             Some(_) => Some("llm"),
             None => None,
         };
@@ -108,14 +118,33 @@ impl<G: Gateways> Runtime<G> {
         let Some(call) = p.call.clone() else {
             // No external I/O. Local intent and decision commit together.
             let locked = db.lock(Some(r.run_id)).await?.ok_or(Error::NotFound)?;
+            if let Some(digest) = p.approval {
+                db.open_approval(
+                    &locked,
+                    &digest,
+                    p.input["draft"].as_str().ok_or(Error::NotFound)?,
+                    p.next.backoff_ms,
+                )
+                .await?;
+            }
             p.next.usage = Some(Usage::default());
             db.advance(&locked, p.next).await?;
             return Ok(true);
         };
+        if matches!(call, Call::Write { .. }) {
+            db.consume(&r, attempt).await?;
+        }
         db.commit().await?;
         let Some((mut db, current, _)) = self.fenced(&r, attempt).await? else {
             return Ok(true);
         };
+        if let Call::Write { digest, .. } = &call
+            && !db.write_allowed(&current, digest).await?
+        {
+            self.stop(db, &current, failed(&current, "authorization"))
+                .await?;
+            return Ok(true);
+        }
         let scenario = db.scenario(&current).await?;
         db.commit().await?;
         let request = Request {
@@ -159,20 +188,33 @@ impl<G: Gateways> Runtime<G> {
         let (s, b, skills) = self.restore(db, r.version_id, &r.subject, true).await?;
         let cursor: Cursor =
             serde_json::from_value(r.cursor.clone()).map_err(|_| Error::NotFound)?;
-        let input = if matches!(s.graph().nodes.get(&r.node), Some(Node::Input { .. })) {
-            Some(db.input(r).await?)
-        } else {
-            None
-        };
+        let mut local = Local::default();
+        match s.graph().nodes.get(&r.node) {
+            Some(Node::Input { .. }) => local.input = Some(db.input(r).await?),
+            Some(Node::HumanApproval { .. }) => {
+                if !db.approver(r).await? {
+                    return Err(Error::Forbidden);
+                }
+                if r.state == "waiting" {
+                    local.response = db.response(r).await?
+                }
+            }
+            _ => {}
+        }
         let mut path = Vec::new();
         for (id, node, value) in db.outputs(r, &cursor.path).await? {
             let output = serde_json::from_value(value).map_err(|_| Error::NotFound)?;
             path.push(Visit { id, node, output });
         }
         let mut plan =
-            Plan::build(&s, &b, r, cursor, &path, input, &skills).map_err(|_| Error::NotFound)?;
+            Plan::build(&s, &b, r, cursor, &path, local, &skills).map_err(|_| Error::NotFound)?;
         if let Some(Node::Skill { binding, .. }) = s.graph().nodes.get(&r.node) {
             db.skill_event(r, Some(&binding.name)).await?;
+        }
+        if let Some(Call::Write { digest, .. }) = &plan.call
+            && !db.write_allowed(r, digest).await?
+        {
+            return Err(Error::Forbidden);
         }
         plan.blocked_reason = plan.blocked(r, &b);
         Ok(plan)
@@ -207,8 +249,12 @@ impl<G: Gateways> Runtime<G> {
                 Ok(None)
             }
             Err(Error::Forbidden | Error::CorruptVersion) => {
-                self.stop(db, &current, failed(&current, "authorization"))
-                    .await?;
+                let t = if current.operation_id == current.run_id {
+                    hold(&current, "unresolved")
+                } else {
+                    failed(&current, "authorization")
+                };
+                self.stop(db, &current, t).await?;
                 Ok(None)
             }
             Err(e) => Err(e),

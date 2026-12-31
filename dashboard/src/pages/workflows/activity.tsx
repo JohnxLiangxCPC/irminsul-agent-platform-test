@@ -15,9 +15,18 @@ const phases = {
   failed: "執行失敗",
   review_required: "需人工檢視",
   cancelled: "已取消",
+  rejected: "已拒絕",
   timed_out: "已逾時",
 };
 const reasons: Record<string, string> = {
+  timer_started: "開始等待",
+  timer_elapsed: "等待結束",
+  approval_requested: "已送交人工核准",
+  approved: "已核准目前草稿",
+  approval_expired: "核准期限已過",
+  rejected: "已拒絕本次草稿",
+  authorization: "授權已失效",
+  unresolved: "執行結果不明，請依操作識別碼核對，勿重送",
   human_review: "等待人工審查，尚未核准",
   ai_escalation: "AI 建議交由人工處理",
   no_improvement: "分數持續未改善",
@@ -35,11 +44,78 @@ const scenes: [Scenario, string][] = [
   ["retry", "讀取逾時後重試"],
   ["denied", "工具拒絕存取"],
   ["invalid", "無效的模型輸出"],
+  ["write-denied", "寫入 · 閘道拒絕"],
+  ["write-unknown", "寫入 · 遺失回執"],
   ["ai-escalate", "AI · 請求人工處理"],
   ["ai-conflict", "AI · 建議與分數衝突"],
   ["ai-forged", "AI · 夾帶節點目標"],
   ["ai-unauthorized", "AI · 嘗試直接發佈"],
 ];
+
+type Approval = NonNullable<Preview["approval"]>;
+type Answer = sdk.DecideWorkflowData["body"];
+
+function Review({
+  approval: a,
+  busy,
+  respond,
+}: {
+  approval: Approval;
+  busy: boolean;
+  respond: (body: Answer) => void;
+}) {
+  const [note, setNote] = useState("");
+  const size = new TextEncoder().encode(note).length;
+  const { run_id, version_id, visit_id, revision, action_digest } = a;
+  const decide = (decision: Answer["decision"]) =>
+    respond({
+      run_id,
+      version_id,
+      visit_id,
+      revision,
+      action_digest,
+      decision,
+      ...(decision === "return" ? { feedback: note } : {}),
+    });
+  const expired = Date.parse(a.expires_at) <= Date.now();
+  return (
+    <fieldset class="wf-review" disabled={busy || expired}>
+      <h3>待核准草稿 · 修訂 {revision}</h3>
+      <p>核准後會將下列內容寫入隔離的 sandbox.record_guide 一次。</p>
+      <blockquote>{a.draft}</blockquote>
+      <small>期限 {new Date(a.expires_at).toLocaleString()}</small>
+      <small>動作摘要 {action_digest}</small>
+      <details>
+        <summary>核對版本與造訪</summary>
+        <small>私有版本 {version_id}</small>
+        <small>執行 {run_id}</small>
+        <small>造訪 {visit_id}</small>
+      </details>
+      <label>
+        退回意見
+        <textarea
+          rows={2}
+          value={note}
+          placeholder="退回時必填，請說明需要修訂之處"
+          onInput={(e) => setNote(e.currentTarget.value)}
+        />
+      </label>
+      <small>{size} / 512 位元組</small>
+      <div class="wf-choices">
+        <button class="primary" disabled={!!note} onClick={() => decide("approve")}>
+          核准
+        </button>
+        <button disabled={!note.trim() || size > 512} onClick={() => decide("return")}>
+          退回修訂
+        </button>
+        <button disabled={!!note} onClick={() => decide("reject")}>
+          拒絕
+        </button>
+      </div>
+      {expired && <p>已超過核准期限，請重新整理歷程。</p>}
+    </fieldset>
+  );
+}
 
 function History({ view }: { view: Preview }) {
   const activity = view.activity;
@@ -90,6 +166,7 @@ function History({ view }: { view: Preview }) {
                   ["嘗試", v.attemptId],
                   ["閘道", v.gateway],
                   ["回執", v.receipt],
+                  ["審批回覆", v.signal],
                   ["策略", v.strategy],
                   ["原因", v.reason],
                 ].map(
@@ -134,6 +211,7 @@ export function Trial({
     entry = graph?.nodes[graph.entry];
   const fields = entry?.kind === "input" ? entry.fields : {};
   const hasAI = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "aiDecision");
+  const hasWrite = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpWrite");
   const hasRead = Object.values(graph?.nodes ?? {}).some((n) => n?.kind === "mcpRead");
   const [input, setInput] = useState<Record<string, Scalar>>({});
   const [scenario, setScenario] = useState<Scenario>("default");
@@ -172,7 +250,9 @@ export function Trial({
         setView(data);
         setError("");
         if (pending(data)) {
-          if (count < 60) timer = window.setTimeout(() => void inspect(count + 1), 300);
+          if (data.approval) timer = window.setTimeout(() => void inspect(0), 2000);
+          else if (count < 60 || data.activity?.visits.at(-1)?.state === "waiting")
+            timer = window.setTimeout(() => void inspect(count + 1), 300);
           else setError("已暫停更新。確認 workflow-runtime 已啟動後，請重新整理。");
         }
       } catch (e) {
@@ -208,6 +288,25 @@ export function Trial({
       setView(undefined);
       setId(data.task_id);
       history.replaceState(null, "", "#workflows/" + name + "/" + data.task_id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function respond(body: Answer) {
+    if (!id || busy || view?.approval?.visit_id !== body.visit_id) return;
+    generation.current++;
+    setBusy(true);
+    setError("");
+    try {
+      await sdk.decideWorkflow({
+        ...request,
+        path: { id },
+        body,
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+      });
+      setView({ ...view, approval: undefined });
     } catch (e) {
       fail(e);
     } finally {
@@ -250,11 +349,13 @@ export function Trial({
             value={scenario}
             options={scenes
               .filter(([k]) =>
-                k.startsWith("ai-")
-                  ? hasAI
-                  : k === "default" ||
-                    k === "invalid" ||
-                    (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
+                k.startsWith("write-")
+                  ? hasWrite
+                  : k.startsWith("ai-")
+                    ? hasAI
+                    : k === "default" ||
+                      k === "invalid" ||
+                      (hasRead ? ["retry", "denied"].includes(k) : !["retry", "denied"].includes(k)),
               )
               .map(([k, label]) => [k, k === "default" && hasRead ? "一般" : label])}
             set={(v) => setScenario(v as Scenario)}
@@ -284,7 +385,7 @@ export function Trial({
               <>
                 <div class="wf-inline">
                   <strong role="status" data-phase={view.phase}>
-                    {phases[view.phase]}
+                    {view.approval ? "等待人工核准" : phases[view.phase]}
                   </strong>
                   {pending(view) && (
                     <button disabled={busy || view.stopping} onClick={stop}>
@@ -296,6 +397,9 @@ export function Trial({
                 <small>
                   私有版本 {view.candidate === head?.candidate ? "v" + head?.revision : view.candidate}
                 </small>
+                {view.approval && (
+                  <Review key={view.approval.visit_id} approval={view.approval} busy={busy} respond={respond} />
+                )}
                 <History view={view} />
               </>
             )}

@@ -8,6 +8,9 @@ import {
   CirclePlay,
   Sparkles,
   UserCheck,
+  Timer,
+  ClipboardCheck,
+  Stamp,
   CornerUpLeft,
   GitBranch,
   GitFork,
@@ -41,6 +44,9 @@ export const icons = {
   switch: GitFork,
   aiDecision: Sparkles,
   humanReview: UserCheck,
+  wait: Timer,
+  humanApproval: ClipboardCheck,
+  mcpWrite: Stamp,
   output: CheckCheck,
   map: Braces,
   mcpRead: Wrench,
@@ -220,7 +226,9 @@ function Palette({ graph: g, id, change, close }: InspectorProps & { close: () =
           return (
             k !== "input" &&
             k !== "aiDecision" &&
-            k !== "humanReview" && (
+            k !== "humanReview" &&
+            k !== "humanApproval" &&
+            k !== "mcpWrite" && (
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
                 <Icon />
                 {kinds[k]}

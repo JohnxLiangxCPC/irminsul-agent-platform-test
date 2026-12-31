@@ -16,6 +16,7 @@ pub struct Next {
     pub node: String,
     pub region: Option<String>,
     pub iteration: i32,
+    pub write: bool,
 }
 
 pub struct Transition {
@@ -27,6 +28,7 @@ pub struct Transition {
     pub next: Option<Next>,
     pub output: Option<Value>,
     pub cursor: Value,
+    pub signal: Option<Uuid>,
     pub receipt: Option<Uuid>,
     pub usage: Option<Usage>,
 }
@@ -42,6 +44,7 @@ impl Transition {
             next: None,
             output: None,
             cursor: run.cursor.clone(),
+            signal: None,
             receipt: None,
             usage: None,
         }
@@ -68,6 +71,8 @@ impl Store {
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=s.visit_id),
             $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger','private','version',r.version_id,
             'region',s.region,'iteration',s.iteration,'visit',s.visit_id,'source',s.node,
+            'approvalVisit',(SELECT a.visit_id FROM irminsul.workflow_approvals a WHERE a.run_id=r.run_id
+              AND (a.visit_id=s.visit_id OR (s.operation_id=r.run_id AND a.write_attempt IS NOT NULL))),
             'revision',r.revision,'attempts',r.attempts,'tokens',r.tokens,'cost',r.cost,
             'elapsedMs',floor(extract(epoch FROM (clock_timestamp()-r.started_at))*1000)) || $5::jsonb)
             FROM (VALUES(1)) seed(n) LEFT JOIN irminsul.workflow_runs r ON r.run_id=$6
@@ -134,6 +139,9 @@ impl Store {
     /// Recovery and cancellation retain the entire reservation for any
     /// unresolved attempt. Only a verified reply can release unused capacity.
     pub async fn advance(mut self, r: &Run, t: Transition) -> Result<(), Error> {
+        if r.state == "waiting" {
+            self.close_approval(r).await?;
+        }
         let mut release = Usage::default();
         let event = if let Some(id) = r.fence {
             if let Some(actual) = t.usage {
@@ -157,6 +165,8 @@ impl Store {
             .await?
             .rows_affected())?;
             id
+        } else if let Some(signal) = t.signal {
+            signal
         } else {
             self.uuid().await?
         };
@@ -175,13 +185,14 @@ impl Store {
         let next = if let Some(n) = &t.next {
             Some(
                 sqlx::query_scalar::<_, Uuid>(
-                    "INSERT INTO irminsul.workflow_steps(run_id,node,region,iteration)
-                VALUES($1,$2,$3,$4) RETURNING visit_id",
+                    "INSERT INTO irminsul.workflow_steps(run_id,node,region,iteration,operation_id)
+                VALUES($1,$2,$3,$4,CASE WHEN $5 THEN $1 ELSE gen_random_uuid() END) RETURNING visit_id",
                 )
                 .bind(r.run_id)
                 .bind(&n.node)
                 .bind(&n.region)
                 .bind(n.iteration)
+                .bind(n.write)
                 .fetch_one(&mut *self.0.tx)
                 .await?,
             )
@@ -194,7 +205,7 @@ impl Store {
         // result or obtaining the row lock took longer than expected.
         one(sqlx::query("UPDATE irminsul.workflow_runs SET revision=revision+1,fence=NULL,state=$4,
             tokens=tokens-$5,cost=cost-$6,visit_id=$7,due=clock_timestamp()+$8::bigint*interval '1 millisecond'
-            WHERE run_id=$1 AND revision=$2 AND fence IS NOT DISTINCT FROM $3 AND state IN ('ready','running','retry_wait')
+            WHERE run_id=$1 AND revision=$2 AND fence IS NOT DISTINCT FROM $3 AND state IN ('ready','running','retry_wait','waiting')
             AND ($4='timed_out' OR deadline>clock_timestamp())
             AND (fence IS NULL OR due>clock_timestamp() OR $9)")
             .bind(r.run_id).bind(r.revision).bind(r.fence).bind(t.state).bind(release.tokens).bind(release.cost)
@@ -223,7 +234,7 @@ impl Store {
             "workflow_transition",
             t.reason,
             t.state,
-            json!({"sourceEvent":event,"attemptId":r.fence,"target":t.next.map(|n|n.node),
+            json!({"sourceEvent":event,"responseId":t.signal,"attemptId":r.fence,"target":t.next.map(|n|n.node),
                 "nextVisit":next,"rule":t.rule,"strategy":t.strategy,"gatewayReceipt":t.receipt}),
         )
         .await?;

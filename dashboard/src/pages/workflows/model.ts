@@ -10,6 +10,7 @@ import type {
   Context,
   Binding,
 } from "@irminsul/sdk/studio";
+import approvalGuide from "../../../../spec/fixtures/workflows/approval-guide.json";
 import aiGuide from "../../../../spec/fixtures/workflows/ai-guide.json";
 import guide from "../../../../spec/fixtures/workflows/revise-guide.json";
 import pr from "../../../../spec/fixtures/workflows/pr-risk.json";
@@ -29,6 +30,9 @@ export const kinds: Record<Kind, string> = {
   switch: "分流",
   aiDecision: "AI 決策",
   humanReview: "人工審查",
+  wait: "等待",
+  humanApproval: "人工核准",
+  mcpWrite: "測試寫入",
   output: "輸出",
 };
 export const titles: Record<string, string> = {
@@ -44,6 +48,8 @@ export const titles: Record<string, string> = {
   low: "整理報告",
   done: "回傳結果",
   approval: "送交人工審查",
+  pause: "等待計時",
+  post: "記錄核准稿",
 };
 export const title = (id: string) => (Object.hasOwn(titles, id) ? titles[id] : id);
 export const validId = (s: string) =>
@@ -51,30 +57,37 @@ export const validId = (s: string) =>
   !["constructor", "prototype", "toString", "valueOf", "hasOwnProperty"].includes(s);
 export const starter = (name: string) =>
   structuredClone(
-    name === "pr-risk"
-      ? pr
-      : name === "ai-guide"
-        ? aiGuide
-        : name === "revise-guide"
-          ? guide
-          : {
-              apiVersion: guide.apiVersion,
-              kind: "Workflow",
-              metadata: { name },
-              spec: {
-                entry: "start",
-                output: { text: { type: "text", maxBytes: 1024 } },
-                nodes: {
-                  start: { kind: "input", fields: { text: { type: "text", maxBytes: 1024 } }, next: "done" },
-                  done: { kind: "output", input: { text: { from: "start.text" } } },
+    name === "approval-guide"
+      ? approvalGuide
+      : name === "pr-risk"
+        ? pr
+        : name === "ai-guide"
+          ? aiGuide
+          : name === "revise-guide"
+            ? guide
+            : {
+                apiVersion: guide.apiVersion,
+                kind: "Workflow",
+                metadata: { name },
+                spec: {
+                  entry: "start",
+                  output: { text: { type: "text", maxBytes: 1024 } },
+                  nodes: {
+                    start: { kind: "input", fields: { text: { type: "text", maxBytes: 1024 } }, next: "done" },
+                    done: { kind: "output", input: { text: { from: "start.text" } } },
+                  },
                 },
               },
-            },
   ) as Workflow;
 
 export const outcomes = ["approve", "revise", "research", "escalate"] as const;
 export type Recommendation = (typeof outcomes)[number];
 export function decisions(n: Node): [string, Edge][] {
+  if (n.kind === "humanApproval")
+    return [
+      ["核准", { next: n.next }],
+      ["退回", n.onReturn],
+    ];
   if (n.kind === "aiDecision") return outcomes.map((key) => [key, n.routes[key]]);
   if (n.kind === "condition")
     return [
@@ -112,7 +125,8 @@ export function layers(g: Graph) {
 export function outputs(n: Node): string[] {
   if ("fields" in n) return Object.keys(n.fields);
   if (n.kind === "mcpRead") return ["text"];
-  if (n.kind === "map") return Object.keys(n.input);
+  if (n.kind === "mcpWrite") return ["status"];
+  if (n.kind === "map" || n.kind === "humanApproval") return Object.keys(n.input);
   return [];
 }
 export function paths(g: Graph, id: string) {
@@ -126,7 +140,7 @@ export function field(g: Graph, ref: string): Field | undefined {
 }
 // A reviewed model, decision and human gate form one unit. Start with the
 // AI template or convert the three score bands in a compatible Switch.
-export type PaletteKind = Exclude<Kind, "input" | "aiDecision" | "humanReview">;
+export type PaletteKind = Exclude<Kind, "input" | "aiDecision" | "humanReview" | "humanApproval" | "mcpWrite">;
 export function convertDecision(g: Graph, id: string): Graph | undefined {
   const copy = structuredClone(g);
   const n = copy.nodes[id],
@@ -182,6 +196,8 @@ export function convertDecision(g: Graph, id: string): Graph | undefined {
 export function node(kind: PaletteKind, next: string): Node {
   const input = { text: { from: "start.text" } };
   switch (kind) {
+    case "wait":
+      return { kind, seconds: 1, next };
     case "map":
       return { kind, input, next };
     case "output":
@@ -266,6 +282,15 @@ export function problem(g: Graph): string | undefined {
   for (const [id, n] of Object.entries(g.nodes)) {
     if (!n) continue;
     const label = title(id) + " · ";
+    if (n.kind === "humanApproval" || n.kind === "wait") {
+      const seconds = n.kind === "wait" ? n.seconds : n.timeoutSeconds;
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) return label + "請輸入 1 到 600 秒";
+      if (
+        n.kind === "humanApproval" &&
+        (g.nodes[n.next]?.kind !== "mcpWrite" || (loopOf(g, id)?.context?.mode ?? "feedback") !== "feedback")
+      )
+        return label + "核准後僅可寫入測試目標，退回需使用回饋模式";
+    }
     if (n.kind === "skill") {
       const { name, version } = n.binding;
       if (!name || !version) return label + "請選擇已核准的 Skill 版本";
@@ -294,7 +319,11 @@ export function problem(g: Graph): string | undefined {
         !scorer.fields.feedback
       )
         return label + "請直接連接含決策、分數、理由與回饋的審查模型";
-      if (!("next" in approve) || g.nodes[approve.next]?.kind !== "humanReview" || !("outcome" in escalate))
+      if (
+        !("next" in approve) ||
+        !["humanReview", "humanApproval"].includes(g.nodes[approve.next]?.kind ?? "") ||
+        !("outcome" in escalate)
+      )
         return label + "核准建議必須送交人工審查，升級處理必須暫停";
       if (!("reenter" in revise) || !("reenter" in research)) return label + "請指定修訂和研究的返回節點";
       const writer = destination(g, id, revise),

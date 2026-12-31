@@ -1,5 +1,7 @@
 //! A single locked run is the unit of serialization. Never hold the
 //! transaction across gateway I/O. Only the workflow login can see these rows.
+mod approvals;
+pub use approvals::*;
 mod journal;
 mod skills;
 mod studio;
@@ -47,7 +49,10 @@ pub struct Run {
 }
 impl Run {
     pub fn active(&self) -> bool {
-        matches!(self.state.as_str(), "ready" | "retry_wait" | "running")
+        matches!(
+            self.state.as_str(),
+            "ready" | "retry_wait" | "running" | "waiting"
+        )
     }
 }
 pub struct Admission<'a> {
@@ -218,7 +223,9 @@ impl Store {
             id
         } else {
             let due=sqlx::query_scalar("SELECT run_id FROM irminsul.workflow_runs
-                WHERE state IN ('ready','running','retry_wait') AND (least(due,deadline)<=clock_timestamp()
+                WHERE state IN ('ready','running','retry_wait','waiting') AND (least(due,deadline)<=clock_timestamp()
+                  OR (state='waiting' AND EXISTS (SELECT FROM irminsul.workflow_responses d
+                      WHERE d.run_id=workflow_runs.run_id AND d.visit_id=workflow_runs.visit_id))
                   OR EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
                      WHERE b.candidate=workflow_runs.version_id AND b.revoked))
                 ORDER BY least(due,deadline),run_id LIMIT 1 FOR UPDATE SKIP LOCKED")

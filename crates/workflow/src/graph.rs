@@ -129,7 +129,17 @@ impl Dag {
                         max_bytes: *max_bytes,
                     },
                 )]),
-                Node::Map { input, .. } | Node::HumanReview { input } | Node::Output { input } => {
+                Node::Wait { .. } => Fields::new(),
+                Node::McpWrite { .. } => Fields::from([(
+                    "status".into(),
+                    Field::Choice {
+                        values: Names::from(["recorded".into()]),
+                    },
+                )]),
+                Node::Map { input, .. }
+                | Node::HumanApproval { input, .. }
+                | Node::HumanReview { input }
+                | Node::Output { input } => {
                     let mut fields = Fields::new();
                     for (name, s) in input {
                         let ty = match s {
@@ -236,7 +246,9 @@ impl Dag {
                 if !assigned.insert(id)
                     || matches!(
                         graph.nodes.get(id),
-                        None | Some(Node::Output { .. } | Node::HumanReview { .. })
+                        None | Some(
+                            Node::Output { .. } | Node::HumanReview { .. } | Node::McpWrite { .. }
+                        )
                     )
                 {
                     return Err(Error::Region);
@@ -269,6 +281,12 @@ impl Dag {
                     Node::Condition { source, .. }
                     | Node::Switch { source, .. }
                     | Node::AiDecision { source, .. } => source,
+                    Node::HumanApproval { .. }
+                        if matches!(region.context, Context::Feedback)
+                            && !edge.carry.contains_key("feedback") =>
+                    {
+                        region.score.as_ref().ok_or(Error::Region)?
+                    }
                     _ => return Err(Error::Region),
                 };
                 let is_score = matches!(

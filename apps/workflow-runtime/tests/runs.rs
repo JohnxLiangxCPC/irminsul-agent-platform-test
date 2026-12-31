@@ -105,7 +105,7 @@ impl Gateways for Double {
                 cost: 9,
             };
         }
-        Sandbox.dispatch(r).await
+        Sandbox::default().dispatch(r).await
     }
 }
 

@@ -105,7 +105,7 @@ impl<G: Gateways> Ingress for Private<G> {
         }
         let status = match r.state.as_str() {
             "ready" if r.revision == 0 => TaskStatus::Submitted,
-            "ready" | "running" | "retry_wait" => TaskStatus::Working,
+            "ready" | "running" | "retry_wait" | "waiting" => TaskStatus::Working,
             "succeeded" => {
                 let rows = db.outputs(&r, &[r.visit_id]).await.map_err(failure)?;
                 TaskStatus::Completed(rows[0].2.to_string())

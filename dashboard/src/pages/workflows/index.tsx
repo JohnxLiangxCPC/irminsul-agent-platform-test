@@ -18,6 +18,7 @@ const templates: Record<string, string> = {
   "revise-guide": "指南修訂迴圈",
   "pr-risk": "PR 風險分流",
   "ai-guide": "AI 指南審查",
+  "approval-guide": "指南人工核准",
 };
 function initial(name: string) {
   const nodes = starter(name).spec.nodes;

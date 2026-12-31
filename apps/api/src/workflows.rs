@@ -11,7 +11,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use sqlx::PgPool;
-use storage::workflows::Editor;
+use storage::workflows::{Decision, Editor};
 use uuid::Uuid;
 use workflow::{Environment, Snapshot, fixture::Authority};
 
@@ -21,6 +21,7 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/api/v1/workflows/drafts/{name}", get(read).put(save))
         .route("/api/v1/workflows/drafts/{name}/register", post(freeze))
         .route("/api/v1/workflows/candidates/{id}/tests", post(submit))
+        .route("/api/v1/workflows/tests/{id}/decision", post(respond))
         .route("/api/v1/workflows/tests/{id}", get(inspect).delete(cancel))
 }
 type Answer = Result<Json<Value>, StatusCode>;
@@ -187,6 +188,11 @@ async fn submit(
     };
     let allowed = match test.scenario.as_str() {
         "default" | "pass" | "alternating" | "stalled" | "retry" | "denied" | "invalid" => true,
+        "write-unknown" | "write-denied" => s
+            .graph()
+            .nodes
+            .values()
+            .any(|n| matches!(n, workflow::Node::McpWrite { .. })),
         "ai-escalate" | "ai-conflict" | "ai-unauthorized" | "ai-forged" => s
             .graph()
             .nodes
@@ -219,6 +225,11 @@ async fn submit(
 async fn activity(c: Caller, pool: PgPool, id: Uuid, cancel: bool) -> Answer {
     let mut db = editor(&pool, &c).await?;
     let row = db.preview(id, cancel).await.map_err(status)?;
+    let pending = if row.phase == "working" && !row.stopping {
+        db.pending(id).await.map_err(status)?
+    } else {
+        None
+    };
     db.finish(
         if cancel {
             "workflow_stop"
@@ -230,7 +241,32 @@ async fn activity(c: Caller, pool: PgPool, id: Uuid, cancel: bool) -> Answer {
     )
     .await
     .map_err(status)?;
-    Ok(Json(json!(row)))
+    let mut answer = json!(row);
+    if let Some(a) = pending {
+        answer["approval"] = a
+    }
+    Ok(Json(answer))
+}
+
+async fn respond(
+    c: Caller,
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(d): Json<Decision>,
+) -> Answer {
+    let mut db = editor(&pool, &c).await?;
+    let key = operation(&headers)?;
+    let result = db.respond(id, key, d).await;
+    db.finish(
+        "workflow_response",
+        if result.is_ok() { "queued" } else { "denied" },
+        Some(id),
+    )
+    .await
+    .map_err(status)?;
+    result.map_err(status)?;
+    Ok(Json(json!({"accepted":true})))
 }
 async fn inspect(c: Caller, State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Answer {
     activity(c, pool, id, false).await
