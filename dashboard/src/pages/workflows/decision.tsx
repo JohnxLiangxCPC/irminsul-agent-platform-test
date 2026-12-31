@@ -67,6 +67,10 @@ function Region({ graph: g, id, change }: InspectorProps) {
   return (
     <details class="wf-details">
       <summary>迴圈與返回內容 · {loop.maxIterations ?? 5} 輪</summary>
+      <p>
+        目前迴圈 · {Object.keys(g.loops ?? {}).find((k) => g.loops?.[k] === loop)}
+        。只能返回同層節點，外層重跑時會重設內層計數。
+      </p>
       <div class="wf-pair">
         <Select
           label="迴圈起點"
@@ -256,7 +260,7 @@ function Region({ graph: g, id, change }: InspectorProps) {
             decisions(n).forEach(([, edge], i) => {
               if ("reenter" in edge) connect(graph, id, i, "");
             });
-            const key = Object.keys(graph.loops!).find((k) => graph.loops![k]!.members.includes(id))!;
+            const key = Object.keys(graph.loops!).find((k) => graph.loops![k] === loopOf(graph, id))!;
             delete graph.loops![key];
           })
         }
@@ -286,7 +290,8 @@ function RecommendationEditor(props: Props) {
     .filter(
       (key) =>
         key !== reviewId &&
-        loop?.members.includes(key) &&
+        loop &&
+        loopOf(g, key) === loop &&
         ["model", "skill"].includes(g.nodes[key]?.kind ?? ""),
     );
   return (
@@ -382,7 +387,7 @@ function Rules(props: Props) {
     ...order.filter((k) => k !== id && k !== g.entry).map((k): [string, string] => [k, "前往 " + title(k)]),
     ...order
       .slice(0, order.indexOf(id))
-      .filter((k) => loop?.members.includes(k))
+      .filter((k) => loop && loopOf(g, k) === loop)
       .map((k): [string, string] => ["return/" + k, "返回 " + title(k)]),
   ];
   return (

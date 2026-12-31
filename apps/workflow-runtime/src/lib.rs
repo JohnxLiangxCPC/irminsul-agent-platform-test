@@ -73,6 +73,7 @@ impl<G: Gateways> Runtime<G> {
             },
         )
         .map_err(|_| Error::CorruptVersion)?;
+        self.check_children(&mut db, &snapshot, "alice").await?;
         if snapshot.delegates() && !db.can_delegate("alice").await? {
             return Err(Error::Forbidden);
         }
@@ -92,6 +93,23 @@ impl<G: Gateways> Runtime<G> {
         )
         .await?;
         db.commit().await
+    }
+
+    async fn check_children(
+        &self,
+        db: &mut Store,
+        root: &Snapshot,
+        subject: &str,
+    ) -> Result<(), Error> {
+        let mut loaded = std::collections::BTreeMap::new();
+        while let Some(id) = root
+            .next_child(&loaded)
+            .map_err(|_| Error::CorruptVersion)?
+        {
+            let (child, _, _) = self.restore(db, id, subject, true).await?;
+            loaded.insert(id, child);
+        }
+        Ok(())
     }
 
     /// Refresh subject permissions and the complete admitted deployment on
@@ -179,14 +197,16 @@ fn unsupported_text(value: &Value) -> bool {
 }
 
 fn portable(s: &Snapshot) -> bool {
-    !s.graph().nodes.values().any(|n| {
-        matches!(
-            n,
-            workflow::Node::Parallel { .. }
-                | workflow::Node::McpWrite { .. }
-                | workflow::Node::Skill { .. }
-                | workflow::Node::Wait { .. }
-                | workflow::Node::HumanApproval { .. }
-        )
-    })
+    !s.graph().nested()
+        && !s.graph().calls_workflow()
+        && !s.graph().nodes.values().any(|n| {
+            matches!(
+                n,
+                workflow::Node::Parallel { .. }
+                    | workflow::Node::McpWrite { .. }
+                    | workflow::Node::Skill { .. }
+                    | workflow::Node::Wait { .. }
+                    | workflow::Node::HumanApproval { .. }
+            )
+        })
 }

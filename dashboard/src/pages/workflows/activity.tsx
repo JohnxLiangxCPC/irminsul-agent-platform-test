@@ -21,6 +21,11 @@ const phases = {
 };
 const reasons: Record<string, string> = {
   joined: "所有分支已合併",
+  child_started: "子工作流已啟動",
+  child_completed: "子工作流已完成",
+  child_failed: "子工作流失敗",
+  child_review: "子工作流需人工檢視",
+  child_unavailable: "子工作流版本或授權失效",
   timer_started: "開始等待",
   timer_elapsed: "等待結束",
   approval_requested: "已送交人工核准",
@@ -204,6 +209,44 @@ function History({ view }: { view: Preview }) {
           </div>
         );
       })}
+      {activity.children?.map((child) => (
+        <div key={child.run} class="wf-visit">
+          <details>
+            <summary>
+              <b>
+                第 {child.depth} 層子工作流 · {child.state}
+              </b>
+              <small>
+                {child.attempts} 次 · {child.tokens} Token · {child.cost} 費用單位
+              </small>
+            </summary>
+            <small>子執行 {child.run}</small>
+            <small>固定版本 {child.version}</small>
+            <small>父執行 {child.parent}</small>
+            <small>父造訪 {child.parentVisit}</small>
+            {child.visits.map((v) => (
+              <div key={v.revision} class="wf-record">
+                <strong>
+                  {title(v.node)} · {v.region ? v.region + " 第 " + v.iteration + " 輪" : v.state}
+                </strong>
+                <small>
+                  {v.reason === "return"
+                    ? "返回 " + title(v.target ?? "")
+                    : v.reason && (reasons[v.reason] ?? v.reason)}
+                </small>
+                <small>造訪 {v.visit}</small>
+                <small>操作 {v.operation}</small>
+                {v.receipt && <small>回執 {v.receipt}</small>}
+                {v.branches?.map((b) => (
+                  <small key={b.operation}>
+                    {b.name} · {b.outcome ?? "執行中"} · {b.receipt ?? b.operation}
+                  </small>
+                ))}
+              </div>
+            ))}
+          </details>
+        </div>
+      ))}
     </>
   );
 }

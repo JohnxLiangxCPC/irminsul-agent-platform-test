@@ -304,8 +304,8 @@ impl Store {
             "SELECT scenario FROM irminsul.workflow_previews WHERE
             task_id::text=$1 AND candidate=$2 AND author=$3",
         )
-        .bind(&r.task_id)
-        .bind(r.version_id)
+        .bind(&r.root_task)
+        .bind(r.root_version)
         .bind(&r.subject)
         .fetch_optional(&mut *self.0.tx)
         .await?
@@ -328,7 +328,25 @@ impl Store {
         self.commit().await
     }
     /// Only gateway answers and controlled visit metadata leave the runtime.
+    pub async fn child_history(&mut self, root: &Run) -> Result<Vec<Value>, Error> {
+        let rows:Vec<(Uuid,Value)>=sqlx::query_as("SELECT run_id,jsonb_build_object(
+            'run',run_id,'parent',parent_run,'parentVisit',parent_visit,'version',version_id,'depth',depth,
+            'state',state,'attempts',attempts,'tokens',tokens,'cost',cost)
+            FROM irminsul.workflow_runs WHERE root_run=$1 AND subject=$2 ORDER BY started_at,run_id LIMIT 100")
+            .bind(root.run_id).bind(&root.subject).fetch_all(&mut *self.0.tx).await?;
+        let mut children = Vec::new();
+        for (id, mut summary) in rows {
+            summary["visits"] = json!(self.visits(id).await?);
+            children.push(summary);
+        }
+        Ok(children)
+    }
+
     pub async fn history(&mut self, r: &Run) -> Result<Vec<Value>, Error> {
+        self.visits(r.run_id).await
+    }
+
+    async fn visits(&mut self, id: Uuid) -> Result<Vec<Value>, Error> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('node',s.node,'region',s.region,'iteration',s.iteration,
             'visit',s.visit_id,'operation',s.operation_id,'revision',c.revision,'state',coalesce(after.state,r.state),
             'attempt',a.ordinal,'attemptId',a.attempt_id,'gateway',a.gateway,'receipt',a.receipt,'childTask',a.child_task,'childVersion',a.child_version,
@@ -348,6 +366,6 @@ impl Store {
             LEFT JOIN irminsul.workflow_steps dest ON dest.run_id=r.run_id AND dest.visit_id=tr.next_visit
             LEFT JOIN irminsul.workflow_checkpoints after ON after.run_id=r.run_id AND after.revision=tr.revision
             WHERE r.run_id=$1 AND c.state IN ('ready','retry_wait','waiting') ORDER BY c.revision LIMIT 201")
-            .bind(r.run_id).fetch_all(&mut *self.0.tx).await?)
+            .bind(id).fetch_all(&mut *self.0.tx).await?)
     }
 }

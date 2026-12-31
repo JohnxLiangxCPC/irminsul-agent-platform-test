@@ -74,6 +74,8 @@ impl Store {
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=s.visit_id),
             $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger',CASE WHEN r.release_id IS NULL
                THEN coalesce(t.kind,'private') ELSE 'portal' END,'release',r.release_pin,
+            'parentRun',r.parent_run,'parentVisit',r.parent_visit,'rootRun',r.root_run,'depth',r.depth,
+            'childRun',(SELECT ch.run_id FROM irminsul.workflow_runs ch WHERE ch.parent_run=r.run_id AND ch.parent_visit=$7),
             'triggerId',t.trigger_id,'triggerEvent',e.event_key,'version',r.version_id,
             'region',s.region,'iteration',s.iteration,'visit',s.visit_id,'source',s.node,
             'approvalVisit',(SELECT a.visit_id FROM irminsul.workflow_approvals a WHERE a.run_id=r.run_id
@@ -160,11 +162,19 @@ impl Store {
 
     /// Recovery and cancellation retain the entire reservation for any
     /// unresolved attempt. Only a verified reply can release unused capacity.
-    pub async fn advance(mut self, r: &Run, mut t: Transition) -> Result<(), Error> {
+    pub async fn advance(mut self, r: &Run, t: Transition) -> Result<(), Error> {
+        self.advance_locked(r, t).await?;
+        self.commit().await
+    }
+
+    pub(super) async fn advance_locked(&mut self, r: &Run, mut t: Transition) -> Result<(), Error> {
+        if let Some(id) = r.child_run {
+            self.collect(r, id).await?;
+        }
         if r.parallel {
             t.usage = Some(self.close_parallel(r, t.next.is_some()).await?);
         }
-        if r.state == "waiting" {
+        if r.state == "waiting" && r.child_run.is_none() {
             self.close_approval(r).await?;
         }
         let mut release = Usage::default();
@@ -262,7 +272,6 @@ impl Store {
             json!({"sourceEvent":event,"responseId":t.signal,"attemptId":r.fence,"target":t.next.map(|n|n.node),
                 "nextVisit":next,"rule":t.rule,"strategy":t.strategy,"gatewayReceipt":t.receipt,"childTask":r.child_task,"childVersion":r.child_version}),
         )
-        .await?;
-        self.commit().await
+        .await
     }
 }

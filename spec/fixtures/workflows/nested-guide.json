@@ -1,0 +1,252 @@
+{
+  "apiVersion": "irminsul.celestia.dev/v1",
+  "kind": "Workflow",
+  "metadata": {
+    "name": "nested-guide"
+  },
+  "spec": {
+    "entry": "start",
+    "gates": [
+      "review",
+      "route",
+      "verify",
+      "release"
+    ],
+    "output": {
+      "draft": {
+        "type": "text",
+        "maxBytes": 4096
+      }
+    },
+    "nodes": {
+      "start": {
+        "kind": "input",
+        "fields": {
+          "brief": {
+            "type": "text",
+            "maxBytes": 1024
+          }
+        },
+        "next": "research"
+      },
+      "research": {
+        "kind": "model",
+        "alias": "review-fast",
+        "instructions": "Identify the required deployment and recovery steps.",
+        "input": {
+          "brief": {
+            "from": "start.brief"
+          }
+        },
+        "fields": {
+          "notes": {
+            "type": "text",
+            "maxBytes": 2048
+          }
+        },
+        "next": "writer"
+      },
+      "writer": {
+        "kind": "model",
+        "alias": "review-fast",
+        "instructions": "Draft a guide using the brief, research and any returned feedback.",
+        "input": {
+          "brief": {
+            "from": "start.brief"
+          },
+          "notes": {
+            "from": "research.notes"
+          }
+        },
+        "fields": {
+          "draft": {
+            "type": "text",
+            "maxBytes": 4096
+          }
+        },
+        "next": "review"
+      },
+      "review": {
+        "kind": "model",
+        "alias": "review-fast",
+        "instructions": "Evaluate the draft against the brief. Return an integer score and concise feedback.",
+        "input": {
+          "brief": {
+            "from": "start.brief"
+          },
+          "draft": {
+            "from": "writer.draft"
+          }
+        },
+        "fields": {
+          "score": {
+            "type": "integer",
+            "min": 0,
+            "max": 100
+          },
+          "feedback": {
+            "type": "text",
+            "maxBytes": 512
+          }
+        },
+        "next": "route"
+      },
+      "route": {
+        "kind": "switch",
+        "source": "review.score",
+        "rules": [
+          {
+            "id": "pass",
+            "test": {
+              "range": {
+                "min": 90,
+                "max": 100
+              }
+            },
+            "action": {
+              "next": "verify"
+            }
+          },
+          {
+            "id": "revise",
+            "test": {
+              "range": {
+                "min": 0,
+                "max": 89
+              }
+            },
+            "action": {
+              "reenter": "revise"
+            }
+          }
+        ],
+        "default": {
+          "outcome": "review_required"
+        }
+      },
+      "done": {
+        "kind": "output",
+        "input": {
+          "draft": {
+            "from": "writer.draft"
+          }
+        }
+      },
+      "verify": {
+        "kind": "model",
+        "alias": "review-fast",
+        "instructions": "Check the release and recovery plan independently. Return a score and feedback.",
+        "input": {
+          "brief": {
+            "from": "start.brief"
+          },
+          "draft": {
+            "from": "writer.draft"
+          }
+        },
+        "fields": {
+          "score": {
+            "type": "integer",
+            "min": 0,
+            "max": 100
+          },
+          "feedback": {
+            "type": "text",
+            "maxBytes": 512
+          }
+        },
+        "next": "release"
+      },
+      "release": {
+        "kind": "switch",
+        "source": "verify.score",
+        "rules": [
+          {
+            "id": "ready",
+            "test": {
+              "range": {
+                "min": 90,
+                "max": 100
+              }
+            },
+            "action": {
+              "next": "done"
+            }
+          },
+          {
+            "id": "revisit",
+            "test": {
+              "range": {
+                "min": 0,
+                "max": 89
+              }
+            },
+            "action": {
+              "reenter": "research_again"
+            }
+          }
+        ],
+        "default": {
+          "outcome": "review_required"
+        }
+      }
+    },
+    "loops": {
+      "guide": {
+        "entry": "research",
+        "members": [
+          "research",
+          "writer",
+          "review",
+          "route",
+          "verify",
+          "release"
+        ],
+        "exit": "done",
+        "score": "verify.score",
+        "maxIterations": 2,
+        "maxStalled": 3,
+        "context": {
+          "mode": "feedback"
+        },
+        "onLimit": "review_required",
+        "returns": {
+          "research_again": {
+            "from": "release",
+            "to": "research",
+            "carry": {
+              "candidate": "writer.draft",
+              "comments": "verify.feedback"
+            }
+          }
+        }
+      },
+      "revision": {
+        "entry": "writer",
+        "members": [
+          "writer",
+          "review",
+          "route"
+        ],
+        "exit": "verify",
+        "score": "review.score",
+        "maxIterations": 3,
+        "maxStalled": 3,
+        "context": {
+          "mode": "feedback"
+        },
+        "onLimit": "review_required",
+        "returns": {
+          "revise": {
+            "from": "route",
+            "to": "writer",
+            "carry": {
+              "candidate": "writer.draft",
+              "comments": "review.feedback"
+            }
+          }
+        }
+      }
+    }
+  }
+}

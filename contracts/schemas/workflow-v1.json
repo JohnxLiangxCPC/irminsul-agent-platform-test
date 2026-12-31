@@ -246,6 +246,18 @@
       "oneOf": [
         {
           "type": "object", "additionalProperties": false,
+          "required": ["kind", "version", "digest", "input", "fields", "next"],
+          "properties": {
+            "kind": {"const": "subWorkflow"},
+            "version": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+            "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "input": {"$ref": "#/$defs/input"},
+            "fields": {"$ref": "#/$defs/fields"},
+            "next": {"$ref": "#/$defs/id"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
           "required": ["kind", "branches", "merge", "next"],
           "properties": {
             "kind": {"const": "parallel"},

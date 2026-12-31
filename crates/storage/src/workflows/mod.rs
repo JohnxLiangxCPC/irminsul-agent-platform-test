@@ -1,6 +1,8 @@
 //! A single locked run is the unit of serialization. Never hold the
 //! transaction across gateway I/O. Only the workflow login can see these rows.
 mod approvals;
+mod children;
+pub use children::Child;
 mod delivery;
 mod triggers;
 pub use approvals::*;
@@ -37,6 +39,13 @@ pub struct Version {
 
 #[derive(sqlx::FromRow)]
 pub struct Run {
+    pub depth: i32,
+    pub root_task: String,
+    pub root_version: Uuid,
+    pub child_run: Option<Uuid>,
+    pub attempt_cap: Option<i32>,
+    pub token_cap: Option<i32>,
+    pub cost_cap: Option<i64>,
     pub parallel: bool,
     pub release_pin: Option<Json<ReleasePin>>,
     pub run_id: Uuid,
@@ -294,7 +303,11 @@ impl Store {
             id
         } else {
             let due=sqlx::query_scalar("SELECT run_id FROM irminsul.workflow_runs
-                WHERE (release_id IS NOT NULL)=$1 AND state IN ('ready','running','retry_wait','waiting') AND (least(due,deadline)<=clock_timestamp()
+                WHERE (release_id IS NOT NULL)=$1
+                AND NOT EXISTS (SELECT FROM irminsul.workflow_runs child
+                   WHERE child.parent_run=workflow_runs.run_id AND child.parent_visit=workflow_runs.visit_id
+                   AND child.state IN ('ready','running','waiting','retry_wait'))
+                AND state IN ('ready','running','retry_wait','waiting') AND (least(due,deadline)<=clock_timestamp()
                   OR (state='waiting' AND EXISTS (SELECT FROM irminsul.workflow_responses d
                       WHERE d.run_id=workflow_runs.run_id AND d.visit_id=workflow_runs.visit_id))
                   OR EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
@@ -304,7 +317,9 @@ impl Store {
             let Some(id) = due else { return Ok(None) };
             id
         };
-        Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,coalesce(a.gateway='parallel',false) AS parallel,
+        Ok(sqlx::query_as("SELECT r.*,s.node,s.operation_id,s.iteration,c.cursor,
+            coalesce(root.task_id,r.task_id) AS root_task,coalesce(root.version_id,r.version_id) AS root_version,
+            child.run_id AS child_run,coalesce(a.gateway='parallel',false) AS parallel,
             EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
                 WHERE b.candidate=r.version_id AND b.revoked) AS skill_revoked,
             floor(extract(epoch FROM (r.deadline-clock_timestamp()))*1000)::bigint AS remaining_ms,
@@ -314,6 +329,8 @@ impl Store {
             a.reserved_tokens,a.reserved_cost
             FROM irminsul.workflow_runs r JOIN irminsul.workflow_steps s USING(tenant_id,project_id,run_id,visit_id)
             JOIN irminsul.workflow_checkpoints c USING(tenant_id,project_id,run_id,revision,visit_id)
+            LEFT JOIN irminsul.workflow_runs root ON root.run_id=r.root_run
+            LEFT JOIN irminsul.workflow_runs child ON child.parent_run=r.run_id AND child.parent_visit=r.visit_id
             LEFT JOIN irminsul.workflow_attempts a ON a.run_id=r.run_id AND a.attempt_id=r.fence
             WHERE r.run_id=$1").bind(id).fetch_optional(&mut *self.0.tx).await?)
     }

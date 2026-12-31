@@ -72,7 +72,14 @@ fn charge(call: &Call, input: &Value, context: &Value) -> Result<Usage, workflow
     })
 }
 
+pub(super) struct ChildPlan {
+    pub version: Uuid,
+    pub digest: String,
+    pub limits: workflow::Limits,
+}
+
 pub(super) struct Plan {
+    pub child: Option<ChildPlan>,
     pub branches: Vec<BranchPlan>,
     pub approval: Option<String>,
     pub next: Transition,
@@ -85,11 +92,7 @@ pub(super) struct Plan {
 }
 
 fn region(s: &Snapshot, id: &str) -> Option<String> {
-    s.graph()
-        .loops
-        .iter()
-        .find(|(_, r)| r.members.contains(id))
-        .map(|(name, _)| name.clone())
+    s.graph().region(id).map(str::to_owned)
 }
 
 impl Plan {
@@ -105,6 +108,7 @@ impl Plan {
         use workflow::Error;
         let node = s.graph().nodes.get(&r.node).ok_or(Error::Path)?;
         let mut p = Self {
+            child: None,
             branches: vec![],
             approval: None,
             next: Transition::stop(r, "ready", "next"),
@@ -181,6 +185,16 @@ impl Plan {
                 p.next.output = Some(json!({}));
             }
             Node::HumanApproval { .. } if returned.is_none() => {}
+            Node::SubWorkflow {
+                version, digest, ..
+            } => {
+                p.input = json!(s.map(&r.node, path)?);
+                p.child = Some(ChildPlan {
+                    version: *version,
+                    digest: digest.clone(),
+                    limits: b.deployment.limits,
+                });
+            }
             Node::Parallel { branches, .. } => {
                 let inputs = s.fork(&r.node, path)?;
                 for (name, branch) in branches {
@@ -374,6 +388,17 @@ impl Plan {
                             }
                         });
                         cursor.path.truncate(ret.keep);
+                        // An outer return begins a fresh inner invocation. Previous
+                        // visits remain in the journal, never in the new working set.
+                        let outer = &s.graph().loops[ret.region];
+                        for (key, inner) in &s.graph().loops {
+                            if key != ret.region && inner.members.is_subset(&outer.members) {
+                                cursor.counters.remove(key);
+                                for edge in inner.returns.keys() {
+                                    cursor.history.remove(edge);
+                                }
+                            }
+                        }
                         cursor.counters.insert(ret.region.into(), ret.counter);
                         target = Some(ret.to);
                     }

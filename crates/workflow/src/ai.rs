@@ -52,11 +52,7 @@ pub(super) fn validate(graph: &Graph, parents: &Links, dominates: &Links) -> Res
             return Err(Error::AiDecision);
         }
         gates.insert(gate);
-        let region = graph
-            .loops
-            .values()
-            .find(|r| r.members.contains(id))
-            .ok_or(Error::Region)?;
+        let region = &graph.loops[graph.region(id).ok_or(Error::Region)?];
         let target = |name: &str| region.returns.get(name).map(|e| &e.to).ok_or(Error::Region);
         let (writer, research) = (target(revise)?, target(research)?);
         if writer == research

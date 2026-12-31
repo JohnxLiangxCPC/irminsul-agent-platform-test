@@ -94,7 +94,7 @@ impl Gateways for Double {
         if let Some(f) = self.faults.lock().unwrap().pop_front() {
             return f;
         }
-        if r.node == "review" {
+        if r.node == "review" || r.node == "verify" {
             let score = self
                 .scores
                 .lock()
@@ -303,6 +303,8 @@ async fn private_pr_branches_and_signed_control(owner: PgPool) {
 #[path = "runs/loops.rs"]
 mod loops;
 
+#[path = "runs/nested.rs"]
+mod nested;
 #[path = "runs/parallel.rs"]
 mod parallel;
 

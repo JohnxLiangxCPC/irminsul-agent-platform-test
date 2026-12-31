@@ -9,6 +9,7 @@ import {
   Sparkles,
   UserCheck,
   FileSearch,
+  Workflow,
   Split,
   Timer,
   ClipboardCheck,
@@ -54,6 +55,7 @@ export const icons = {
   mcpRead: Wrench,
   specialist: FileSearch,
   parallel: Split,
+  subWorkflow: Workflow,
 };
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
@@ -157,25 +159,35 @@ function Diagram({
             </marker>
           ))}
         </defs>
-        {Object.entries(g.loops ?? {}).map(([key, loop]) => {
-          const ys = loop?.members.flatMap((k) => (pos.has(k) ? [pos.get(k)!.y] : [])) ?? [];
-          return ys.length ? (
-            <rect
-              key={key}
-              x="13"
-              y={Math.min(...ys) - 44}
-              rx="19"
-              width={width - 26}
-              height={Math.max(...ys) - Math.min(...ys) + 88}
-              class={loop === activeLoop ? "wf-region current" : "wf-region"}
-            />
-          ) : null;
-        })}
+        {Object.entries(g.loops ?? {})
+          .sort(([, a], [, b]) => (b?.members.length ?? 0) - (a?.members.length ?? 0))
+          .map(([key, loop]) => {
+            const inset =
+              loop &&
+              Object.values(g.loops ?? {}).some(
+                (other) => other !== loop && other?.members.includes(loop.entry),
+              )
+                ? 29
+                : 13;
+            const ys = loop?.members.flatMap((k) => (pos.has(k) ? [pos.get(k)!.y] : [])) ?? [];
+            return ys.length ? (
+              <rect
+                key={key}
+                x={inset}
+                y={Math.min(...ys) - 44}
+                rx="19"
+                width={width - inset * 2}
+                height={Math.max(...ys) - Math.min(...ys) + 88}
+                class={loop === activeLoop ? "wf-region current" : "wf-region"}
+              />
+            ) : null;
+          })}
         {links}
         {Array.from(pos).map(([k, { x, y }], i) => {
           const n = g.nodes[k]!,
             Icon = icons[n.kind];
-          const target = wire !== undefined && activeLoop?.members.includes(k) && y < pos.get(id)!.y;
+          const target =
+            wire !== undefined && activeLoop && loopOf(g, k) === activeLoop && y < pos.get(id)!.y;
           return (
             <g
               key={k}
@@ -262,8 +274,9 @@ function Palette({ graph: g, id, change, close }: InspectorProps & { close: () =
             graph.nodes[name] = node(kind, next);
             if ("next" in source && kind !== "output") {
               source.next = name;
-              const loop = loopOf(graph, id);
-              if (loop) loop.members.push(name);
+              for (const loop of Object.values(graph.loops ?? {})) {
+                if (loop?.members.includes(id)) loop.members.push(name);
+              }
             }
           }, name);
           close();

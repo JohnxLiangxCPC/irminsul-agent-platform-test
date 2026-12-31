@@ -132,6 +132,14 @@ impl Dag {
                     }
                     merge.shape(branches)?
                 }
+                Node::SubWorkflow {
+                    version, fields, ..
+                } => {
+                    if version.is_nil() {
+                        return Err(Error::Child);
+                    }
+                    fields.clone()
+                }
                 Node::Input { fields, .. }
                 | Node::Model { fields, .. }
                 | Node::Skill { fields, .. } => fields.clone(),
@@ -237,7 +245,7 @@ impl Dag {
     }
 
     fn regions(&self, graph: &Graph, types: &Shapes) -> Result<(), Error> {
-        let mut assigned = BTreeSet::new();
+        graph.check_nesting()?;
         let mut returns = BTreeMap::new();
         for (id, node) in &graph.nodes {
             for edge in node.edges() {
@@ -248,7 +256,7 @@ impl Dag {
                 }
             }
         }
-        for region in graph.loops.values() {
+        for (region_id, region) in &graph.loops {
             let inside = &region.members;
             if !inside.contains(&region.entry)
                 || inside.contains(&region.exit)
@@ -258,14 +266,12 @@ impl Dag {
                 return Err(Error::Region);
             }
             for id in inside {
-                if !assigned.insert(id)
-                    || matches!(
-                        graph.nodes.get(id),
-                        None | Some(
-                            Node::Output { .. } | Node::HumanReview { .. } | Node::McpWrite { .. }
-                        )
+                if matches!(
+                    graph.nodes.get(id),
+                    None | Some(
+                        Node::Output { .. } | Node::HumanReview { .. } | Node::McpWrite { .. }
                     )
-                {
+                ) {
                     return Err(Error::Region);
                 }
             }
@@ -286,6 +292,8 @@ impl Dag {
             for (name, edge) in &region.returns {
                 if returns.remove(name) != Some(&edge.from)
                     || edge.from == edge.to
+                    || graph.region(&edge.from) != Some(region_id.as_str())
+                    || graph.region(&edge.to) != Some(region_id.as_str())
                     || !inside.contains(&edge.from)
                     || !inside.contains(&edge.to)
                     || !self.dominates[&edge.from].contains(&edge.to)
@@ -399,7 +407,7 @@ impl Field {
             Self::Text { .. } => None,
         }
     }
-    fn fits(&self, dest: &Self) -> bool {
+    pub(crate) fn fits(&self, dest: &Self) -> bool {
         match (self, dest) {
             (Self::Boolean, Self::Boolean) => true,
             (Self::Integer { min, max }, Self::Integer { min: a, max: b }) => min >= a && max <= b,

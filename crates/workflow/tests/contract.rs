@@ -4,6 +4,8 @@ mod ai;
 mod approval;
 #[path = "contract/bindings.rs"]
 mod bindings;
+#[path = "contract/nested.rs"]
+mod nested;
 #[path = "contract/parallel.rs"]
 mod parallel;
 #[path = "contract/reentry.rs"]

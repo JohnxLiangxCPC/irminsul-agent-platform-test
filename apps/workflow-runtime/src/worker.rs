@@ -1,3 +1,4 @@
+mod children;
 mod parallel;
 use super::{
     gateway::{Call, Reply, Request},
@@ -27,7 +28,9 @@ pub(super) fn expired(r: &Run) -> Option<Transition> {
 
 impl<G: Gateways> Runtime<G> {
     pub(super) async fn stop(&self, mut db: Store, r: &Run, t: Transition) -> Result<(), Error> {
-        let operations = if r.parallel {
+        let operations = if r.child_run.is_some() {
+            db.stop_descendants(r, t.state, t.reason).await?
+        } else if r.parallel {
             db.pending_operations(r).await?
         } else if r.fence.is_some() {
             vec![r.operation_id]
@@ -99,6 +102,9 @@ impl<G: Gateways> Runtime<G> {
                 return Ok(true);
             }
         };
+        if let Some(child) = p.child.take() {
+            return self.invoke(db, &r, p, child).await.map(|()| true);
+        }
         if r.state == "waiting" {
             // A resume consumes the original visit, without another attempt.
             db.advance(&r, p.next).await?;
@@ -187,12 +193,20 @@ impl<G: Gateways> Runtime<G> {
             cost_limit: p.reserve.cost,
         };
         let window = current.remaining_ms.min(current.lease_ms).min(25_000);
-        let reply = tokio::time::timeout(
+        let pending = tokio::time::timeout(
             Duration::from_millis(window as u64),
             self.gateway.dispatch(request),
-        )
-        .await
-        .unwrap_or(Reply::Unknown);
+        );
+        tokio::pin!(pending);
+        let reply = loop {
+            tokio::select! {
+                result=&mut pending=>break result.unwrap_or(Reply::Unknown),
+                _=tokio::time::sleep(Duration::from_millis(200)), if current.depth>0=>{
+                    let Some((db,_,_))=self.fenced(&r,attempt).await? else{return Ok(true)};
+                    db.commit().await?;
+                }
+            }
+        };
         let Some((mut db, current, s)) = self.fenced(&r, attempt).await? else {
             return Ok(true);
         };
@@ -218,9 +232,17 @@ impl<G: Gateways> Runtime<G> {
     }
 
     async fn plan(&self, db: &mut Store, r: &Run) -> Result<Plan, Error> {
-        let (s, b, skills) = self
+        let (s, mut b, skills) = self
             .restore_bound(db, r.version_id, &r.subject, true, r.release())
             .await?;
+        if let (Some(attempts), Some(tokens), Some(cost)) = (r.attempt_cap, r.token_cap, r.cost_cap)
+        {
+            let limits = &mut b.deployment.limits;
+            limits.max_attempts = limits.max_attempts.min(attempts as u32);
+            limits.max_tokens = limits.max_tokens.min(tokens as u32);
+            limits.max_cost_units =
+                Some(limits.max_cost_units.unwrap_or_default().min(cost as u32));
+        }
         let cursor: Cursor =
             serde_json::from_value(r.cursor.clone()).map_err(|_| Error::NotFound)?;
         let mut local = Local::default();
@@ -270,7 +292,9 @@ impl<G: Gateways> Runtime<G> {
             db.commit().await?;
             return Ok(None);
         }
-        if (current.parallel || current.child_task.is_some()) && db.cancelled(&current).await? {
+        if (current.depth > 0 || current.parallel || current.child_task.is_some())
+            && db.cancelled(&current).await?
+        {
             self.stop(
                 db,
                 &current,

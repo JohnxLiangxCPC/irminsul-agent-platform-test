@@ -13,6 +13,7 @@ import type {
 import approvalGuide from "../../../../spec/fixtures/workflows/approval-guide.json";
 import aiGuide from "../../../../spec/fixtures/workflows/ai-guide.json";
 import guide from "../../../../spec/fixtures/workflows/revise-guide.json";
+import nested from "../../../../spec/fixtures/workflows/nested-guide.json";
 import parallel from "../../../../spec/fixtures/workflows/parallel-pr.json";
 import specialist from "../../../../spec/fixtures/workflows/pr-specialist.json";
 import pr from "../../../../spec/fixtures/workflows/pr-risk.json";
@@ -28,6 +29,7 @@ export const kinds: Record<Kind, string> = {
   skill: "Skill",
   mcpRead: "唯讀工具",
   parallel: "平行分支",
+  subWorkflow: "子工作流",
   specialist: "專家代理",
   map: "欄位對應",
   condition: "條件",
@@ -42,6 +44,9 @@ export const kinds: Record<Kind, string> = {
 export const titles: Record<string, string> = {
   start: "接收輸入",
   gather: "彙整審查資料",
+  delegate: "執行子工作流",
+  verify: "檢查發布準備",
+  release: "發布條件判斷",
   research: "研究需求",
   writer: "撰寫草稿",
   review: "審查與評分",
@@ -63,6 +68,21 @@ export const validId = (s: string) =>
   /^[a-z][a-zA-Z0-9_-]{0,63}$/.test(s) &&
   !["constructor", "prototype", "toString", "valueOf", "hasOwnProperty"].includes(s);
 export const starter = (name: string) => {
+  if (name === "nested-guide") return structuredClone(nested) as Workflow;
+  if (name === "guide-parent") {
+    const parent = structuredClone(nested) as Workflow;
+    parent.metadata.name = name;
+    parent.spec = {
+      entry: "start",
+      output: parent.spec.output,
+      nodes: {
+        start: { kind: "input", fields: { brief: { type: "text", maxBytes: 1024 } }, next: "delegate" },
+        delegate: node("subWorkflow", "done"),
+        done: { kind: "output", input: { draft: { from: "delegate.draft" } } },
+      },
+    };
+    return parent;
+  }
   if (name === "parallel-pr") return structuredClone(parallel) as Workflow;
   return structuredClone(
     name === "pr-specialist"
@@ -117,7 +137,10 @@ export function forward(n: Node) {
   return "next" in n ? [n.next] : decisions(n).flatMap(([, edge]) => ("next" in edge ? [edge.next] : []));
 }
 export function loopOf(g: Graph, id: string) {
-  return Object.values(g.loops ?? {}).find((loop): loop is Loop => !!loop && loop.members.includes(id));
+  return Object.values(g.loops ?? {})
+    .filter((loop): loop is Loop => !!loop && loop.members.includes(id))
+    .sort((a, b) => a.members.length - b.members.length)
+    .at(0);
 }
 export function destination(g: Graph, id: string, e: Edge) {
   if ("next" in e) return e.next;
@@ -218,6 +241,15 @@ export function convertDecision(g: Graph, id: string): Graph | undefined {
 export function node(kind: PaletteKind, next: string): Node {
   const input = { text: { from: "start.text" } };
   switch (kind) {
+    case "subWorkflow":
+      return {
+        kind,
+        version: "",
+        digest: "",
+        input: { brief: { from: "start.brief" } },
+        fields: { draft: { type: "text", maxBytes: 4096 } },
+        next,
+      };
     case "parallel":
       return { ...structuredClone(parallel.spec.nodes.gather), next } as Node;
     case "wait":
@@ -321,6 +353,7 @@ export function problem(g: Graph): string | undefined {
       )
         return label + "核准後僅可寫入測試目標，退回需使用回饋模式";
     }
+    if (n.kind === "subWorkflow" && (!n.version || !n.digest)) return label + "請先選擇已註冊的私有版本";
     if (n.kind === "parallel") {
       const names = Object.keys(n.branches),
         refs = paths(g, id),
@@ -405,7 +438,7 @@ export function problem(g: Graph): string | undefined {
       if (!("reenter" in e)) continue;
       const loop = loopOf(g, id),
         back = loop?.returns[e.reenter];
-      if (!back || !loop || !loop.members.includes(back.to) || !Object.hasOwn(g.nodes, back.to))
+      if (!back || !loop || loopOf(g, back.to) !== loop || !Object.hasOwn(g.nodes, back.to))
         return label + "返回目標必須位於迴圈內";
       if (
         loop.context?.mode !== "reset" &&
@@ -419,6 +452,7 @@ export function problem(g: Graph): string | undefined {
 }
 export const diagnostics: Record<string, string> = {
   "invalid AI decision contract or review gate": "請確認審查輸出結構、四條決策路由及人工審查出口。",
+  "invalid or unavailable child workflow": "請確認子工作流的固定版本、欄位、授權與呼叫深度。",
   "invalid parallel branch or merge": "請檢查分支欄位，並為每個分支指定合併來源。",
   "invalid workflow document": "請檢查節點名稱、必要欄位、結構與數值上限。",
   "inline credentials and URLs are prohibited": "內容不能含有憑證或網址。",

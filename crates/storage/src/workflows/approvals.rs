@@ -99,7 +99,7 @@ impl Store {
             "SELECT EXISTS(SELECT FROM irminsul.workflow_preview_stops
             WHERE task_id::text=$1 AND author=$2)",
         )
-        .bind(&r.task_id)
+        .bind(&r.root_task)
         .bind(&r.subject)
         .fetch_one(&mut *self.0.tx)
         .await?)

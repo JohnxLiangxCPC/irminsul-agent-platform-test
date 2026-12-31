@@ -15,6 +15,8 @@ use workflow_runtime::{Runtime, gateway::Sandbox};
 
 #[path = "studio/approvals.rs"]
 mod approvals;
+#[path = "studio/nested.rs"]
+mod nested;
 #[path = "studio/skills.rs"]
 mod skills;
 #[path = "studio/specialist.rs"]
@@ -335,12 +337,14 @@ async fn studio_browser_workflows(owner: PgPool) {
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
     assert!(status.success());
-    let runs: (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*),count(*) FILTER(WHERE state='cancelled'),
+    let runs: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER(WHERE depth=0),
+        count(*) FILTER(WHERE depth=1 AND state='succeeded' AND parent_run=root_run),
+        count(*) FILTER(WHERE state='cancelled'),
         count(*) FILTER(WHERE subject <> 'author') FROM irminsul.workflow_runs",
     )
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (23, 1, 0));
+    assert_eq!(runs, (24, 1, 1, 0));
 }

@@ -111,6 +111,13 @@ impl<G: Gateways> Runtime<G> {
         if s.digest() != c.digest || (s.delegates() && !db.can_delegate(&c.author).await?) {
             return Ok(false);
         }
+        match self.check_children(db, &s, &c.author).await {
+            Ok(()) => {}
+            Err(
+                Error::CorruptVersion | Error::Forbidden | Error::NotFound | Error::Definition(_),
+            ) => return Ok(false),
+            Err(e) => return Err(e),
+        }
         // Each simulated private node restores the exact image against its
         // own fixture configuration before this registration is acknowledged.
         let portable = portable(&s);
@@ -246,6 +253,9 @@ impl<G: Gateways> Runtime<G> {
         };
         let mut activity = json!({"revision":r.revision,"visits":db.history(&r).await?,
             "limits":b.deployment.limits,"remainingMs":r.remaining_ms.max(0)});
+        if snapshot.graph().calls_workflow() {
+            activity["children"] = json!(db.child_history(&r).await?);
+        }
         if let TaskStatus::Completed(text) = answer {
             let result = json!(
                 snapshot

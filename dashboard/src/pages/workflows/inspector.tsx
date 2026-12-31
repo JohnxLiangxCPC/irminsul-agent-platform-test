@@ -1,3 +1,4 @@
+import { ChildWorkflow } from "./child";
 import { Parallel } from "./parallel";
 import { ShieldCheck, Trash2 } from "lucide-preact";
 import type { SkillPin, Node } from "@irminsul/sdk/studio";
@@ -183,6 +184,7 @@ export function Inspector(props: SkillProps & { wire: (i: number) => void }) {
             <p>核准僅適用於本次草稿。退回時會把意見交給撰寫節點並重新評分。拒絕或逾時將結束流程。</p>
           </>
         )}
+        {n.kind === "subWorkflow" && <ChildWorkflow {...props} node={n} />}
         {n.kind === "parallel" && <Parallel {...props} node={n} />}
         {n.kind === "specialist" && (
           <>

@@ -1128,6 +1128,23 @@ components:
                 maxTokens: { type: integer }
                 maxCostUnits: { type: integer }
             visits: { type: array, maxItems: 201, items: { $ref: '#/components/schemas/WorkflowVisit' } }
+            children:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                required: [run, parent, parentVisit, version, depth, state, attempts, tokens, cost, visits]
+                properties:
+                  run: { type: string, format: uuid }
+                  parent: { type: string, format: uuid }
+                  parentVisit: { type: string, format: uuid }
+                  version: { type: string, format: uuid }
+                  depth: { type: integer, minimum: 1, maximum: 2 }
+                  state: { type: string }
+                  attempts: { type: integer }
+                  tokens: { type: integer }
+                  cost: { type: integer }
+                  visits: { type: array, maxItems: 201, items: { $ref: '#/components/schemas/WorkflowVisit' } }
     WorkflowVisit:
       type: object
       required: [node, visit, iteration, revision, state, attempts, tokens, cost, operation]

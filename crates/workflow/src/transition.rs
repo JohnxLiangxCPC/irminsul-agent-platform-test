@@ -222,7 +222,8 @@ impl Snapshot {
         counter: Counter,
     ) -> Result<Decision<'_>, Error> {
         let node = self.path(id, path)?;
-        if let Some(region) = self.graph().loops.values().find(|r| r.members.contains(id)) {
+        if let Some(name) = self.graph().region(id) {
+            let region = &self.graph().loops[name];
             if !(1..=region.max_iterations).contains(&counter.iteration)
                 || counter.stalled >= region.max_stalled
                 || counter.stalled > counter.iteration.saturating_sub(2)

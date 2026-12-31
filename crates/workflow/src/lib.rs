@@ -5,6 +5,7 @@ mod binding;
 pub mod fixture;
 mod graph;
 mod json;
+mod nested;
 mod parallel;
 mod skills;
 mod specialist;
@@ -34,6 +35,8 @@ static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
 /// Stable diagnostics without author text, tool arguments or model output.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("invalid or unavailable child workflow")]
+    Child,
     #[error("invalid parallel branch or merge")]
     Parallel,
     #[error("invalid or unavailable Skill release")]
@@ -157,7 +160,8 @@ fn compile_document(
         .spec
         .nodes
         .values()
-        .any(|n| matches!(n, Node::Parallel { .. }))
+        .any(|n| matches!(n, Node::Parallel { .. } | Node::SubWorkflow { .. }))
+        || document.spec.nested()
     {
         content["runtimeCompatibility"] = json!("irminsul-workflow/v2");
     }

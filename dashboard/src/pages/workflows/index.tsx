@@ -17,6 +17,8 @@ const pages = [
 const templates: Record<string, string> = {
   "revise-guide": "指南修訂迴圈",
   "pr-risk": "PR 風險分流",
+  "nested-guide": "指南雙層迴圈",
+  "guide-parent": "委派指南修訂",
   "parallel-pr": "PR 平行審查",
   "pr-specialist": "PR 專家審查",
   "ai-guide": "AI 指南審查",
@@ -24,6 +26,7 @@ const templates: Record<string, string> = {
 };
 function initial(name: string) {
   const nodes = starter(name).spec.nodes;
+  if (nodes.delegate) return "delegate";
   return nodes.route ? "route" : nodes.check ? "check" : nodes.gather ? "gather" : "start";
 }
 
@@ -96,13 +99,14 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
     setRows(data);
     setBlocked(false);
     if (!saved) {
-      setDoc(starter(name));
-      select(initial(name));
+      const template = starter(name);
+      setDoc(template);
+      select((current) => (Object.hasOwn(template.spec.nodes, current) ? current : initial(name)));
       setValid("");
       saveKey.current = crypto.randomUUID();
     } else {
       setDoc(saved);
-      if (!Object.hasOwn(saved.spec.nodes, selected)) select(saved.spec.entry);
+      select((current) => (Object.hasOwn(saved.spec.nodes, current) ? current : saved.spec.entry));
       setValid(data[0].digest);
     }
     setWire(undefined);
@@ -170,7 +174,11 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
       return;
     }
     const order = layers(graph).flat();
-    if (!loopOf(graph, selected)?.members.includes(k) || order.indexOf(k) >= order.indexOf(selected)) {
+    if (
+      !loopOf(graph, selected) ||
+      loopOf(graph, selected) !== loopOf(graph, k) ||
+      order.indexOf(k) >= order.indexOf(selected)
+    ) {
       setError("請選擇同一迴圈內較早的節點。");
       return;
     }
@@ -287,7 +295,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
       </div>
       {(error || issue) && <p role="alert">{error || issue}</p>}
       {page === 0 && (
-        <fieldset disabled={busy} class="wf-editor">
+        <fieldset disabled={busy} aria-disabled={busy} class="wf-editor">
           <Canvas
             {...props}
             pick={pick}

@@ -218,6 +218,9 @@ impl Gateways for Sandbox {
                         }
                         answer
                     }
+                    "verify" => {
+                        json!({"score":if r.iteration==1 && r.scenario!="pass" {65}else{95},"feedback":"Check the release notes."})
+                    }
                     "review" => {
                         json!({"score":scores.get(r.iteration as usize-1).copied().unwrap_or(95),"feedback":"Verify rollback."})
                     }

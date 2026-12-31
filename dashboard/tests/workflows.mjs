@@ -56,12 +56,41 @@ async function register() {
   await shown("已註冊");
   await click("私有測試");
 }
-async function run(scenario, phase) {
+async function run(scenario, phase, timeout = 10000) {
   await field("測試情境").selectOption(scenario);
   const previous = page.url();
   await click("開始私有測試");
   await page.waitForURL((url) => url.href !== previous);
-  await history.locator('[data-phase="' + phase + '"]').waitFor();
+  await history.locator('[data-phase="' + phase + '"]').waitFor({ timeout });
+}
+async function nested() {
+  await page.setViewportSize({ width: 1360, height: 960 });
+  await field("切換流程").selectOption("nested-guide");
+  await click("節點 分數路由");
+  await shown("迴圈與返回內容 · 3 輪");
+  await click("節點 發布條件判斷");
+  await shown("迴圈與返回內容 · 2 輪");
+  await shot("nested");
+  await save();
+  await register();
+  await field("切換流程").selectOption("guide-parent");
+  await click("節點 執行子工作流");
+  await click("載入私有版本");
+  await click("固定 v1");
+  await shot("child");
+  await save();
+  await register();
+  // Two outer passes with three drafts each and a final parent checkpoint.
+  await run("default", "succeeded", 30000);
+  await shown("Recovery guide 3");
+  const child = history.locator(".wf-visit details").filter({ hasText: "第 1 層子工作流 · succeeded" });
+  await child.locator("summary").click();
+  assert.equal(await child.getByText("返回 撰寫草稿", { exact: true }).count(), 4);
+  assert.equal(await child.getByText("返回 研究需求", { exact: true }).count(), 1);
+  assert.match(await child.innerText(), /父造訪 [0-9a-f-]{36}/);
+  assert.match(await child.innerText(), /回執 [0-9a-f-]{36}/);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("child-mobile");
 }
 async function parallel() {
   await page.setViewportSize({ width: 1360, height: 960 });
@@ -387,12 +416,13 @@ try {
   await approvals();
   await specialist();
   await parallel();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 23);
+  await nested();
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 24);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, 23 private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, 24 private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

@@ -38,6 +38,9 @@ impl<G: Gateways> Ingress for Private<G> {
             Ok(pair) => pair,
             Err(e) => return Err(deny(db, m.version_id, failure(e)).await),
         };
+        if let Err(e) = self.0.check_children(&mut db, &s, &m.subject).await {
+            return Err(deny(db, m.version_id, failure(e)).await);
+        }
         let entry = &s.graph().entry;
         let Ok(input) = s.result(entry, m.input.as_bytes()) else {
             return Err(deny(db, m.version_id, Failure::InvalidRequest).await);
@@ -84,7 +87,8 @@ impl<G: Gateways> Ingress for Private<G> {
             .await
             .map_err(failure)?
             .filter(|r| {
-                r.release() == m.release.as_ref()
+                r.depth == 0
+                    && r.release() == m.release.as_ref()
                     && r.subject == m.subject
                     && r.task_id == m.platform_task_id
                     && r.version_id == m.version_id

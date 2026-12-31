@@ -53,17 +53,24 @@ async fn compile(db: &mut Editor, raw: &[u8], freezing: bool) -> Result<Snapshot
         .resolve(&draft.selectors()?, freezing)
         .await
         .map_err(|_| workflow::Error::Skill)?;
-    draft
-        .compile(
-            &Environment {
-                scope: &auth.catalog.scope,
-                catalog: &auth.catalog,
-                schemas: &auth.schemas,
-                policy: &auth.policy,
-            },
-            &releases,
-        )
-        .map(|pair| pair.0)
+    let env = Environment {
+        scope: &auth.catalog.scope,
+        catalog: &auth.catalog,
+        schemas: &auth.schemas,
+        policy: &auth.policy,
+    };
+    let (snapshot, _) = draft.compile(&env, &releases)?;
+    let mut loaded = std::collections::BTreeMap::new();
+    while let Some(id) = snapshot.next_child(&loaded)? {
+        let doc = db
+            .authorized(id)
+            .await
+            .map_err(|_| workflow::Error::Child)?;
+        let (child, _) = workflow::compile(doc.to_string().as_bytes(), &env)
+            .map_err(|_| workflow::Error::Child)?;
+        loaded.insert(id, child);
+    }
+    Ok(snapshot)
 }
 
 fn operation(headers: &HeaderMap) -> Result<Uuid, StatusCode> {

@@ -97,6 +97,13 @@ pub enum Source {
     rename_all_fields = "camelCase"
 )]
 pub enum Node {
+    SubWorkflow {
+        version: contracts::Uuid,
+        digest: String,
+        input: Input,
+        fields: Fields,
+        next: String,
+    },
     Parallel {
         branches: BTreeMap<String, Branch>,
         merge: Merge,
@@ -334,6 +341,7 @@ impl Node {
     pub fn next(&self) -> Option<&str> {
         match self {
             Self::Input { next, .. }
+            | Self::SubWorkflow { next, .. }
             | Self::Parallel { next, .. }
             | Self::Map { next, .. }
             | Self::Model { next, .. }
@@ -350,6 +358,7 @@ impl Node {
     pub fn input(&self) -> Option<&Input> {
         match self {
             Self::Map { input, .. }
+            | Self::SubWorkflow { input, .. }
             | Self::Model { input, .. }
             | Self::Skill { input, .. }
             | Self::HumanApproval { input, .. }
