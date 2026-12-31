@@ -26,6 +26,8 @@ enum Command {
     },
     /// Serve the isolated Portal Compose fixture from its mounted secret.
     PortalFixture,
+    /// Serve the isolated, single-trigger webhook fixture.
+    Webhook,
     /// Serve the Irminsul HTTP API.
     Serve {
         /// Numeric listen address. Use port 0 for an available port.
@@ -90,6 +92,10 @@ async fn main() -> io::Result<()> {
                 profile::container(site).await.map_err(io::Error::other)?,
             )
         }
+        Command::Webhook => (
+            SocketAddr::from(([0, 0, 0, 0], 8332)),
+            api::webhook::container().await.map_err(io::Error::other)?,
+        ),
         Command::PortalFixture => (
             SocketAddr::from(([0, 0, 0, 0], 8322)),
             profile::router()

@@ -60,6 +60,7 @@ impl<G: Gateways> Ingress for Private<G> {
             .await
         {
             Ok(id) => id,
+            Err(Error::Forbidden) => return Err(deny(db, m.version_id, Failure::Forbidden).await),
             Err(Error::Conflict) => return Err(deny(db, m.version_id, Failure::Conflict).await),
             Err(e) => return Err(failure(e)),
         };

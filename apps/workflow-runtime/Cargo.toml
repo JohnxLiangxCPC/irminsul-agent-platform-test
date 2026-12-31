@@ -19,5 +19,6 @@ tower = { version = "0.5", features = ["util"] }
 workflow = { path = "../../crates/workflow" }
 
 [dev-dependencies]
+base64 = "0.22"
 api = { path = "../api" }
 tokio = { version = "1", features = ["process"] }

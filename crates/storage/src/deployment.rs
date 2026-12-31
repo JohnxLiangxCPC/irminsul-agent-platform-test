@@ -41,7 +41,8 @@ fn validate(role: &str) -> Result<()> {
     setting("BOUNDARY", "fixture").map_err(|_| "external adapters are unverified")?;
     let mode = env::var("IRMINSUL_MODE").unwrap_or_default();
     let selected = match mode.as_str() {
-        "development" | "full" => role != "workflow",
+        "development" | "full" => !matches!(role, "workflow" | "scheduler" | "webhook"),
+        "scheduler" | "webhook" => role == mode,
         "workflow" => role == "workflow",
         "portal" => role == "portal",
         "studio" => matches!(role, "app" | "publisher"),
@@ -70,7 +71,7 @@ fn validate(role: &str) -> Result<()> {
             setting("LLM_URL", "http://mock-gateway:8402")?;
             setting("MCP_URL", "http://mock-gateway:8403")?;
         }
-        "migrator" | "workflow" => (),
+        "migrator" | "workflow" | "scheduler" | "webhook" => (),
         _ => return Err("unknown database role"),
     }
     Ok(())

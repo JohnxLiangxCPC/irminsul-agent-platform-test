@@ -17,6 +17,8 @@ use workflow_runtime::{Runtime, gateway::Sandbox};
 mod approvals;
 #[path = "studio/skills.rs"]
 mod skills;
+#[path = "studio/triggers.rs"]
+mod triggers;
 
 const KEY: [u8; 32] = [78; 32];
 const ROOT: &str = "/api/v1/workflows";
@@ -31,6 +33,8 @@ struct Harness {
 impl Harness {
     async fn new(owner: &PgPool) -> Self {
         sqlx::raw_sql("INSERT INTO irminsul.project_roles VALUES
+            ('demo','review','author','workflow_trigger'),
+            ('demo','review','workflow-scheduler','scheduler'), ('demo','review','workflow-webhook','webhook'),
             ('demo','review','author','workflow_approver'),
             ('demo','review','author','author'),('demo','review','alice','author'),
             ('demo','review','workflow-runtime','workflow'),

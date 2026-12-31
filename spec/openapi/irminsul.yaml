@@ -67,6 +67,71 @@ paths:
                 required: [candidate]
                 properties:
                   candidate: { type: string, format: uuid }
+  /api/v1/workflows/candidates/{id}/triggers:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      operationId: listWorkflowTriggers
+      responses:
+        '200':
+          description: Own triggers for this private version with the latest task status
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/WorkflowTrigger' } }
+    post:
+      operationId: createWorkflowTrigger
+      parameters:
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [kind]
+                  additionalProperties: false
+                  properties:
+                    kind: { type: string, enum: [webhook] }
+                - type: object
+                  required: [kind, time, zone, missed, input]
+                  additionalProperties: false
+                  properties:
+                    kind: { type: string, enum: [daily] }
+                    time: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+                    zone: { type: string, description: UTC or a named IANA time zone }
+                    missed: { type: string, enum: [skip, latest] }
+                    input: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Configured trigger ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string, format: uuid }
+        '400': { description: Invalid schedule or key }
+        '409': { description: Key bound to another configuration }
+        '422': { description: Invalid configuration or workflow input }
+  /api/v1/workflows/candidates/{id}/triggers/{trigger}:
+    delete:
+      operationId: disableWorkflowTrigger
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: trigger, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Disabled for future admissions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [disabled]
+                properties:
+                  disabled: { type: boolean }
+        '409': { description: Trigger unavailable or already disabled }
   /api/v1/workflows/candidates/{id}/tests:
     post:
       operationId: testWorkflow
@@ -1015,6 +1080,19 @@ components:
         candidate: { type: [string, 'null'] }
         state: { type: [string, 'null'], enum: [pending, registered, refused, null] }
         skill_pins: { type: array, maxItems: 64, items: { $ref: '#/components/schemas/SkillPin' } }
+    WorkflowTrigger:
+      type: object
+      required: [id, kind, enabled]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [daily, webhook] }
+        enabled: { type: boolean }
+        time: { type: string }
+        zone: { type: string }
+        missed: { type: string, enum: [skip, latest] }
+        due: { type: string, format: date-time }
+        state: { type: string, enum: [pending, denied, submitted, queued, working, succeeded, failed, review_required, cancelled, timed_out, rejected] }
+        task: { type: string, format: uuid }
     WorkflowPreview:
       type: object
       required: [task_id, candidate, phase, stopping]

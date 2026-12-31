@@ -1,7 +1,11 @@
 //! A single locked run is the unit of serialization. Never hold the
 //! transaction across gateway I/O. Only the workflow login can see these rows.
 mod approvals;
+mod delivery;
+mod triggers;
 pub use approvals::*;
+pub use delivery::TriggerEvent;
+pub use triggers::{Intake, Trigger};
 mod journal;
 mod skills;
 mod studio;
@@ -188,6 +192,7 @@ impl Store {
         if let Some((id, same)) = prior {
             return if same { Ok(id) } else { Err(Error::Conflict) };
         }
+        self.verify_trigger(&a).await?;
         let (run,visit):(Uuid,Uuid)=sqlx::query_as("INSERT INTO irminsul.workflow_runs
             (version_id,subject,task_id,message_id,input,deadline)
             VALUES($1,$2,$3,$4,$5,least(clock_timestamp()+$6::bigint*interval '1 second',to_timestamp($7::bigint)))

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { CircleStop, Play, RefreshCw } from "lucide-preact";
 import * as sdk from "@irminsul/sdk/studio";
 import { Failure } from "../../api/studio";
+import { Triggers } from "./triggers";
 import { ScalarEdit, Select } from "./controls";
 import { title, type Field, type Scalar } from "./model";
 
@@ -266,11 +267,20 @@ export function Trial({
     };
   }, [id, busy, cycle]);
 
+  const values = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, input[k] ?? initial(k, f!)]));
+  function follow(taskId: string) {
+    generation.current++;
+    setView(undefined);
+    setError("");
+    setId(taskId);
+    refresh(cycle + 1);
+    history.replaceState(null, "", "#workflows/" + name + "/" + taskId);
+  }
   async function run() {
     if (!enabled || !head?.candidate || busy) return;
     const body = {
       scenario,
-      input: Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, input[k] ?? initial(k, f!)])),
+      input: values,
     };
     const stamp = JSON.stringify([head.candidate, body]);
     if (operation.current.body !== stamp) operation.current = { body: stamp, key: crypto.randomUUID() };
@@ -285,9 +295,7 @@ export function Trial({
         headers: { "Idempotency-Key": operation.current.key },
       });
       operation.current.body = "";
-      setView(undefined);
-      setId(data.task_id);
-      history.replaceState(null, "", "#workflows/" + name + "/" + data.task_id);
+      follow(data.task_id);
     } catch (e) {
       fail(e);
     } finally {
@@ -366,6 +374,16 @@ export function Trial({
           </button>
         </fieldset>
         {error && <p role="alert">{error}</p>}
+        {enabled && head?.candidate && (
+          <Triggers
+            key={head.candidate}
+            id={head.candidate}
+            input={values}
+            follow={follow}
+            deny={deny}
+            busy={busy}
+          />
+        )}
       </section>
       <section class="card wf-history">
         <div class="wf-inline">

@@ -161,6 +161,23 @@ async function pr() {
   await shot("mobile");
   await register();
   await field("number").fill("123");
+  const toggle = page.getByText("排程與 Webhook", { exact: true });
+  await toggle.click();
+  await field("每日時間").fill("07:45");
+  await field("時區").fill("Asia/Taipei");
+  await field("錯過排程時").selectOption("latest");
+  await click("建立排程");
+  await shown("每日 07:45 · Asia/Taipei");
+  await shown("錯過時只補最近一次 · 已啟用");
+  await click("建立 Webhook");
+  await shown("觸發條件 · 2");
+  assert.match(await page.locator(".wf-triggers code").innerText(), /^\/hooks\/v1\/workflows\/[0-9a-f-]{36}$/);
+  await shot("triggers-mobile");
+  await click("停用 Webhook");
+  await shown("已停用");
+  await click("停用排程");
+  await shown("錯過時只補最近一次 · 已停用");
+  await toggle.click();
   await run("default", "succeeded");
   await shown("manual review required");
   await field("number").fill("124");
@@ -303,10 +320,11 @@ try {
   await decisions();
   await approvals();
   assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 17);
-  assert.equal(sent.filter(([method]) => method === "DELETE").length, 1);
+  assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
+  assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified fixed AI routes, Skill upgrade, human approvals, seventeen private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, seventeen private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

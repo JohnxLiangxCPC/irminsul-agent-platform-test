@@ -6,4 +6,5 @@ pub mod previews;
 pub mod releases;
 pub mod sessions;
 mod skill_drafts;
+pub mod webhook;
 mod workflows;

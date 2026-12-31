@@ -1,0 +1,46 @@
+# Separate, opt-in fixture project. No published ports or runtime credentials.
+services:
+  webhook:
+    profiles: [webhook]
+    image: irminsul/api:0.1.0-dev
+    build:
+      context: ../target/deploy/api
+      target: api
+      args: {VERSION: "0.1.0-dev"}
+    pull_policy: never
+    command: [webhook]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 192m
+    cpus: 1
+    stop_grace_period: 30s
+    environment:
+      IRMINSUL_MODE: webhook
+      BOUNDARY: fixture
+      DB_HOST: postgres
+      OTEL_TRACES_EXPORTER: "none"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+      NO_PROXY: "*"
+      no_proxy: "*"
+    networks: [webhook-db, webhook-sender]
+    secrets: [database, trigger, signing]
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8332; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r proto code rest <&3; test \"$$code\" = 200"]
+      interval: 2s
+      timeout: 4s
+      retries: 12
+      start_period: 40s
+networks:
+  webhook-db: {internal: true}
+  webhook-sender: {internal: true}
+secrets:
+  database: {file: "../.deploy/${COMPOSE_PROJECT_NAME}/webhook.db"}
+  signing: {file: "../.deploy/${COMPOSE_PROJECT_NAME}/webhook.key"}
+  trigger: {file: "../.deploy/${COMPOSE_PROJECT_NAME}/webhook.trigger"}

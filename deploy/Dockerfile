@@ -20,6 +20,10 @@ FROM base AS workflow-runtime
 COPY --chmod=0555 workflow-runtime /usr/local/bin/workflow-runtime
 ENTRYPOINT ["/usr/local/bin/workflow-runtime"]
 
+FROM base AS scheduler
+COPY --chmod=0555 scheduler /usr/local/bin/scheduler
+ENTRYPOINT ["/usr/local/bin/scheduler"]
+
 FROM base AS mock-gateway
 COPY --chmod=0555 mock-gateway /usr/local/bin/mock-gateway
 ENTRYPOINT ["/usr/local/bin/mock-gateway"]

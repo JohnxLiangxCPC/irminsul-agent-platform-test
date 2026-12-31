@@ -28,6 +28,7 @@ def install(dev, directory):
             stdin=f"""
         CREATE ROLE irminsul_workflow LOGIN IN ROLE irminsul_app PASSWORD '{password}';
         INSERT INTO irminsul.project_roles VALUES
+            ('demo','review','author','workflow_trigger'),
             ('demo','review','author','workflow_approver'), ('demo','review','alice','author'), ('demo','review','workflow-runtime','workflow');
         INSERT INTO irminsul.connections(tenant_id,project_id,slug,secret_ref)
             VALUES ('demo','review','sandbox','secret://fixture') ON CONFLICT DO NOTHING;
@@ -79,7 +80,7 @@ def agent(name, directory):
     """)
 
 
-def studio(dev):
+def studio(dev, cleanup):
     dev.compose("up", "-d", "--wait", "--no-deps", "--build", "test-idp", "api", "studio")
     directory = ROOT / ".deploy" / dev.name
     headers = website("studio", directory) | {"content-type": "application/json"}
@@ -115,6 +116,93 @@ def studio(dev):
     assert final["activity"]["result"]["status"] == "manual review required"
     assert sql(dev, "SELECT count(*) FROM irminsul.workflow_runs WHERE subject='author'") == "1"
     print("W02 Studio OIDC author tested a private PR workflow across isolated projects", flush=True)
+
+    triggers(dev, cleanup, call, wait, frozen["candidate"])
+
+
+def source(dev, cleanup, service, trigger=None):
+    assert service in ("scheduler", "webhook")
+    name = dev.name + "-" + service
+    directory = ROOT / ".deploy" / name
+    directory.mkdir(mode=0o700)
+    cleanup.callback(shutil.rmtree, directory)
+    password = secrets.token_hex(32)
+    secret(directory, service + ".db", password)
+    if trigger:
+        secret(directory, "webhook.trigger", trigger)
+        secret(directory, "webhook.key", secrets.token_urlsafe(32))
+    command("docker", "exec", "-i", dev.compose("ps", "-q", "postgres"),
+            "psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "irminsul",
+            stdin=f"""
+        CREATE ROLE irminsul_{service} LOGIN IN ROLE irminsul_app PASSWORD '{password}';
+        INSERT INTO irminsul.project_roles VALUES ('demo','review','workflow-{service}','{service}');
+    """)
+    env = {k: v for k, v in dev.env.items() if not k.startswith("COMPOSE_")}
+    stack = Stack(service, name, ROOT, env | {
+        "COMPOSE_FILE": f"deploy/{service}.yaml", "COMPOSE_PROJECT_NAME": name, "COMPOSE_PROFILES": service,
+    })
+    assert stack.compose("config", "--services") == service
+    cleanup.callback(stack.down)
+    stack.compose("create", "--build")
+    stack.peer(cleanup, service + "-db", dev, "postgres")
+    stack.compose("up", "-d", "--wait", "--no-build")
+    info = json.loads(command("docker", "inspect", stack.compose("ps", "-q", service)))[0]
+    assert info["HostConfig"]["ReadonlyRootfs"] and info["Config"]["User"] == "65532:65532"
+    assert not info["NetworkSettings"]["Ports"]
+    networks = {name + "_" + service + "-db"}
+    if trigger:
+        networks.add(name + "_webhook-sender")
+    assert set(info["NetworkSettings"]["Networks"]) == networks
+    for network in networks:
+        assert json.loads(command("docker", "network", "inspect", network))[0]["Internal"]
+    return name, directory
+
+
+def triggers(dev, cleanup, call, wait, candidate):
+    path = f"/candidates/{candidate}/triggers"
+
+    def add(**config):
+        return call(path, json.dumps(config), **{"Idempotency-Key": str(uuid.uuid4())})["id"]
+
+    wall = sql(dev, "SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Taipei' - interval '2 hours','HH24:MI')")
+    daily = add(kind="daily", time=wall, zone="Asia/Taipei", missed="latest",
+                input={"number": 123, "repository": "demo/review"})
+    hook = add(kind="webhook")
+    sql(dev, "UPDATE irminsul.workflow_triggers SET due=now()-interval '3 days' WHERE kind='daily'")
+    source(dev, cleanup, "scheduler")
+    name, directory = source(dev, cleanup, "webhook", hook)
+    image = (ROOT / "deploy/Dockerfile.idp").read_text().splitlines()[0].split()[1]
+    command("docker", "run", "--rm", "-i", "--network", name + "_webhook-sender",
+            "--user", "node", "--read-only", "--cap-drop", "ALL",
+            "-v", f"{directory}/webhook.key:/key:ro", "-v", f"{directory}/webhook.trigger:/id:ro",
+            image, "node", "--input-type=module", stdin=r"""
+        import {readFileSync} from "node:fs";
+        import {createHmac, randomUUID} from "node:crypto";
+        import assert from "node:assert/strict";
+        const path = "/hooks/v1/workflows/" + readFileSync("/id", "utf8");
+        const key = Buffer.from(readFileSync("/key", "utf8"), "base64url");
+        const stamp = String(Math.floor(Date.now()/1000));
+        const event = randomUUID();
+        const body = JSON.stringify({number:124,repository:"demo/review"});
+        const mac = createHmac("sha256",key).update("POST "+path+"\n"+stamp+"\n"+event+"\n"+body);
+        const headers = {"content-type":"application/json","x-irminsul-event":event,
+            "x-irminsul-timestamp":stamp,"x-irminsul-signature":mac.digest("base64url")};
+        const send = async body => (await fetch("http://webhook:8332"+path,{method:"POST",headers,body})).status;
+        assert.equal(await send(body+" "),401);
+        assert.deepEqual((await Promise.all([send(body),send(body)])).sort(),[202,409]);
+    """)
+    rows = wait(path, lambda items: len(items) == 2 and all(t.get("state") == "succeeded" for t in items))
+    assert {t["id"] for t in rows} == {daily, hook}
+    assert len({t["task"] for t in rows}) == 2
+    assert sql(dev, "SELECT count(*) FROM irminsul.workflow_runs WHERE subject='author'") == "3"
+    assert sql(dev, "SELECT count(DISTINCT workflow->>'triggerId') FROM irminsul.audit_events "
+                    "WHERE event_type='workflow_trigger_delivery' AND outcome='submitted'") == "2"
+    for t in rows:
+        result = call("/tests/" + t["task"])["activity"]["result"]["status"]
+        assert result == ("reviewed" if t["id"] == hook else "manual review required")
+        assert call(path + "/" + t["id"], method="DELETE")["disabled"]
+    assert not any(t["enabled"] for t in call(path))
+    print("W03 one missed schedule and concurrent authenticated webhook retries produced two tasks", flush=True)
 
 
 def exercise():
@@ -156,7 +244,7 @@ def exercise():
         assert sql(dev, "SELECT count(*) FROM irminsul.workflow_transitions WHERE reason='return'") == "2"
         assert sql(dev, "SELECT count(*) FROM irminsul.workflow_attempts WHERE gateway='llm'") == "7"
         print("W02 private workflow completed 12 visits, 2 returns and 7 fixture model calls", flush=True)
-        studio(dev)
+        studio(dev, cleanup)
 
 
 if __name__ == "__main__":

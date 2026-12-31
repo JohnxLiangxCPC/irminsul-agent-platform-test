@@ -123,9 +123,29 @@ impl<G: Gateways> Runtime<G> {
             db.acknowledge(c.candidate, ok).await?;
             return Ok(true);
         }
+        let mut staged = false;
+        if let Some(e) = db.next_event().await? {
+            let input = match self.restore(&mut db, e.candidate, &e.author, true).await {
+                Ok((s, _, _)) => s
+                    .result(&s.graph().entry, &e.body)
+                    .ok()
+                    .map(|record| json!(record))
+                    .filter(|v| !super::unsupported_text(v)),
+                Err(
+                    Error::Forbidden
+                    | Error::Definition(_)
+                    | Error::CorruptVersion
+                    | Error::NotFound,
+                ) => None,
+                Err(err) => return Err(err),
+            };
+            db.stage_event(e, input).await?;
+            staged = true;
+            db = self.begin().await?;
+        }
         let Some(task) = db.task().await? else {
             db.commit().await?;
-            return Ok(false);
+            return Ok(staged);
         };
         let result = self.forward(&mut db, &task, key).await;
         match result {

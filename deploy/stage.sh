@@ -10,6 +10,7 @@ case "$mode" in
   studio) bins="api publisher"; sites=studio ;;
   runtime) bins=agent-runtime; sites="" ;;
   workflow) bins=workflow-runtime; sites="" ;;
+  scheduler) bins=scheduler; sites="" ;;
   *) exit 2 ;;
 esac
 for bin in $bins; do

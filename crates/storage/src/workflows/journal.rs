@@ -69,7 +69,8 @@ impl Store {
             irminsul.actor(),r.subject,'workflow-runtime',$2,'sandbox','workflow-private',r.task_id,r.run_id::text,
             s.operation_id::text,r.attempts,
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=s.visit_id),
-            $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger','private','version',r.version_id,
+            $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger',coalesce(t.kind,'private'),
+            'triggerId',t.trigger_id,'triggerEvent',e.event_key,'version',r.version_id,
             'region',s.region,'iteration',s.iteration,'visit',s.visit_id,'source',s.node,
             'approvalVisit',(SELECT a.visit_id FROM irminsul.workflow_approvals a WHERE a.run_id=r.run_id
               AND (a.visit_id=s.visit_id OR (s.operation_id=r.run_id AND a.write_attempt IS NOT NULL))),
@@ -77,6 +78,8 @@ impl Store {
             'elapsedMs',floor(extract(epoch FROM (clock_timestamp()-r.started_at))*1000)) || $5::jsonb)
             FROM (VALUES(1)) seed(n) LEFT JOIN irminsul.workflow_runs r ON r.run_id=$6
             LEFT JOIN irminsul.workflow_steps s ON s.run_id=r.run_id AND s.visit_id=$7
+            LEFT JOIN irminsul.workflow_trigger_events e ON e.task_id::text=r.task_id
+            LEFT JOIN irminsul.workflow_triggers t ON t.trigger_id=e.trigger_id
             WHERE ($6::uuid IS NULL OR s.visit_id IS NOT NULL)")
             .bind(event).bind(kind).bind(reason).bind(outcome).bind(details).bind(run).bind(visit)
             .execute(&mut *self.0.tx).await?.rows_affected())?;

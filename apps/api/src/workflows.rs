@@ -1,5 +1,6 @@
 //! Studio requests are scoped by the authenticated server identity. No
 //! browser can supply a grant, registration state or gateway address.
+mod triggers;
 use crate::agents::{Caller, expected_revision, key, status};
 use axum::{
     Json, Router,
@@ -17,6 +18,7 @@ use workflow::{Environment, Snapshot, fixture::Authority};
 
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .merge(triggers::routes())
         .route("/api/v1/workflows/check", post(check))
         .route("/api/v1/workflows/drafts/{name}", get(read).put(save))
         .route("/api/v1/workflows/drafts/{name}/register", post(freeze))
