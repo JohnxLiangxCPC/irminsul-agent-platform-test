@@ -69,10 +69,10 @@ pub(super) async fn signed_rpc(
         .await
         .expect("infallible fixture router");
     if response.status() != StatusCode::OK {
-        return Err(if response.status().is_server_error() {
-            Error::SourceUnavailable
-        } else {
-            Error::Forbidden
+        return Err(match response.status() {
+            StatusCode::CONFLICT => Error::Conflict,
+            s if s.is_server_error() => Error::SourceUnavailable,
+            _ => Error::Forbidden,
         });
     }
     let bytes = to_bytes(response.into_body(), 512 * 1024)
@@ -113,15 +113,7 @@ impl<G: Gateways> Runtime<G> {
         }
         // Each simulated private node restores the exact image against its
         // own fixture configuration before this registration is acknowledged.
-        let portable = !s.graph().nodes.values().any(|n| {
-            matches!(
-                n,
-                workflow::Node::McpWrite { .. }
-                    | workflow::Node::Skill { .. }
-                    | workflow::Node::Wait { .. }
-                    | workflow::Node::HumanApproval { .. }
-            )
-        });
+        let portable = portable(&s);
         let mut nodes = Vec::new();
         if portable {
             for node in contracts::rollout::NODES {

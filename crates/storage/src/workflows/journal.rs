@@ -67,10 +67,13 @@ impl Store {
             actor_id,delegated_subject,service,event_type,environment,release_id,task_id,run_id,operation_id,
             step,attempt,reason_code,outcome,workflow)
             SELECT current_setting('irminsul.tenant'),current_setting('irminsul.project'),$1,
-            irminsul.actor(),r.subject,'workflow-runtime',$2,'sandbox','workflow-private',r.task_id,r.run_id::text,
+            irminsul.actor(),r.subject,'workflow-runtime',$2,
+            CASE WHEN r.release_id IS NULL THEN 'sandbox' ELSE 'target-fixture' END,
+            coalesce(r.release_id::text,'workflow-private'),r.task_id,r.run_id::text,
             s.operation_id::text,r.attempts,
             (SELECT count(*)::integer FROM irminsul.workflow_attempts a WHERE a.run_id=r.run_id AND a.visit_id=s.visit_id),
-            $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger',coalesce(t.kind,'private'),
+            $3,$4,jsonb_strip_nulls(jsonb_build_object('trigger',CASE WHEN r.release_id IS NULL
+               THEN coalesce(t.kind,'private') ELSE 'portal' END,'release',r.release_pin,
             'triggerId',t.trigger_id,'triggerEvent',e.event_key,'version',r.version_id,
             'region',s.region,'iteration',s.iteration,'visit',s.visit_id,'source',s.node,
             'approvalVisit',(SELECT a.visit_id FROM irminsul.workflow_approvals a WHERE a.run_id=r.run_id

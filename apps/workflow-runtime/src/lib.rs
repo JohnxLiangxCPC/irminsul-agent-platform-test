@@ -3,18 +3,19 @@
 pub mod gateway;
 mod ingress;
 mod plan;
+pub mod portal;
 mod specialist;
 pub mod studio;
 mod worker;
 
-use contracts::{Uuid, pr};
+use contracts::{Uuid, pr, rollout::ReleasePin};
 use gateway::Gateways;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 use storage::{
     Error, Identity,
-    workflows::{Store, Version, WorkflowSkills},
+    workflows::{Store, Target, Version, WorkflowSkills},
 };
 use workflow::{Binding, Environment, Snapshot};
 
@@ -23,6 +24,7 @@ pub struct Runtime<G> {
     id: Identity,
     pub worker: Uuid,
     gateway: Arc<G>,
+    published: Option<std::net::SocketAddr>,
 }
 
 fn binding(b: &Binding) -> Value {
@@ -45,6 +47,7 @@ impl<G: Gateways> Runtime<G> {
             id,
             worker,
             gateway,
+            published: None,
         })
     }
 
@@ -100,9 +103,38 @@ impl<G: Gateways> Runtime<G> {
         subject: &str,
         lock_skills: bool,
     ) -> Result<(Snapshot, Binding, WorkflowSkills), Error> {
+        self.restore_bound(db, id, subject, lock_skills, None).await
+    }
+
+    fn target(&self) -> Result<Target, Error> {
+        let address = self.published.ok_or(Error::Forbidden)?;
+        let profile = self
+            .gateway
+            .authority()
+            .read_profile(workflow::fixture::IMAGE)
+            .ok_or(Error::Forbidden)?;
+        Ok(Target { address, profile })
+    }
+
+    async fn restore_bound(
+        &self,
+        db: &mut Store,
+        id: Uuid,
+        subject: &str,
+        lock_skills: bool,
+        pin: Option<&ReleasePin>,
+    ) -> Result<(Snapshot, Binding, WorkflowSkills), Error> {
         let v = db.version(id).await?;
         let auth = self.gateway.authority();
-        if subject != v.subject
+        if let Some(pin) = pin {
+            if pin.version_id != id
+                || pin.digest != v.digest
+                || db.route(subject, Some(pin.job_id), &self.target()?).await? != *pin
+            {
+                return Err(Error::Forbidden);
+            }
+        } else if self.published.is_some()
+            || subject != v.subject
             || db.grant(subject, &auth.catalog.connection_ref).await? != Some(v.connection_id)
         {
             return Err(Error::Forbidden);
@@ -120,7 +152,10 @@ impl<G: Gateways> Runtime<G> {
             skills.releases(),
         )
         .map_err(|_| Error::CorruptVersion)?;
-        if binding(&b) != v.binding || (snapshot.delegates() && !db.can_delegate(subject).await?) {
+        if (pin.is_some() && !portable(&snapshot))
+            || binding(&b) != v.binding
+            || (snapshot.delegates() && !db.can_delegate(subject).await?)
+        {
             return Err(Error::Forbidden);
         }
         Ok((snapshot, b, skills))
@@ -140,5 +175,17 @@ fn unsupported_text(value: &Value) -> bool {
         fields
             .values()
             .any(|v| v.as_str().is_some_and(|s| s.contains('\0')))
+    })
+}
+
+fn portable(s: &Snapshot) -> bool {
+    !s.graph().nodes.values().any(|n| {
+        matches!(
+            n,
+            workflow::Node::McpWrite { .. }
+                | workflow::Node::Skill { .. }
+                | workflow::Node::Wait { .. }
+                | workflow::Node::HumanApproval { .. }
+        )
     })
 }

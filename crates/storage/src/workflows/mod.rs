@@ -11,10 +11,15 @@ mod skills;
 mod specialist;
 mod studio;
 use super::{Error, Identity, ScopedTx};
+use contracts::rollout::ReleasePin;
 pub use journal::*;
+pub use publication::workflow::Target;
 use serde_json::{Value, json};
 pub use skills::WorkflowSkills;
-use sqlx::{PgPool, types::Uuid};
+use sqlx::{
+    PgPool,
+    types::{Json, Uuid},
+};
 pub use studio::*;
 
 pub struct Store(ScopedTx);
@@ -30,6 +35,7 @@ pub struct Version {
 
 #[derive(sqlx::FromRow)]
 pub struct Run {
+    pub release_pin: Option<Json<ReleasePin>>,
     pub run_id: Uuid,
     pub version_id: Uuid,
     pub subject: String,
@@ -56,6 +62,10 @@ pub struct Run {
     pub reserved_cost: Option<i64>,
 }
 impl Run {
+    pub fn release(&self) -> Option<&ReleasePin> {
+        self.release_pin.as_deref()
+    }
+
     pub fn active(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -175,7 +185,39 @@ impl Store {
         .await
     }
 
+    pub async fn route(
+        &mut self,
+        viewer: &str,
+        job: Option<Uuid>,
+        target: &Target,
+    ) -> Result<ReleasePin, Error> {
+        self.0.workflow_route(viewer, job, target).await
+    }
+
+    pub async fn portal_task(
+        &mut self,
+        subject: &str,
+        task: &str,
+    ) -> Result<Option<(Uuid, ReleasePin)>, Error> {
+        let row: Option<(Uuid,Json<ReleasePin>)> = sqlx::query_as(
+            "SELECT run_id,release_pin FROM irminsul.workflow_runs WHERE subject=$1 AND task_id=$2 AND release_id IS NOT NULL")
+            .bind(subject).bind(task).fetch_optional(&mut *self.0.tx).await?;
+        Ok(row.map(|(id, pin)| (id, pin.0)))
+    }
+
     pub async fn admit(&mut self, a: Admission<'_>) -> Result<Uuid, Error> {
+        self.admit_bound(a, None).await
+    }
+
+    pub async fn admit_bound(
+        &mut self,
+        a: Admission<'_>,
+        binding: Option<(&ReleasePin, &Target)>,
+    ) -> Result<Uuid, Error> {
+        let pin = binding.map(|(pin, _)| pin);
+        if binding.is_some() {
+            self.0.lock_workflow_route().await?;
+        }
         // Serialize replays, including a simultaneous first delivery.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(a.task)
@@ -183,7 +225,7 @@ impl Store {
             .await?;
         let prior: Option<(Uuid, bool)> = sqlx::query_as(
             "SELECT run_id,
-            version_id=$1 AND subject=$2 AND task_id=$3 AND message_id=$4 AND input=$5
+            version_id=$1 AND subject=$2 AND task_id=$3 AND message_id=$4 AND input=$5 AND release_pin IS NOT DISTINCT FROM $6
             FROM irminsul.workflow_runs WHERE task_id=$3 OR (subject=$2 AND message_id=$4)",
         )
         .bind(a.version)
@@ -191,18 +233,27 @@ impl Store {
         .bind(a.task)
         .bind(a.message)
         .bind(&a.input)
+        .bind(pin.map(Json))
         .fetch_optional(&mut *self.0.tx)
         .await?;
+        if let Some((pin, target)) = binding {
+            // Only an exact replay can use a draining deployment. A new
+            // submission racing a cutover must resolve the alias again.
+            let job = prior.map(|_| pin.job_id);
+            if pin.version_id != a.version || self.route(a.subject, job, target).await? != *pin {
+                return Err(Error::Conflict);
+            }
+        }
         if let Some((id, same)) = prior {
             return if same { Ok(id) } else { Err(Error::Conflict) };
         }
         self.verify_trigger(&a).await?;
         let (run,visit):(Uuid,Uuid)=sqlx::query_as("INSERT INTO irminsul.workflow_runs
-            (version_id,subject,task_id,message_id,input,deadline)
-            VALUES($1,$2,$3,$4,$5,least(clock_timestamp()+$6::bigint*interval '1 second',to_timestamp($7::bigint)))
+            (version_id,subject,task_id,message_id,input,release_pin,deadline)
+            VALUES($1,$2,$3,$4,$5,$8,least(clock_timestamp()+$6::bigint*interval '1 second',to_timestamp($7::bigint)))
             ON CONFLICT DO NOTHING RETURNING run_id,visit_id")
             .bind(a.version).bind(a.subject).bind(a.task).bind(a.message).bind(a.input)
-            .bind(i64::from(a.seconds)).bind(a.expires_at).fetch_optional(&mut *self.0.tx).await?.ok_or(Error::Conflict)?;
+            .bind(i64::from(a.seconds)).bind(a.expires_at).bind(pin.map(Json)).fetch_optional(&mut *self.0.tx).await?.ok_or(Error::Conflict)?;
         one(sqlx::query("INSERT INTO irminsul.workflow_steps(run_id,visit_id,node,iteration) VALUES($1,$2,$3,1)")
             .bind(run).bind(visit).bind(a.entry).execute(&mut *self.0.tx).await?.rows_affected())?;
         self.checkpoint(run, json!({})).await?;
@@ -210,7 +261,7 @@ impl Store {
             Some(run),
             Some(visit),
             "workflow_admitted",
-            "private",
+            if pin.is_some() { "portal" } else { "private" },
             "ready",
             json!({}),
         )
@@ -221,6 +272,14 @@ impl Store {
     /// A worker takes the first due row. An authenticated control request or
     /// returning worker waits for the exact run, then compares its fence.
     pub async fn lock(&mut self, id: Option<Uuid>) -> Result<Option<Run>, Error> {
+        self.lock_due(id, false).await
+    }
+
+    pub async fn lock_due(
+        &mut self,
+        id: Option<Uuid>,
+        published: bool,
+    ) -> Result<Option<Run>, Error> {
         let id = if let Some(id) = id {
             // Lock before joining the checkpoint. A lookup that waits for a
             // transition must use a new READ COMMITTED snapshot for the new
@@ -232,13 +291,13 @@ impl Store {
             id
         } else {
             let due=sqlx::query_scalar("SELECT run_id FROM irminsul.workflow_runs
-                WHERE state IN ('ready','running','retry_wait','waiting') AND (least(due,deadline)<=clock_timestamp()
+                WHERE (release_id IS NOT NULL)=$1 AND state IN ('ready','running','retry_wait','waiting') AND (least(due,deadline)<=clock_timestamp()
                   OR (state='waiting' AND EXISTS (SELECT FROM irminsul.workflow_responses d
                       WHERE d.run_id=workflow_runs.run_id AND d.visit_id=workflow_runs.visit_id))
                   OR EXISTS (SELECT FROM irminsul.workflow_skill_evidence b
                      WHERE b.candidate=workflow_runs.version_id AND b.revoked))
                 ORDER BY least(due,deadline),run_id LIMIT 1 FOR UPDATE SKIP LOCKED")
-                .fetch_optional(&mut *self.0.tx).await?;
+                .bind(published).fetch_optional(&mut *self.0.tx).await?;
             let Some(id) = due else { return Ok(None) };
             id
         };

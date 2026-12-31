@@ -23,7 +23,9 @@ const listen = async server => {
 const evidence = process.argv[3] === "evidence" ? await import("./evidence.mjs") : null;
 const interactions = process.argv[3] === "v22";
 const scope = interactions || process.argv[3] === "v21";
-const tracking = Boolean(evidence) || scope || process.argv[3] === "v20";
+const workflowGateway = process.argv[3] === "w04" ? JSON.parse(process.env.W04_GATEWAY) : null;
+delete process.env.W04_GATEWAY;
+const tracking = Boolean(workflowGateway) || Boolean(evidence) || scope || process.argv[3] === "v20";
 const tasks = tracking || process.argv[3] === "v19";
 const catalog = tasks || process.argv[3] === "v18";
 const portalDb = process.env.IRMINSUL_PORTAL_DATABASE_URL;
@@ -40,7 +42,7 @@ async function api(mode, origin, tokenPort, project = "review", gateway) {
       ...(gateway ? { IRMINSUL_TEST_AGENT_GATEWAY: JSON.stringify(gateway) } : {}),
       IRMINSUL_TEST_OIDC: JSON.stringify({
         issuer, publicKey, portalOrigin: portal, studioOrigin: studio,
-        tokenAddress: "127.0.0.1:" + tokenPort, tenant: "north", project,
+        tokenAddress: "127.0.0.1:" + tokenPort, tenant: workflowGateway ? "demo" : "north", project,
       }),
     },
     stdio: ["ignore", "pipe", "inherit"],
@@ -283,13 +285,14 @@ try {
     "--no-proxy-server", "--host-resolver-rules=MAP *.test 127.0.0.1:" + webPort,
   ] });
   if (catalog) {
-    const verify = evidence ? evidence.verifyEvidence :
+    const verify = workflowGateway ? (await import("./w04.mjs")).verifyWorkflow :
+      evidence ? evidence.verifyEvidence :
       interactions ? (await import("./v22.mjs")).verifyInteractions :
       scope ? (await import("./v21.mjs")).verifyScope :
       tracking ? (await import("./v20.mjs")).verifyTracking :
       tasks ? (await import("./v19.mjs")).verifySubmission : (await import("./v18.mjs")).verifyCatalog;
     await verify(browser, {
-      portal, issuer, listen, direct,
+      portal, issuer, listen, direct, workflowGateway,
       deploy: (project, gateway) => api("portal", portal, port, project, gateway),
       login: (page, project) => login(page, "portal", portal, project),
     });

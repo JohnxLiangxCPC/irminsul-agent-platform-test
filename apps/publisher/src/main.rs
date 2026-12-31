@@ -10,10 +10,12 @@ use storage::{
 };
 use uuid::Uuid;
 
+use publication::workflow::Change;
+
 enum Command<'a> {
     Prepare(Uuid, Request<'a>),
     Dispatch(Uuid, bool),
-    Workflow(Uuid, Option<(&'a str, i64, Uuid)>),
+    Workflow(Change, Option<(&'a str, i64, Uuid)>),
     WorkflowDispatch(Uuid, bool),
 }
 
@@ -29,11 +31,33 @@ async fn main() -> Result<(), &'static str> {
     }
     let command = match args.as_slice() {
         [mode, version] if mode == "review-workflow-fixture" => {
-            Command::Workflow(id(version)?, None)
+            Command::Workflow(id(version)?.into(), None)
+        }
+        [mode, version, source] if mode == "review-workflow-rollback-fixture" => Command::Workflow(
+            Change {
+                version: id(version)?,
+                rollback: Some(id(source)?),
+            },
+            None,
+        ),
+        [mode, version, source, digest, expiry, key]
+            if mode == "approve-workflow-rollback-fixture" =>
+        {
+            Command::Workflow(
+                Change {
+                    version: id(version)?,
+                    rollback: Some(id(source)?),
+                },
+                Some((
+                    digest,
+                    expiry.parse().map_err(|_| "expected Unix expiry")?,
+                    id(key)?,
+                )),
+            )
         }
         [mode, version, digest, expiry, key] if mode == "approve-workflow-fixture" => {
             Command::Workflow(
-                id(version)?,
+                id(version)?.into(),
                 Some((
                     digest,
                     expiry.parse().map_err(|_| "expected Unix expiry")?,

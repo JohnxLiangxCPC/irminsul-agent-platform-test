@@ -97,12 +97,29 @@ struct Endpoint<I> {
 
 /// One pre-registered private workflow version. No public discovery route.
 pub fn workflow_fixture<I: Ingress>(version: Uuid, key: [u8; 32], ingress: I) -> Router {
+    workflow_endpoint(version, None, key, ingress)
+}
+
+pub fn published_workflow_fixture<I: Ingress>(
+    pin: ReleasePin,
+    key: [u8; 32],
+    ingress: I,
+) -> Router {
+    workflow_endpoint(pin.version_id, Some(pin), key, ingress)
+}
+
+fn workflow_endpoint<I: Ingress>(
+    version: Uuid,
+    release: Option<ReleasePin>,
+    key: [u8; 32],
+    ingress: I,
+) -> Router {
     Router::new()
         .route("/a2a/workflow", post(send::<I>))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .with_state(Arc::new(Endpoint {
             parent: None,
-            release: None,
+            release,
             key: hmac::Key::new(hmac::HMAC_SHA256, &key),
             version,
             ingress,
@@ -113,6 +130,7 @@ pub fn workflow_fixture<I: Ingress>(version: Uuid, key: [u8; 32], ingress: I) ->
 pub const SPECIALIST_PATH: &str = "/a2a/pr-reviewer";
 pub fn specialist_fixture<I: Ingress>(
     parent: Parent,
+    release: Option<ReleasePin>,
     version: Uuid,
     key: [u8; 32],
     ingress: I,
@@ -123,7 +141,7 @@ pub fn specialist_fixture<I: Ingress>(
         .with_state(Arc::new(Endpoint {
             parent: Some(parent),
             version,
-            release: None,
+            release,
             key: hmac::Key::new(hmac::HMAC_SHA256, &key),
             ingress,
             card: None,
@@ -312,6 +330,19 @@ impl<I: Ingress> Endpoint<I> {
                     && grant.deployment == pin.job_id.to_string()
             }
         };
+        let subject_allowed = if self.card.is_none()
+            && let Some(pin) = &self.release
+        {
+            self.parent
+                .as_ref()
+                .is_none_or(|p| p.version_id == pin.version_id)
+                && grant
+                    .subject
+                    .parse::<Uuid>()
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == grant.subject)
+        } else {
+            grant.subject == "alice" || (self.card.is_none() && grant.subject == "author")
+        };
         if grant.parent != self.parent
             || grant.parent.as_ref().is_some_and(|p| {
                 p.depth != 1
@@ -336,7 +367,7 @@ impl<I: Ingress> Endpoint<I> {
             || !bound
             || grant.release != self.release
             || grant.version_id != self.version
-            || !(grant.subject == "alice" || (self.card.is_none() && grant.subject == "author"))
+            || !subject_allowed
             || !identifier(&grant.platform_task_id)
             || grant.expires_at <= now
             || grant.expires_at > now + 300

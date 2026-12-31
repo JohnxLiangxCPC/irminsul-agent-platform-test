@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 a2a = { path = "../../crates/a2a" }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 contracts = { path = "../../crates/contracts" }
 hex = "0.4"
 ring = "0.17"

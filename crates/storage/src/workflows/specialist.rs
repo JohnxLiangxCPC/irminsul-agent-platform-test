@@ -39,19 +39,44 @@ impl Store {
         .await?)
     }
 
-    /// The private Agent Gateway double admits exactly the reserved child
-    /// and the two fields derived from this run. The parent is locked.
-    pub async fn accept_specialist(mut self, r: &Run, input: &Value) -> Result<Uuid, Error> {
-        let child = r.child_task.ok_or(Error::Forbidden)?;
+    pub async fn authorize_specialist(
+        &mut self,
+        r: &Run,
+        target: Option<&Target>,
+    ) -> Result<(), Error> {
         let version = self.version(r.version_id).await?;
-        if !self.can_delegate(&r.subject).await?
-            || self.grant(&r.subject, "sandbox").await? != Some(version.connection_id)
+        let allowed = match (r.release(), target) {
+            (None, None) => {
+                version.subject == r.subject
+                    && self.grant(&r.subject, "sandbox").await? == Some(version.connection_id)
+            }
+            (Some(pin), Some(target)) => {
+                pin.version_id == r.version_id
+                    && pin.digest == version.digest
+                    && self.route(&r.subject, Some(pin.job_id), target).await? == *pin
+            }
+            _ => false,
+        };
+        if !allowed
+            || !self.can_delegate(&r.subject).await?
             || self.cancelled(r).await?
-            || version.subject != r.subject
             || version.binding["targets"][&r.node] != json!(r.child_version)
         {
             return Err(Error::Forbidden);
         }
+        Ok(())
+    }
+
+    /// The private Agent Gateway double admits exactly the reserved child
+    /// and the two fields derived from this run. The parent is locked.
+    pub async fn accept_specialist(
+        mut self,
+        r: &Run,
+        input: &Value,
+        target: Option<&Target>,
+    ) -> Result<Uuid, Error> {
+        let child = r.child_task.ok_or(Error::Forbidden)?;
+        self.authorize_specialist(r, target).await?;
         let verified: bool = sqlx::query_scalar(
             "SELECT EXISTS(
             SELECT FROM irminsul.workflow_runs r JOIN irminsul.workflow_attempts a

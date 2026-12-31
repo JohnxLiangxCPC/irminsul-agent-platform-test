@@ -1,5 +1,7 @@
 //! Studio and Publisher run under separate logins. All control-plane calls
 //! use the real publisher binary and two isolated loopback fixture clients.
+#[path = "workflow_portal.rs"]
+mod portal;
 use super::*;
 use std::{sync::Arc, time::Duration};
 use storage::releases::rollout::Progress;
@@ -13,6 +15,7 @@ fn target() -> publication::workflow::Target {
 }
 
 struct Lab {
+    worker_pool: PgPool,
     app: PgPool,
     worker: Arc<Runtime<Sandbox>>,
     management: String,
@@ -40,6 +43,7 @@ impl Lab {
         let f = Fixture::default();
         Self {
             app,
+            worker_pool: worker.clone(),
             worker: Arc::new(
                 Runtime::new(worker.clone(), Arc::new(Sandbox::new(worker)))
                     .await

@@ -32,7 +32,7 @@ impl<G: Gateways> Ingress for Private<G> {
         let mut db = self.0.begin().await.map_err(failure)?;
         let (s, b, _) = match self
             .0
-            .restore(&mut db, m.version_id, &m.subject, true)
+            .restore_bound(&mut db, m.version_id, &m.subject, true, m.release.as_ref())
             .await
         {
             Ok(pair) => pair,
@@ -46,17 +46,26 @@ impl<G: Gateways> Ingress for Private<G> {
         if unsupported_text(&input) {
             return Err(deny(db, m.version_id, Failure::InvalidRequest).await);
         }
+        let target = m
+            .release
+            .as_ref()
+            .map(|_| self.0.target())
+            .transpose()
+            .map_err(failure)?;
         let id = match db
-            .admit(Admission {
-                version: m.version_id,
-                subject: &m.subject,
-                task: &m.platform_task_id,
-                message: &m.operation_id,
-                input,
-                entry,
-                seconds: b.deployment.limits.max_seconds,
-                expires_at: m.expires_at,
-            })
+            .admit_bound(
+                Admission {
+                    version: m.version_id,
+                    subject: &m.subject,
+                    task: &m.platform_task_id,
+                    message: &m.operation_id,
+                    input,
+                    entry,
+                    seconds: b.deployment.limits.max_seconds,
+                    expires_at: m.expires_at,
+                },
+                m.release.as_ref().zip(target.as_ref()),
+            )
             .await
         {
             Ok(id) => id,
@@ -75,7 +84,8 @@ impl<G: Gateways> Ingress for Private<G> {
             .await
             .map_err(failure)?
             .filter(|r| {
-                r.subject == m.subject
+                r.release() == m.release.as_ref()
+                    && r.subject == m.subject
                     && r.task_id == m.platform_task_id
                     && r.version_id == m.version_id
             })
@@ -84,7 +94,7 @@ impl<G: Gateways> Ingress for Private<G> {
         };
         let (snapshot, _, _) = match self
             .0
-            .restore(&mut db, m.version_id, &m.subject, true)
+            .restore_bound(&mut db, m.version_id, &m.subject, true, m.release.as_ref())
             .await
         {
             Ok(value) => value,

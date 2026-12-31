@@ -57,7 +57,7 @@ impl<G: Gateways> Runtime<G> {
 
     async fn step(&self) -> Result<bool, Error> {
         let mut db = self.begin().await?;
-        let Some(r) = db.lock(None).await? else {
+        let Some(r) = db.lock_due(None, self.published.is_some()).await? else {
             db.commit().await?;
             return Ok(false);
         };
@@ -153,6 +153,7 @@ impl<G: Gateways> Runtime<G> {
         let scenario = db.scenario(&current).await?;
         db.commit().await?;
         let request = Request {
+            release: r.release().cloned().zip(self.published),
             ordinal: current.ordinal,
             scenario,
             subject: r.subject.clone(),
@@ -204,7 +205,9 @@ impl<G: Gateways> Runtime<G> {
     }
 
     async fn plan(&self, db: &mut Store, r: &Run) -> Result<Plan, Error> {
-        let (s, b, skills) = self.restore(db, r.version_id, &r.subject, true).await?;
+        let (s, b, skills) = self
+            .restore_bound(db, r.version_id, &r.subject, true, r.release())
+            .await?;
         let cursor: Cursor =
             serde_json::from_value(r.cursor.clone()).map_err(|_| Error::NotFound)?;
         let mut local = Local::default();
@@ -246,7 +249,8 @@ impl<G: Gateways> Runtime<G> {
     ) -> Result<Option<(Store, Run, Snapshot)>, Error> {
         let mut db = self.begin().await?;
         let current = db.lock(Some(r.run_id)).await?.ok_or(Error::NotFound)?;
-        if current.revision != r.revision
+        if current.release() != r.release()
+            || current.revision != r.revision
             || current.fence != Some(attempt)
             || current.visit_id != r.visit_id
         {
@@ -270,7 +274,10 @@ impl<G: Gateways> Runtime<G> {
             self.stop(db, &current, t).await?;
             return Ok(None);
         }
-        match self.restore(&mut db, r.version_id, &r.subject, true).await {
+        match self
+            .restore_bound(&mut db, r.version_id, &r.subject, true, r.release())
+            .await
+        {
             Ok((s, _, _)) => Ok(Some((db, current, s))),
             Err(Error::Definition(_)) => {
                 self.withdrawn(db, &current).await?;

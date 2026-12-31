@@ -34,6 +34,7 @@ pub enum Call {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub release: Option<(contracts::rollout::ReleasePin, std::net::SocketAddr)>,
     pub scenario: String,
     pub ordinal: i32,
     pub subject: String,
@@ -126,7 +127,19 @@ impl Gateways for Sandbox {
     }
     fn cancel(&self, _: Uuid) {} // All three doubles complete synchronously.
     async fn dispatch(&self, r: Request) -> Reply {
-        if !matches!(r.subject.as_str(), "alice" | "author") || r.task.is_empty() {
+        if r.task.is_empty() {
+            return Reply::Denied;
+        }
+        if let Some((pin, addr)) = &r.release {
+            if pin.version_id != r.version
+                || !addr.ip().is_loopback()
+                || addr.port() == 0
+                || r.subject.parse::<Uuid>().is_err()
+                || matches!(r.call, Call::Write { .. })
+            {
+                return Reply::Denied;
+            }
+        } else if !matches!(r.subject.as_str(), "alice" | "author") {
             return Reply::Denied;
         }
         if matches!(r.call, Call::Specialist { .. }) {

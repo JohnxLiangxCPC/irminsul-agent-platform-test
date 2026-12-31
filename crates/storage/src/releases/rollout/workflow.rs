@@ -3,7 +3,7 @@
 use super::*;
 use publication::{
     Review,
-    workflow::{Target, acknowledged, compare},
+    workflow::{Change, Target, acknowledged, compare, is_workflow},
 };
 use serde_json::json;
 
@@ -34,7 +34,7 @@ impl Active {
         let receipt = json!({"taskId":format!("smoke-{}",self.id),"pin":pin,"completed":true});
         if self.manifest["versionId"] != json!(self.version_id)
             || self.manifest["alias"] != contracts::rollout::WORKFLOW
-            || self.manifest["action"] != publication::workflow::ACTION
+            || !is_workflow(&self.manifest["action"])
             || self.review_digest
                 != definition::content_digest(self.manifest.to_string().as_bytes())
             || !acknowledged(&self.receipts, self.revision, digest)
@@ -44,6 +44,68 @@ impl Active {
         }
         Ok(pin)
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct Route {
+    #[sqlx(flatten)]
+    row: Active,
+    proof: Value,
+    connection_id: Uuid,
+}
+
+impl ScopedTx {
+    pub(crate) async fn workflow_route(
+        &mut self,
+        viewer: &str,
+        wanted: Option<Uuid>,
+        target: &Target,
+    ) -> Result<ReleasePin, Error> {
+        let Route {
+            row,
+            proof,
+            connection_id,
+        } = sqlx::query_as("SELECT * FROM irminsul.workflow_route($1,$2)")
+            .bind(viewer)
+            .bind(wanted)
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        let pin = row.pin()?;
+        let parse = |key: &str| {
+            serde_json::from_value::<Option<ReleasePin>>(row.manifest[key].clone())
+                .map_err(|_| Error::CorruptVersion)
+        };
+        let review = compare(
+            &self.identity.scope,
+            row.version_id,
+            &proof,
+            connection_id,
+            target,
+            parse("baseline")?.as_ref(),
+            parse("rollbackOf")?.as_ref(),
+        )
+        .ok_or(Error::Forbidden)?;
+        if review.manifest() != &row.manifest || review.digest() != row.review_digest {
+            return Err(Error::CorruptVersion);
+        }
+        Ok(pin)
+    }
+
+    pub(crate) async fn lock_workflow_route(&mut self) -> Result<(), Error> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('demo/review/target-fixture/workflow-assistant',0))")
+            .execute(&mut *self.tx).await?;
+        Ok(())
+    }
+}
+
+fn requested(version: Uuid, manifest: &Value) -> Result<Change, Error> {
+    let prior: Option<ReleasePin> = serde_json::from_value(manifest["rollbackOf"].clone())
+        .map_err(|_| Error::CorruptVersion)?;
+    Ok(Change {
+        version,
+        rollback: prior.map(|p| p.job_id),
+    })
 }
 
 impl ScopedTx {
@@ -58,8 +120,7 @@ impl ScopedTx {
         let connection = self.connection_id(ENV).await?.ok_or(Error::Forbidden)?;
         // The single synthetic alias is scoped to demo/review. Serialize even
         // the first activation, when there is no active row to lock.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('demo/review/target-fixture/workflow-assistant',0))")
-            .execute(&mut *self.tx).await?;
+        self.lock_workflow_route().await?;
         Ok(connection)
     }
 
@@ -71,11 +132,20 @@ impl ScopedTx {
 
     async fn workflow_comparison(
         &mut self,
-        version: Uuid,
+        change: Change,
         target: &Target,
         connection: Uuid,
         baseline: Option<&ReleasePin>,
     ) -> Result<Review, Error> {
+        let version = change.version;
+        let prior = if let Some(job) = change.rollback {
+            let row: Active = sqlx::query_as("SELECT id,version_id,registration_id,revision,manifest,review_digest,receipts,smoke_receipt
+              FROM irminsul.workflow_publications WHERE state='draining' AND id=$1 AND version_id=$2")
+              .bind(job).bind(version).fetch_optional(&mut *self.tx).await?.ok_or(Error::Conflict)?;
+            Some(row.pin()?)
+        } else {
+            None
+        };
         let proof: Option<Value> = sqlx::query_scalar("SELECT irminsul.workflow_tested($1)")
             .bind(version)
             .fetch_one(&mut *self.tx)
@@ -87,13 +157,14 @@ impl ScopedTx {
             connection,
             target,
             baseline,
+            prior.as_ref(),
         )
         .ok_or(Error::Conflict)
     }
 
     async fn against_active(
         &mut self,
-        version: Uuid,
+        change: Change,
         target: &Target,
         connection: Uuid,
     ) -> Result<Review, Error> {
@@ -102,10 +173,10 @@ impl ScopedTx {
             "SELECT EXISTS(SELECT FROM irminsul.workflow_publications
             WHERE version_id=$1 AND state='draining')",
         )
-        .bind(version)
+        .bind(change.version)
         .fetch_one(&mut *self.tx)
         .await?;
-        if prior {
+        if prior != change.rollback.is_some() {
             return Err(Error::Conflict);
         }
         let baseline = self
@@ -114,7 +185,7 @@ impl ScopedTx {
             .as_ref()
             .map(Active::pin)
             .transpose()?;
-        self.workflow_comparison(version, target, connection, baseline.as_ref())
+        self.workflow_comparison(change, target, connection, baseline.as_ref())
             .await
     }
 
@@ -136,7 +207,11 @@ impl ScopedTx {
             return Err(Error::Forbidden);
         }
         let review = self
-            .against_active(job.version_id, target, connection)
+            .against_active(
+                requested(job.version_id, &job.manifest)?,
+                target,
+                connection,
+            )
             .await?;
         if review.digest() != job.review_digest || review.manifest() != &job.manifest {
             return Err(Error::Conflict);
@@ -183,10 +258,16 @@ impl ScopedTx {
 }
 
 impl ReleaseStore<'_> {
-    pub async fn review_workflow(&self, version: Uuid, target: &Target) -> Result<Review, Error> {
+    pub async fn review_workflow(
+        &self,
+        change: impl Into<Change>,
+        target: &Target,
+    ) -> Result<Review, Error> {
+        let change = change.into();
+        let version = change.version;
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         let connection = tx.workflow_access().await?;
-        let result = tx.against_active(version, target, connection).await;
+        let result = tx.against_active(change, target, connection).await;
         let event = tx.new_event_id().await?;
         tx.workflow_decision(
             event,
@@ -202,26 +283,29 @@ impl ReleaseStore<'_> {
 
     pub async fn approve_workflow(
         &self,
-        version: Uuid,
+        change: impl Into<Change>,
         target: &Target,
         digest: &str,
         expires: i64,
         key: Uuid,
     ) -> Result<Uuid, Error> {
+        let change = change.into();
+        let version = change.version;
         if key.is_nil() || version.is_nil() {
             return Err(Error::InvalidKey);
         }
         let mut tx = ScopedTx::begin(self.pool, self.identity).await?;
         let connection = tx.workflow_access().await?;
         let prior:Option<(Uuid,bool)>=sqlx::query_as("SELECT id,version_id=$1 AND review_digest=$2 AND expires_at=$3
+            AND (manifest->'rollbackOf'->>'jobId') IS NOT DISTINCT FROM ($5::uuid)::text
             FROM irminsul.workflow_publications WHERE request_key=$4 AND approved_by=irminsul.actor()")
-            .bind(version).bind(digest).bind(expires).bind(key).fetch_optional(&mut *tx.tx).await?;
+            .bind(version).bind(digest).bind(expires).bind(key).bind(change.rollback).fetch_optional(&mut *tx.tx).await?;
         if let Some((id, same)) = prior {
             return if same { Ok(id) } else { Err(Error::Conflict) };
         }
         let job = tx.new_event_id().await?;
         let result = tx
-            .against_active(version, target, connection)
+            .against_active(change, target, connection)
             .await
             .and_then(|review| {
                 if review.digest() != digest {
@@ -268,7 +352,12 @@ impl ReleaseStore<'_> {
             serde_json::from_value(active.manifest["baseline"].clone())
                 .map_err(|_| Error::CorruptVersion)?;
         let review = tx
-            .workflow_comparison(pin.version_id, target, connection, baseline.as_ref())
+            .workflow_comparison(
+                requested(pin.version_id, &active.manifest)?,
+                target,
+                connection,
+                baseline.as_ref(),
+            )
             .await?;
         if review.digest() != active.review_digest || review.manifest() != &active.manifest {
             return Err(Error::Conflict);

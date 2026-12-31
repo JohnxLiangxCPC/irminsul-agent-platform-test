@@ -14,6 +14,7 @@ struct Reviewer {
     pool: PgPool,
     request: Arc<Request>,
     child: Uuid,
+    target: Option<Target>,
 }
 
 fn failure(err: Error) -> Failure {
@@ -44,7 +45,9 @@ impl Reviewer {
             .await
             .map_err(failure)?
             .ok_or(Failure::Forbidden)?;
-        let version = db.version(run.version_id).await.map_err(failure)?;
+        db.authorize_specialist(&run, self.target.as_ref())
+            .await
+            .map_err(failure)?;
         if run.fence != Some(q.attempt)
             || run.operation_id != q.operation
             || run.visit_id != q.visit
@@ -59,9 +62,7 @@ impl Reviewer {
             || run.lease_end != expiry
             || run.remaining_ms <= 0
             || run.lease_ms <= 0
-            || db.cancelled(&run).await.map_err(failure)?
-            || !db.can_delegate(subject).await.map_err(failure)?
-            || db.grant(subject, "sandbox").await.map_err(failure)? != Some(version.connection_id)
+            || run.release() != q.release.as_ref().map(|(pin, _)| pin)
         {
             return Err(Failure::Forbidden);
         }
@@ -81,7 +82,7 @@ impl Ingress for Reviewer {
         let (db, r) = self
             .verify(&m.platform_task_id, &m.subject, m.expires_at)
             .await?;
-        db.accept_specialist(&r, &self.request.input)
+        db.accept_specialist(&r, &self.request.input, self.target.as_ref())
             .await
             .map_err(failure)
     }
@@ -131,9 +132,25 @@ pub(super) async fn dispatch(pool: &PgPool, q: Request) -> Reply {
         tokens: q.token_limit,
         cost: q.cost_limit,
     };
-    let metadata = json!({"caller":"agent-gateway","audience":"pr-reviewer","tenant":"demo",
+    let mut metadata = json!({"caller":"agent-gateway","audience":"pr-reviewer","tenant":"demo",
         "project":"review","environment":"sandbox","deployment":"reviewer-private","subject":q.subject,
         "versionId":version,"platformTaskId":child,"expiresAt":q.expires_at,"parent":parent});
+    let release = q.release.as_ref().map(|(pin, _)| pin.clone());
+    let target = if let Some((pin, address)) = &q.release {
+        metadata["environment"] = json!(pr::TARGET_ENV);
+        metadata["deployment"] = json!(pin.job_id);
+        metadata["release"] = json!(pin);
+        let Some(profile) = gateway::Authority::fixture().read_profile(workflow::fixture::IMAGE)
+        else {
+            return Reply::Denied;
+        };
+        Some(Target {
+            address: *address,
+            profile,
+        })
+    } else {
+        None
+    };
     let send = json!({"metadata":metadata,"message":{"role":"ROLE_USER","messageId":q.operation,
         "parts":[{"text":q.input.to_string()}]}});
     // An ephemeral key for this private gateway/receiver pair only.
@@ -144,12 +161,14 @@ pub(super) async fn dispatch(pool: &PgPool, q: Request) -> Reply {
     let lose = q.scenario == "specialist-unknown";
     let agent = a2a::specialist_fixture(
         parent,
+        release,
         *version,
         key,
         Reviewer {
             pool: pool.clone(),
             request: Arc::new(q),
             child,
+            target,
         },
     );
     let (id, _) = match signed_rpc(

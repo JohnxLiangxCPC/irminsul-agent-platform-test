@@ -15,6 +15,9 @@ use workflow_runtime::{Runtime, gateway::Sandbox};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), &'static str> {
+    if std::env::args().skip(1).eq(["serve-portal-fixture"]) {
+        return portal_fixture().await;
+    }
     let pool = connect("workflow").await?;
     let worker = Arc::new(
         Runtime::new(pool.clone(), Arc::new(Sandbox::new(pool.clone())))
@@ -74,4 +77,58 @@ async fn main() -> Result<(), &'static str> {
     };
     let (result, _) = tokio::join!(async { server.await }, drain);
     result.map_err(|_| "workflow listener stopped")
+}
+
+/// Local, opt-in companion to api serve --mode portal. Neither the private
+/// container entrypoint nor this listener can select an external provider.
+async fn portal_fixture() -> Result<(), &'static str> {
+    use sqlx::{PgPool, postgres::PgConnectOptions};
+    use std::{env, net::IpAddr};
+    use workflow_runtime::portal::Settings;
+    const BAD: &str = "invalid isolated workflow fixture configuration";
+    if env::var("BOUNDARY").as_deref() != Ok("fixture") {
+        return Err(BAD);
+    }
+    let opts = env::var("IRMINSUL_WORKFLOW_DATABASE_URL")
+        .map_err(|_| BAD)?
+        .parse::<PgConnectOptions>()
+        .map_err(|_| BAD)?;
+    if opts.get_username() != "irminsul_workflow"
+        || !opts
+            .get_host()
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err(BAD);
+    }
+    let target = env::var("IRMINSUL_TARGET_RUNTIME_BIND")
+        .map_err(|_| BAD)?
+        .parse()
+        .map_err(|_| BAD)?;
+    let config: Settings =
+        serde_json::from_str(&env::var("IRMINSUL_TEST_AGENT_GATEWAY").map_err(|_| BAD)?)
+            .map_err(|_| BAD)?;
+    let address = config.address;
+    let pool = PgPool::connect_with(opts).await.map_err(|_| BAD)?;
+    let worker = Arc::new(
+        Runtime::new(pool.clone(), Arc::new(Sandbox::new(pool)))
+            .await
+            .and_then(|w| w.published(target))
+            .map_err(|_| BAD)?,
+    );
+    let app = config.router(worker.clone()).map_err(|_| BAD)?;
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|_| "fixture bind failed")?;
+    let drain = async {
+        loop {
+            if !matches!(worker.tick().await, Ok(true)) {
+                sleep(Duration::from_millis(125)).await;
+            }
+        }
+    };
+    tokio::select! {
+        result=axum::serve(listener,app)=>result.map_err(|_|"fixture listener stopped"),
+        _=drain=>Err("worker stopped"),
+    }
 }

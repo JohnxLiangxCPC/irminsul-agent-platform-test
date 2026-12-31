@@ -188,7 +188,7 @@ impl ScopedTx {
         } else {
             "rollout_intent"
         };
-        let workflow = attempt.manifest()["action"] == publication::workflow::ACTION;
+        let workflow = publication::workflow::is_workflow(&attempt.manifest()["action"]);
         let result = sqlx::query(
             "INSERT INTO irminsul.audit_events
              (tenant_id,project_id,event_id,actor_id,service,event_type,version_id,environment,
