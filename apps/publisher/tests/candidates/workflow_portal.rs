@@ -554,3 +554,148 @@ async fn studio_browser_workflow_portal_rollback(owner: PgPool) {
         println!("W04-C Portal verified two owned tasks, two returns, seven model receipts, rollback and recovery");
     }).await.unwrap();
 }
+
+fn release_api(h: &Lab, name: &str) -> Router {
+    api::releases::workflow_fixture(h.app.clone(), BIND.parse().unwrap(), target())
+        .layer(axum::Extension(actor(name)))
+}
+
+async fn review_request(api: &Router, path: &str, approval: Option<Value>, status: u16) -> Value {
+    let req = if let Some(body) = approval {
+        HttpRequest::post(path)
+            .header("content-type", "application/json")
+            .header("idempotency-key", key(812).to_string())
+            .body(Body::from(body.to_string()))
+    } else {
+        HttpRequest::get(path).body(Body::empty())
+    };
+    let response = api.clone().oneshot(req.unwrap()).await.unwrap();
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let data = to_bytes(response.into_body(), 16384).await.unwrap();
+    let text = String::from_utf8_lossy(&data);
+    for private in [
+        "instructions",
+        "writer",
+        "private-test-input",
+        "secret://",
+        "127.0.0.1",
+        "Recovery guide",
+    ] {
+        assert!(!text.contains(private));
+    }
+    serde_json::from_slice(&data).unwrap_or(Value::Null)
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn workflow_release_http_requires_current_proof_and_both_grants(owner: PgPool) {
+    let h = Lab::new(&owner).await;
+    let v = h.freeze(GUIDE, 1).await;
+    let path = format!("/api/v1/workflow-releases/{v}");
+    let router = release_api(&h, "publisher");
+    let anonymous = api::releases::workflow_fixture(h.app.clone(), BIND.parse().unwrap(), target());
+    review_request(&anonymous, &path, None, 401).await;
+    review_request(&release_api(&h, "author"), &path, None, 403).await;
+    review_request(&release_api(&h, "peer"), &path, None, 403).await;
+    review_request(&router, &path, None, 404).await;
+    h.test(v, 10, false).await;
+    let reviewed = review_request(&router, &path, None, 200).await;
+    let cli = store(&h.app, &actor("publisher"))
+        .review_workflow(v, &target())
+        .await
+        .unwrap();
+    assert_eq!(reviewed["manifest"], *cli.manifest());
+    assert_eq!(reviewed["reviewDigest"], cli.digest());
+    let body = json!({"reviewDigest":reviewed["reviewDigest"],"expiresAt":reviewed["expiresAt"]});
+    let mut forged = body.clone();
+    forged["target"] = json!("other");
+    review_request(&router, &path, Some(forged), 422).await;
+    let mut expired = body.clone();
+    expired["expiresAt"] = json!(1);
+    review_request(&router, &path, Some(expired), 403).await;
+    let mut stale = body.clone();
+    stale["reviewDigest"] = json!("stale");
+    review_request(&router, &path, Some(stale.clone()), 409).await;
+    let bad = format!("{path}/rollback/{}", key(999));
+    review_request(&router, &bad, None, 409).await;
+    review_request(&router, &bad, Some(body.clone()), 409).await;
+    let receipt = review_request(&router, &path, Some(body.clone()), 202).await;
+    assert_eq!(receipt["versionId"], json!(v));
+    assert_eq!(
+        receipt,
+        review_request(&router, &path, Some(body.clone()), 202).await
+    );
+    review_request(&router, &path, Some(stale), 409).await;
+    sqlx::query(
+        "DELETE FROM irminsul.connection_grants WHERE tenant_id='demo' AND actor_id='publisher'
+        AND connection_id='00000000-0000-0000-0000-000000000001'",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    review_request(&router, &path, None, 403).await;
+    review_request(&router, &path, Some(body), 403).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM irminsul.workflow_publications")
+            .fetch_one(&owner)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_workflow_release(owner: PgPool) {
+    let h = Lab::new(&owner).await;
+    let v = h.freeze(GUIDE, 1).await;
+    h.test(v, 10, false).await;
+    let mut source = String::new();
+    let mut current = String::new();
+    for revision in [1, 3] {
+        let api = api::releases::fixture(
+            h.app.clone(),
+            BIND.parse().unwrap(),
+            storage::releases::promotion::FixtureTarget::new(target().address),
+        )
+        .layer(axum::Extension(actor("publisher")))
+        .merge(release_api(&h, "publisher"));
+        let mut command = super::super::preview::studio::browser_command(api).await;
+        let status = tokio::time::timeout(
+            Duration::from_secs(45),
+            command
+                .args(["release", "workflow", &v.to_string(), &source, &current])
+                .status(),
+        )
+        .await
+        .expect("workflow release browser timed out")
+        .unwrap();
+        assert!(status.success());
+        let jobs: Vec<(Uuid, Value)> = sqlx::query_as(
+            "SELECT id,manifest FROM irminsul.workflow_publications WHERE state='queued' AND version_id=$1",
+        ).bind(v).fetch_all(&owner).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        let (job, manifest) = &jobs[0];
+        assert_eq!(h.f.attempts(Register), revision - 1);
+        if revision == 1 {
+            assert_eq!(manifest["action"], "promote_workflow_fixture");
+            h.activate(v, *job, 1).await;
+            source = job.to_string();
+            current = h.publish(GUIDE, 2).await["jobId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        } else {
+            assert_eq!(manifest["action"], "rollback_workflow_fixture");
+            assert_eq!(manifest["rollbackOf"]["jobId"], source);
+            assert_eq!(manifest["baseline"]["jobId"], current);
+            assert_eq!(
+                h.verify(current.parse().unwrap()).await.unwrap()["pin"]["revision"],
+                2
+            );
+            h.activate(v, *job, 3).await;
+        }
+    }
+    h.app.close().await;
+    h.worker_pool.close().await;
+}

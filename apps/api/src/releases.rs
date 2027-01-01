@@ -17,29 +17,61 @@ use storage::{
     releases::{
         Receipt, ReleaseStore, Request,
         promotion::{Command, FixtureTarget},
+        rollout::workflow::{Change, Target},
     },
 };
 use uuid::Uuid;
 
-struct Context {
+struct Context<T = FixtureTarget> {
     pool: PgPool,
     runtime: SocketAddr,
-    target: FixtureTarget,
+    target: T,
 }
 
 pub fn fixture(pool: PgPool, runtime: SocketAddr, target: FixtureTarget) -> Router {
-    Router::new()
-        .route("/api/v1/versions/{id}/private-review", get(private_review))
-        .route(
-            "/api/v1/versions/{id}/private-approvals",
-            post(private_approve),
-        )
-        .route("/api/v1/versions/{id}/private-jobs", post(private_queue))
-        .route("/api/v1/releases", get(list))
-        .route("/api/v1/releases/{id}", get(read))
-        .route("/api/v1/releases/{id}/rollback", post(rollback))
-        .route("/api/v1/versions/{id}/release-review", get(review))
-        .route("/api/v1/versions/{id}/releases", post(approve))
+    protected(
+        Router::new()
+            .route("/api/v1/versions/{id}/private-review", get(private_review))
+            .route(
+                "/api/v1/versions/{id}/private-approvals",
+                post(private_approve),
+            )
+            .route("/api/v1/versions/{id}/private-jobs", post(private_queue))
+            .route("/api/v1/releases", get(list))
+            .route("/api/v1/releases/{id}", get(read))
+            .route("/api/v1/releases/{id}/rollback", post(rollback))
+            .route("/api/v1/versions/{id}/release-review", get(review))
+            .route("/api/v1/versions/{id}/releases", post(approve))
+            .with_state(Arc::new(Context {
+                pool,
+                runtime,
+                target,
+            })),
+    )
+}
+
+/// Only the isolated publisher composition supplies the reviewed workflow profile.
+pub fn workflow_fixture(pool: PgPool, runtime: SocketAddr, target: Target) -> Router {
+    protected(
+        Router::new()
+            .route(
+                "/api/v1/workflow-releases/{id}",
+                get(workflow_review).post(workflow_approve),
+            )
+            .route(
+                "/api/v1/workflow-releases/{id}/rollback/{source}",
+                get(workflow_review).post(workflow_approve),
+            )
+            .with_state(Arc::new(Context {
+                pool,
+                runtime,
+                target,
+            })),
+    )
+}
+
+fn protected(router: Router) -> Router {
+    router
         .layer(DefaultBodyLimit::max(1024))
         .layer(map_response(|mut response: Response| async move {
             response.headers_mut().insert(
@@ -48,14 +80,9 @@ pub fn fixture(pool: PgPool, runtime: SocketAddr, target: FixtureTarget) -> Rout
             );
             response
         }))
-        .with_state(Arc::new(Context {
-            pool,
-            runtime,
-            target,
-        }))
 }
 
-impl Context {
+impl<T> Context<T> {
     fn store<'a>(&'a self, identity: &'a Identity) -> ReleaseStore<'a> {
         ReleaseStore {
             pool: &self.pool,
@@ -63,7 +90,9 @@ impl Context {
             runtime: self.runtime,
         }
     }
+}
 
+impl Context {
     async fn execute(
         &self,
         identity: &Identity,
@@ -183,11 +212,7 @@ async fn private_review(
     };
     // The digest binds the full manifest. Keep runtime URLs and sandbox inputs server-side.
     let m = review.manifest();
-    let expires_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .as_secs()
-        + 600;
+    let expires_at = suggested_expiry()?;
     Ok(Json(json!({
         "versionId":version,"definitionDigest":m["definitionDigest"],"reviewDigest":review.digest(),
         "bindingDigest":m["bindingDigest"],"tenant":m["tenant"],"project":m["project"],
@@ -256,5 +281,74 @@ async fn private_queue(
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"versionId":version,"approvalId":body.approval_id,"jobId":id})),
+    ))
+}
+
+fn suggested_expiry() -> Result<u64, StatusCode> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .as_secs()
+        + 600)
+}
+
+#[derive(Deserialize)]
+struct WorkflowPath {
+    id: Uuid,
+    source: Option<Uuid>,
+}
+
+impl WorkflowPath {
+    fn change(&self) -> Change {
+        Change {
+            version: self.id,
+            rollback: self.source,
+        }
+    }
+}
+
+async fn workflow_review(
+    Caller(who): Caller,
+    State(s): State<Arc<Context<Target>>>,
+    Path(path): Path<WorkflowPath>,
+) -> Result<Json<Value>, StatusCode> {
+    let review = s
+        .store(&who)
+        .review_workflow(path.change(), &s.target)
+        .await
+        .map_err(status)?;
+    // The workflow manifest is the same redacted evidence used by the CLI.
+    Ok(Json(json!({
+        "reviewDigest": review.digest(), "manifest": review.manifest(), "expiresAt": suggested_expiry()?
+    })))
+}
+
+async fn workflow_approve(
+    Caller(who): Caller,
+    State(s): State<Arc<Context<Target>>>,
+    Path(path): Path<WorkflowPath>,
+    headers: HeaderMap,
+    Json(body): Json<Approval>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    let key = key(&headers)?
+        .parse()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let job = s
+        .store(&who)
+        .approve_workflow(
+            path.change(),
+            &s.target,
+            &body.review_digest,
+            body.expires_at,
+            key,
+        )
+        .await
+        .map_err(status)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "versionId": path.id, "rollbackOf": path.source, "jobId": job,
+            "reviewDigest": body.review_digest, "expiresAt": body.expires_at
+        })),
     ))
 }

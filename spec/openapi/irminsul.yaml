@@ -902,6 +902,90 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/ReleaseCandidate' }
         '403': { description: Publisher role or connection grant missing }
+  /api/v1/workflow-releases/{id}:
+    get:
+      operationId: reviewWorkflowRelease
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Tested private workflow and target evidence with suggested approval expiry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkflowReleaseReview' }
+        '403': { description: Publisher or connection access denied, or invalid expiry }
+        '404': { description: No eligible tested version }
+        '409': { description: Comparison, rollback source or request conflict }
+    post:
+      operationId: approveWorkflowRelease
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewDigest, expiresAt]
+              properties:
+                reviewDigest: { type: string }
+                expiresAt: { type: integer, format: int64, description: Future Unix timestamp in seconds }
+      responses:
+        '202':
+          description: Original queued job receipt including on authorized retry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkflowReleaseJob' }
+        '400': { description: Invalid identifier or operation key }
+        '422': { description: Invalid approval payload }
+        '403': { description: Publisher or connection access denied, or invalid expiry }
+        '404': { description: No eligible tested version }
+        '409': { description: Comparison, rollback source or request conflict }
+  /api/v1/workflow-releases/{id}/rollback/{source}:
+    get:
+      operationId: reviewWorkflowRollback
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: source, in: path, required: true, description: Exact draining job, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Tested private workflow and target evidence with suggested approval expiry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkflowReleaseReview' }
+        '403': { description: Publisher or connection access denied, or invalid expiry }
+        '404': { description: No eligible tested version }
+        '409': { description: Comparison, rollback source or request conflict }
+    post:
+      operationId: approveWorkflowRollback
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - { name: source, in: path, required: true, description: Exact draining job, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewDigest, expiresAt]
+              properties:
+                reviewDigest: { type: string }
+                expiresAt: { type: integer, format: int64, description: Future Unix timestamp in seconds }
+      responses:
+        '202':
+          description: Original queued job receipt including on authorized retry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkflowReleaseJob' }
+        '400': { description: Invalid identifier or operation key }
+        '422': { description: Invalid approval payload }
+        '403': { description: Publisher or connection access denied, or invalid expiry }
+        '404': { description: No eligible tested version }
+        '409': { description: Comparison, rollback source or request conflict }
   /api/v1/versions/{id}/private-review:
     get:
       operationId: reviewPrivateCandidate
@@ -1432,6 +1516,70 @@ components:
                   path: { type: string }
                   before: { type: [string, 'null'] }
                   after: { type: [string, 'null'] }
+    WorkflowReleasePin:
+      type: object
+      required: [jobId, versionId, registrationId, revision, digest]
+      properties:
+        jobId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        registrationId: { type: string }
+        revision: { type: integer }
+        digest: { type: string }
+    WorkflowReleaseReview:
+      type: object
+      required: [manifest, reviewDigest, expiresAt]
+      properties:
+        reviewDigest: { type: string }
+        expiresAt: { type: integer, format: int64 }
+        manifest:
+          type: object
+          required: [action, tenant, project, environment, alias, versionId, definitionDigest, nodes, cardDigest, baseline, testEvent, privateRevision, delegated, privateBinding, limits, profile, changes]
+          properties:
+            action: { type: string, enum: [promote_workflow_fixture, rollback_workflow_fixture] }
+            tenant: { type: string }
+            project: { type: string }
+            environment: { const: target-fixture }
+            alias: { const: workflow-assistant }
+            versionId: { type: string, format: uuid }
+            definitionDigest: { type: string }
+            nodes: { type: array, items: { type: string } }
+            cardDigest: { type: string }
+            baseline:
+              oneOf:
+                - $ref: '#/components/schemas/WorkflowReleasePin'
+                - { type: 'null' }
+            rollbackOf: { $ref: '#/components/schemas/WorkflowReleasePin' }
+            testEvent: { type: string, format: uuid }
+            privateRevision: { type: integer }
+            delegated: { type: boolean }
+            privateBinding: { type: string }
+            profile: { type: string }
+            limits:
+              type: object
+              required: [maxAttempts, maxSeconds, maxTokens]
+              properties:
+                maxAttempts: { type: integer }
+                maxSeconds: { type: integer }
+                maxTokens: { type: integer }
+                maxCostUnits: { type: integer }
+            changes:
+              type: array
+              items:
+                type: object
+                required: [field, from, to]
+                properties:
+                  field: { type: string, enum: [connection, environment, visibility] }
+                  from: { type: string }
+                  to: { type: string }
+    WorkflowReleaseJob:
+      type: object
+      required: [jobId, versionId, rollbackOf, reviewDigest, expiresAt]
+      properties:
+        jobId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        rollbackOf: { type: [string, 'null'], format: uuid }
+        reviewDigest: { type: string }
+        expiresAt: { type: integer, format: int64 }
     PrivateReview:
       type: object
       required: [versionId, definitionDigest, reviewDigest, bindingDigest, tenant, project, environment, target, alias, action, visibility, requiredNodes, registrationName, agentName, changedFields, baseline, expiresAt]

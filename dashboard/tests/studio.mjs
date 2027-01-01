@@ -579,6 +579,31 @@ async function verifyEvaluation(mode) {
   await shot("evaluation-mobile-" + mode);
 }
 
+async function lostReply(path, submit, body, status) {
+  let first;
+  await page.route(origin + path, async route => {
+    const request = route.request();
+    const response = await route.fetch();
+    first = { status: response.status(), data: await response.json(), key: request.headers()["idempotency-key"],
+      body: request.postData(), csrf: request.headers()["x-csrf-token"] };
+    await route.abort();
+  }, { times: 1 });
+  await submit.click();
+  await shown("未確認收據。請留在此頁，以原請求重試。");
+  assert.equal(first.status, status);
+  assert.equal(first.csrf, "fixture-only");
+  assert.deepEqual(JSON.parse(first.body), body);
+  assert.match(first.key, /^[a-f0-9-]{36}$/);
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + path), button("以原請求重試").click(),
+  ]);
+  assert.equal(response.status(), status);
+  assert.equal(response.request().headers()["idempotency-key"], first.key);
+  assert.equal(response.request().postData(), first.body);
+  assert.deepEqual(await response.json(), first.data);
+  return first;
+}
+
 async function verifyPrivate(version) {
   const path = "/api/v1/versions/" + version + "/private-";
   await page.goto(origin + "/#releases");
@@ -624,37 +649,13 @@ async function verifyPrivate(version) {
   await shot("private-review-mobile");
   await consent.check();
 
-  async function lostReply(stage, submit, body, status) {
-    let first;
-    await page.route(origin + path + stage, async route => {
-      const request = route.request();
-      const response = await route.fetch();
-      first = { status: response.status(), data: await response.json(), key: request.headers()["idempotency-key"],
-        body: request.postData(), csrf: request.headers()["x-csrf-token"] };
-      await route.abort();
-    }, { times: 1 });
-    await submit.click();
-    await shown("未確認收據。請留在此頁，以原請求重試。");
-    assert.equal(first.status, status);
-    assert.equal(first.csrf, "fixture-only");
-    assert.deepEqual(JSON.parse(first.body), body);
-    assert.match(first.key, /^[a-f0-9-]{36}$/);
-    const [response] = await Promise.all([
-      page.waitForResponse(r => r.url() === origin + path + stage), button("以原請求重試").click(),
-    ]);
-    assert.equal(response.status(), status);
-    assert.equal(response.request().headers()["idempotency-key"], first.key);
-    assert.equal(response.request().postData(), first.body);
-    assert.deepEqual(await response.json(), first.data);
-    return first;
-  }
-  const approved = await lostReply("approvals", approve,
+  const approved = await lostReply(path + "approvals", approve,
     { reviewDigest: review.reviewDigest, expiresAt: review.expiresAt }, 200);
   await shown("已核准，等待排隊");
   const approvalId = approved.data.approvalId;
   await shown(approvalId);
   assert.ok(requests.every(r => r.path !== path + "jobs"));
-  const queued = await lostReply("jobs", button("排入私有註冊佇列"), { approvalId }, 202);
+  const queued = await lostReply(path + "jobs", button("排入私有註冊佇列"), { approvalId }, 202);
   assert.notEqual(approved.key, queued.key);
   await shown("私有註冊已排隊");
   await shown(queued.data.jobId);
@@ -670,7 +671,90 @@ async function verifyPrivate(version) {
   console.error("Private registration review and replay passed");
 }
 
+async function verifyWorkflowRelease(version, source, current) {
+  const base = "/api/v1/workflow-releases/" + version;
+  const path = source ? base + "/rollback/" + source : base;
+  await page.goto(origin + "/#releases");
+  await page.getByRole("link", { name: "工作流程發布" }).click();
+  const inspect = button("核對發布條件");
+  await page.getByLabel("工作流程版本 ID").fill(version);
+  const conflict = "發布條件已變更或回滾來源不符。請重新核對版本與工作 ID。";
+  if (source) {
+    // A draining version cannot be promoted or restored from the active job.
+    await inspect.click();
+    await shown(conflict);
+    await page.getByRole("combobox", { name: "操作" }).selectOption("rollback");
+    assert.ok(await inspect.isDisabled());
+    const input = page.getByLabel("回滾來源工作 ID");
+    await input.fill(current);
+    await inspect.click();
+    await shown(conflict);
+    await input.fill(source);
+  }
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + path), inspect.click(),
+  ]);
+  assert.equal(response.status(), 200);
+  const review = await response.json();
+  const m = review.manifest;
+  assert.equal(m.versionId, version);
+  assert.equal(m.rollbackOf?.jobId ?? "", source);
+  assert.equal(m.baseline?.jobId ?? "", current);
+  await shown(review.reviewDigest);
+  await page.getByText("核對測試與綁定證據").click();
+  await shown(m.testEvent);
+  await shown(m.privateBinding);
+  await shown(m.profile);
+  await shown(m.cardDigest);
+  if (source) {
+    await shown(current);
+    await shown(source);
+    await shown("目前生效版本");
+    await shown("回滾來源");
+  } else await shown("目前尚無生效版本。");
+  const approve = button(source ? "核准工作流程回滾並排隊" : "核准工作流程發布並排隊");
+  const consent = page.getByRole("checkbox");
+  assert.ok(await approve.isDisabled());
+  await shot(source ? "workflow-rollback" : "workflow-promotion");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot(source ? "workflow-rollback-mobile" : "workflow-promotion-mobile");
+  await consent.check();
+  // A stale submission must discard the old confirmation before a fresh review.
+  await page.route(origin + path, route => route.fulfill({ status: 409, body: "" }), { times: 1 });
+  await approve.click();
+  await shown(conflict);
+  assert.equal(await consent.count(), 0);
+  // Do not trust a review for a different version or rollback job.
+  const wrong = source ? { rollbackOf: { ...m.rollbackOf, jobId: current } } : { versionId: m.testEvent };
+  await page.route(origin + path, route => route.fulfill({ json: { ...review, manifest: { ...m, ...wrong } } }), { times: 1 });
+  await inspect.click();
+  await shown(conflict);
+  assert.equal(await consent.count(), 0);
+  const [fresh] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + path), inspect.click(),
+  ]);
+  const { reviewDigest, expiresAt } = await fresh.json();
+  await shown(reviewDigest);
+  assert.ok(!await consent.isChecked());
+  await consent.check();
+  const queued = await lostReply(path, approve, { reviewDigest, expiresAt }, 202);
+  await shown(source ? "工作流程回滾已排隊" : "工作流程發布已排隊");
+  await shown(queued.data.jobId);
+  assert.equal(queued.data.rollbackOf ?? "", source);
+  assert.equal(await approve.count(), 0);
+  await shot(source ? "workflow-rollback-queued" : "workflow-promotion-queued");
+  assert.equal(requests.filter(r => r.method === "POST").length, 1);
+  for (const r of requests) {
+    assert.ok(["/api/v1/me", "/api/v1/releases", base, path, base + "/rollback/" + current].includes(r.path));
+    if (r.path.startsWith(base)) assert.equal(r.headers["x-csrf-token"], "fixture-only");
+    assert.ok(!r.headers.authorization);
+  }
+  assert.deepEqual(failures, []);
+  console.error("Workflow release review and replay passed", source ? "rollback" : "promotion");
+}
+
 async function verifyReleases(mode, version) {
+  if (mode === "workflow") return verifyWorkflowRelease(version, process.argv[6], process.argv[7]);
   if (mode === "private") return verifyPrivate(version);
   await page.goto(origin + "/#releases");
   await shown("測試通過");

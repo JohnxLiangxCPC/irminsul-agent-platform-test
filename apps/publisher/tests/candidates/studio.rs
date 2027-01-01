@@ -172,7 +172,7 @@ async fn publish_sample(pool: &PgPool, version: Uuid, digest: &str) -> Uuid {
     Uuid::parse_str(job["jobId"].as_str().unwrap()).unwrap()
 }
 
-async fn browser_command(mut app: Router) -> Command {
+pub(in crate::rollout) async fn browser_command(mut app: Router) -> Command {
     // This preauthenticated harness exercises the editor independently of V17.
     app = app.route(
         "/api/v1/me",

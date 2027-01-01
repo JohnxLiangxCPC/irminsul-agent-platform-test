@@ -1,9 +1,10 @@
 //! Workflow releases use the same Publisher attempt and response checks as
 //! Agent releases. Separate rows preserve both immutable version foreign keys.
 use super::*;
+pub use publication::workflow::{Change, Target};
 use publication::{
     Review,
-    workflow::{Change, Target, acknowledged, compare, is_workflow},
+    workflow::{acknowledged, compare, is_workflow},
 };
 use serde_json::json;
 

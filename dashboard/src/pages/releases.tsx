@@ -212,6 +212,7 @@ export function Releases() {
   return <div class="releases">
     <header><div><h1>發布審批</h1><p>比較已測試的私有版本與模擬發布目標。</p></div>
       <div class="row release-links">
+        <a class="button" href="#releases/workflow"><Layers3/>工作流程發布</a>
         <a class="button" href="#releases/private"><ShieldCheck/>審核私有版本</a>
         <button onClick={refresh} disabled={!list && !error}><RefreshCw/>重新整理</button>
       </div></header>

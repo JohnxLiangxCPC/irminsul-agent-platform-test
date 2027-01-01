@@ -9,7 +9,7 @@ mod runs;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "studio.rs"]
-mod studio;
+pub(super) mod studio;
 
 use super::*;
 use agent_runtime::Runtime;

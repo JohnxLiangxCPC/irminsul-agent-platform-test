@@ -13,7 +13,7 @@ client.interceptors.error.use((error, response, request) =>
 let csrf: string | undefined;
 client.interceptors.request.use(request => {
   const path = new URL(request.url).pathname;
-  const privateRead = path.endsWith("/private-review") ||
+  const privateRead = path.endsWith("/private-review") || path.startsWith("/api/v1/workflow-releases/") ||
     path.startsWith("/api/v1/workflows/") || path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
   if (csrf && (request.method !== "GET" || privateRead)) request.headers.set("X-CSRF-Token", csrf);
   return request;
@@ -204,6 +204,58 @@ export async function queuePrivateCandidate(versionId: string, approvalId: strin
   });
   if (response.status !== 202 || data?.versionId !== versionId || data.approvalId !== approvalId ||
       !uuid.test(data.jobId)) throw new Failure(502);
+  return data.jobId;
+}
+
+export type { WorkflowReleaseReview, WorkflowReleasePin } from "@irminsul/sdk/studio";
+
+function validPin(pin: sdk.WorkflowReleasePin) {
+  return pin && uuid.test(pin.jobId) && uuid.test(pin.versionId) && digest.test(pin.digest) &&
+    typeof pin.registrationId === "string" && validReference(pin.registrationId) && Number.isSafeInteger(pin.revision) && pin.revision > 0;
+}
+
+export async function reviewWorkflowRelease(version: string, rollback?: string) {
+  if (!uuid.test(version) || (rollback !== undefined && !uuid.test(rollback))) throw new Failure(400);
+  const id = version.toLowerCase();
+  const source = rollback?.toLowerCase();
+  const { data: review } = source ?
+    await sdk.reviewWorkflowRollback({ ...request, path: { id, source } }) :
+    await sdk.reviewWorkflowRelease({ ...request, path: { id } });
+  const m = review.manifest;
+  const prior = m.rollbackOf;
+  const base = m.baseline;
+  const [connection, environment, visibility] = m.changes;
+  const limits = m.limits;
+  if (m.versionId !== id || m.tenant !== "demo" || m.project !== "review" || m.environment !== "target-fixture" ||
+      m.alias !== "workflow-assistant" || !Number.isSafeInteger(review.expiresAt) ||
+      !Number.isSafeInteger(m.privateRevision) || m.privateRevision < 1 || !uuid.test(m.testEvent) ||
+      ![review.reviewDigest, m.definitionDigest, m.cardDigest, m.privateBinding, m.profile].every(d => digest.test(d)) ||
+      typeof m.delegated !== "boolean" || m.nodes.join(",") !== "node-a,node-b" ||
+      ![limits.maxAttempts, limits.maxTokens, limits.maxSeconds, limits.maxCostUnits ?? 1]
+        .every(n => Number.isSafeInteger(n) && n > 0) ||
+      m.changes.length !== 3 || connection.field !== "connection" || !uuid.test(connection.from) ||
+      !uuid.test(connection.to) || connection.from === connection.to ||
+      environment.field !== "environment" || environment.from !== "sandbox" || environment.to !== m.environment ||
+      visibility.field !== "visibility" || visibility.from !== "private" || visibility.to !== "public" ||
+      (base !== null && (!validPin(base) || base.versionId === id)) ||
+      (source ? m.action !== "rollback_workflow_fixture" || !base || !prior || !validPin(prior) ||
+        prior.versionId !== id || prior.jobId !== source || prior.digest !== m.definitionDigest ||
+        prior.jobId === base.jobId || prior.revision >= base.revision :
+        m.action !== "promote_workflow_fixture" || prior !== undefined)) throw new Failure(409);
+  return review;
+}
+
+export async function approveWorkflowRelease(review: sdk.WorkflowReleaseReview, operation: string) {
+  const { versionId: id, rollbackOf } = review.manifest;
+  const body = { reviewDigest: review.reviewDigest, expiresAt: review.expiresAt };
+  const args = { ...request, headers: key(operation), body };
+  const { data, response } = rollbackOf ?
+    await sdk.approveWorkflowRollback({ ...args, path: { id, source: rollbackOf.jobId } }) :
+    await sdk.approveWorkflowRelease({ ...args, path: { id } });
+  if (response.status !== 202 || data?.versionId !== id || data.rollbackOf !== (rollbackOf?.jobId ?? null) ||
+      data.reviewDigest !== body.reviewDigest || data.expiresAt !== body.expiresAt ||
+      !uuid.test(data.jobId) || data.jobId === rollbackOf?.jobId || data.jobId === review.manifest.baseline?.jobId)
+    throw new Failure(502);
   return data.jobId;
 }
 

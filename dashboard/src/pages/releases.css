@@ -63,3 +63,11 @@
 .private-lookup label { margin: 0; flex: 1 1 400px }
 .private-lookup .hint { margin-top: 4px }
 .private-lookup input { font: 13px/1.6 ui-monospace, monospace }
+.workflow-release form { max-width: 680px }
+.workflow-release form label { margin: 0 }
+.workflow-release form button { align-self: start }
+.workflow-release thead th:last-child { width: 40% }
+@media (max-width: 640px) {
+  .workflow-release .release-diff td:last-child { grid-column: 1 / -1; grid-row: auto }
+  .workflow-release .release-diff tr { grid-template-columns: minmax(0, 1fr) }
+}
