@@ -204,7 +204,21 @@ async function checkBrowser(browser) {
     { ...user, origin: studio }, { ...user, origin: studio, cookie: forged },
     { ...author, origin: portal }, { origin: studio, cookie: author.cookie },
   ]) assert.equal((await direct(studio, drafts, { ...headers, ...key }, draft)).status, 403);
-  assert.equal((await direct(studio, drafts, { ...author, ...key }, draft)).status, 201);
+  const created = await direct(studio, drafts, { ...author, ...key }, draft);
+  assert.equal(created.status, 201);
+  // This profile has no catalog adapter. Only scoped history should be available here.
+  const agentId = JSON.parse(created.body).agent_id;
+  async function historyFor(page) {
+    await page.getByRole("button", { name: "查詢變更紀錄" }).click();
+    const dialog = page.getByRole("dialog", { name: "Agent 變更紀錄" });
+    await dialog.getByLabel("Agent ID").fill(agentId);
+    await dialog.getByRole("button", { name: "查詢", exact: true }).click();
+    return dialog;
+  }
+  const history = await historyFor(s);
+  await history.getByText(/author-17/).waitFor();
+  assert.equal(await history.getByRole("button", { name: "開啟草稿" }).count(), 0);
+  await history.getByRole("button", { name: "關閉紀錄" }).click();
   const workflow = "/api/v1/workflows/drafts/revise-guide";
   assert.equal((await direct(portal, workflow, user)).status, 404);
   assert.equal((await direct(studio, workflow, { cookie: author.cookie })).status, 401);
@@ -228,6 +242,10 @@ async function checkBrowser(browser) {
   nextSubject = "peer";
   const reviewer = await login(peer, "studio", studio);
   assert.equal(nextSubject, undefined);
+  const denied = await historyFor(peer);
+  await denied.getByText("查無可讀取的變更紀錄。").waitFor();
+  assert.equal(await denied.getByRole("listitem").count(), 0);
+  await denied.getByRole("button", { name: "關閉紀錄" }).click();
   const queue = "/api/v1/skill-submissions";
   assert.equal((await direct(portal, queue, user)).status, 404);
   assert.equal((await direct(studio, queue, { ...reviewer, "x-csrf-token": "stale" })).status, 401);

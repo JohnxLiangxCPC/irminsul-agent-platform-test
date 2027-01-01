@@ -663,12 +663,8 @@ paths:
             application/json:
               schema:
                 type: array
-                items:
-                  type: object
-                  required: [revision, version_id]
-                  properties:
-                    revision: { type: integer }
-                    version_id: { type: [string, 'null'], format: uuid }
+                items: { $ref: '#/components/schemas/DraftChange' }
+        '404': { description: No visible history for this agent }
   /api/v1/versions/{id}:
     get:
       operationId: readVersion
@@ -1506,6 +1502,17 @@ components:
         version: { type: string }
         releaseId: { type: string, format: uuid }
         digest: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+    DraftChange:
+      type: object
+      required: [event_id, recorded_at_micros, actor_id, revision, action, changed_fields, version_id]
+      properties:
+        event_id: { type: string, format: uuid }
+        recorded_at_micros: { type: integer, format: int64 }
+        actor_id: { type: string }
+        revision: { type: integer, minimum: 1 }
+        action: { type: string, enum: [draft_created, draft_updated, draft_deleted, version_frozen] }
+        changed_fields: { type: array, items: { type: string } }
+        version_id: { type: [string, 'null'], format: uuid }
     Revision:
       type: object
       required: [agent_id, revision]

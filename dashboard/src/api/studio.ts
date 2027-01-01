@@ -50,14 +50,27 @@ export async function discover() {
 
 export type Catalog = Awaited<ReturnType<typeof discover>>;
 
+export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function draftHistory(id: string) {
+  if (!uuid.test(id)) throw new Failure(404);
+  const { data } = await sdk.draftHistory({ ...request, path: { id } });
+  if (!data.length) throw new Failure(404);
+  if (data.some(change => !uuid.test(change.event_id) || !Number.isSafeInteger(change.recorded_at_micros) ||
+    !Array.isArray(change.changed_fields) || (change.action === "version_frozen" ?
+      !change.version_id || !uuid.test(change.version_id) : change.version_id !== null))) throw new Failure(502);
+  return data.reverse();
+}
+
 export async function loadDraft(id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Failure(404);
+  if (!uuid.test(id)) throw new Failure(404);
   const path = { id };
   const { data: head } = await sdk.readDraft({ ...request, path });
   if (head.agent_id !== id.toLowerCase()) throw new Failure(502);
-  const { data: changes } = await sdk.draftHistory({ ...request, path });
-  const latest = changes.reverse().find(change => change.version_id)?.version_id;
-  return { head, version: latest ? await version(latest) : undefined };
+  const changes = await draftHistory(id);
+  if (changes[0].revision !== head.revision) throw new Failure(412);
+  const latest = changes.find(change => change.version_id)?.version_id;
+  return { head, version: latest ? await version(latest, head.agent_id) : undefined };
 }
 
 export async function save(body: sdk.Agent, operation: string, head?: sdk.Revision) {
@@ -74,15 +87,18 @@ export async function deleteDraft(head: sdk.Revision) {
   if (response.status !== 204) throw new Failure(502);
 }
 
-export async function version(id: string) {
-  return (await sdk.readVersion({ ...request, path: { id } })).data;
+export async function version(id: string, agentId?: string) {
+  if (!uuid.test(id)) throw new Failure(404);
+  const { data } = await sdk.readVersion({ ...request, path: { id } });
+  if (data.version_id !== id.toLowerCase() || (agentId && data.agent_id !== agentId)) throw new Failure(502);
+  return data;
 }
 
 export async function freeze(head: sdk.Revision, operation: string) {
   const { data } = await sdk.freezeVersion({
     ...request, path: { id: head.agent_id }, headers: { ...key(operation), ...match(head) },
   });
-  return version(data.version_id);
+  return version(data.version_id, head.agent_id);
 }
 
 export async function openPreview(id: string, operation: string) {

@@ -4,6 +4,7 @@ import { BookOpen, Bot, Cable, ChevronRight, FlaskConical, Folder, History, Laye
 import { Session } from "./session";
 import { RetryButton } from "@irminsul/ui";
 import { discover, Failure, type Catalog } from "./api/studio";
+import { AgentHistory } from "./pages/agent-history";
 import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
 import { Playground } from "./pages/playground";
@@ -113,6 +114,10 @@ function App({ logout }: { logout: () => void }) {
         {releases && <Releases/>}
         {skills && <Skills/>}
         {page === "workflows" && <Workflows key={id} id={id} task={task}/>}
+        {builder && status !== "loading" && (status || unavailable) && <header>
+          <h1>Agent Builder</h1>
+          <AgentHistory id={new URL(location.href).searchParams.get("draft") ?? undefined}/>
+        </header>}
         {requiresCatalog && status && <Notice status={status} retry={refresh}/>}
         {!status && catalog && page === "playground" && <Playground id={id} task={task}/>}
         {!status && catalog && page === "runs" && <Runs id={id} key={id} sessions={catalog.report.sessions}/>}

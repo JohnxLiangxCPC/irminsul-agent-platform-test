@@ -217,3 +217,35 @@ dd { margin-top: 4px; font-size: 13px }
   .card { padding: 16px }
   .tool strong { font-size: 12px }
 }
+
+.builder-actions { flex-wrap: wrap }
+.agent-id { margin-top: 14px; font-size: 12px }
+.agent-id code { user-select: all }
+.agent-history > .row:first-child { position: sticky; top: -26px; z-index: 1; background: white; padding: 10px 0; margin-top: -10px }
+.agent-history label { margin: 0 }
+.agent-history form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; margin: 20px 0 12px }
+.agent-history input { font-family: monospace; font-size: 13px }
+.agent-history form button { padding: 9px 12px }
+.agent-history .current-draft { justify-content: space-between; flex-wrap: wrap; padding: 12px 14px; border-radius: 9px; background: #eef8f5 }
+.agent-history .current-draft button { padding: 7px 12px; color: var(--accent) }
+.agent-history .warning .row { margin-top: 10px }
+.agent-history ol { list-style: none; padding: 0; margin: 10px 0 0 }
+.agent-history li { border-bottom: 1px solid var(--line); padding: 14px 0 14px 20px; position: relative }
+.agent-history li::before { content: ""; position: absolute; top: 23px; left: 1px; border-radius: 50%; background: var(--accent); width: 7px; height: 7px }
+.agent-history li:last-child { border: 0; padding-bottom: 0 }
+.agent-history li p { font-size: 13px }
+.history-version { margin-top: 10px }
+.history-version button { padding: 6px 10px; font-size: 13px }
+.history-version code { display: block; font-size: 12px; margin: 6px 0 }
+.history-version details { margin: 12px 0 }
+.history-version summary { cursor: pointer }
+.history-version details p { white-space: pre-wrap }
+.history-version a { font-weight: 600 }
+@media (max-width: 560px) {
+  .agent-history { padding: 16px }
+  .agent-history > .row:first-child { top: -16px }
+  .agent-history > .row:first-child { position: sticky; top: -26px; z-index: 1; background: white; padding: 10px 0; margin-top: -10px }
+.agent-history label { margin: 0 }
+.agent-history form { grid-template-columns: minmax(0, 1fr) }
+  .agent-history input { font-size: 12px }
+}

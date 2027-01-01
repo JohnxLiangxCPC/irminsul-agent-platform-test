@@ -100,6 +100,9 @@ async function verifyEditing() {
   await peer.getByLabel("代理指令").fill("Check the PR.");
   await peer.getByRole("button", { name: "儲存草稿" }).click();
   await peer.getByText("已儲存 · r3").waitFor();
+  await peer.getByRole("button", { name: "凍結版本" }).click();
+  await peer.getByRole("button", { name: "確認凍結" }).click();
+  await peer.getByText("v2", { exact: true }).waitFor();
   await peer.close();
   await button("儲存草稿").click();
   await page.getByText(/草稿已由其他人更新/).waitFor();
@@ -179,6 +182,86 @@ async function verifyDraftDeletion() {
   assert.equal(deletes().length, 2);
 }
 
+async function verifyHistory(sampleId) {
+  const deleted = new URL(page.url()).searchParams.get("draft");
+  const start = requests.length;
+  const lookup = page.getByRole("dialog", { name: "Agent 變更紀錄" });
+  const query = lookup.getByLabel("Agent ID");
+  const search = async id => {
+    await query.fill(id);
+    await button("查詢").click();
+  };
+  await button("開啟與歷史").click();
+  await shown("草稿已刪除");
+  assert.equal(await query.inputValue(), deleted);
+  assert.equal(await button("開啟草稿").count(), 0);
+  const events = lookup.getByRole("listitem");
+  assert.equal(await events.count(), 6);
+  assert.match(await events.first().innerText(), /刪除草稿\s*r4\s*alice/);
+  assert.match(await events.nth(2).innerText(), /更新草稿\s*r3[\s\S]*代理指令/);
+  assert.doesNotMatch(await lookup.innerText(), /Check the PR|Summarize the PR/);
+  const inspect = button("檢視版本");
+  assert.equal(await inspect.count(), 2);
+  // A response for a different Agent must never become a preview link.
+  const pin = "**/api/v1/versions/*";
+  await page.route(pin, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), agent_id: sampleId } });
+  });
+  await inspect.last().click();
+  await lookup.getByRole("alert").waitFor();
+  assert.equal(await lookup.getByRole("link").count(), 0);
+  await page.unroute(pin);
+  await inspect.last().click();
+  const old = lookup.getByRole("link", { name: "在 Playground 開啟 v1" });
+  await old.waitFor();
+  const destination = await old.getAttribute("href");
+  await lookup.getByText("凍結的代理指令與工具").click();
+  await lookup.getByText("Summarize the PR.", { exact: true }).waitFor();
+  await lookup.getByText("engineering/github__read_pr", { exact: true }).waitFor();
+  await shot("history-mobile");
+  await old.click();
+  await page.waitForURL(url => url.hash === destination);
+  await page.locator(".pinned").getByText("browser-review").waitFor();
+  await shown("v1");
+  assert.ok(requests.slice(start).every(r => r.method === "GET"));
+
+  await page.setViewportSize({ width: 1360, height: 940 });
+  await page.goto(origin + "/#builder");
+  const instructions = page.getByLabel("代理指令");
+  await instructions.fill("Draft in progress.");
+  await button("開啟與歷史").click();
+  await query.fill("../bad");
+  assert.ok(await button("查詢").isDisabled());
+  await search("00000000-0000-0000-0000-000000000000");
+  await shown("查無可讀取的變更紀錄。");
+  await search(sampleId.toUpperCase());
+  await shown("目前草稿 · r1");
+  await shot("history");
+  await button("開啟草稿").click();
+  await button("取消").click();
+  await button("關閉紀錄").click();
+  assert.equal(await instructions.inputValue(), "Draft in progress.");
+  const draftPath = origin + "/api/v1/agents/" + sampleId;
+  await page.route(draftPath, route => route.fulfill({ status: 403, body: "" }));
+  await button("開啟與歷史").click();
+  await search(sampleId);
+  await button("開啟草稿").click();
+  await button("捨棄修改並開啟").click();
+  await shown("無法存取，請確認登入狀態與專案權限。");
+  assert.equal(await instructions.inputValue(), "Draft in progress.");
+  assert.equal(new URL(page.url()).search, "");
+  await page.unroute(draftPath);
+  await button("開啟草稿").click();
+  await button("捨棄修改並開啟").click();
+  await shown("已儲存 · r1");
+  assert.equal(new URL(page.url()).searchParams.get("draft"), sampleId);
+  assert.equal(await page.locator(".agent-id code").textContent(), sampleId);
+  assert.equal(await page.getByLabel("代理名稱").inputValue(), "pr-summarizer");
+  await shown("v1");
+  assert.ok(!requests.slice(start).some(r => r.method !== "GET" && !r.path.endsWith("/test")));
+}
+
 async function verifyStudio() {
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
   await page.goto(origin);
@@ -193,6 +276,7 @@ async function verifyStudio() {
   await shown("已儲存 · r1");
   const created = requests.filter(r => r.path === "/api/v1/agents");
   assert.equal(created.length, 1);
+  const sampleId = new URL(page.url()).searchParams.get("draft");
   const sample = JSON.parse(created[0].body);
   assert.equal(sample.metadata.name, "pr-summarizer");
   assert.equal(sample.spec.model.alias, "review-fast");
@@ -271,6 +355,7 @@ async function verifyStudio() {
 
   await verifyEditing();
   await verifyDraftDeletion();
+  await verifyHistory(sampleId);
   for (const request of requests) {
     assert.ok(!request.headers.authorization);
     if (request.method === "POST" && !request.path.endsWith("/test")) {
@@ -291,6 +376,17 @@ async function verifyStudio() {
       gate.resolve();
       await shown(title);
       assert.equal(await button("儲存草稿").count(), 0);
+      if (status === 404 && pageName === "builder") {
+        await button("查詢變更紀錄").click();
+        await page.getByLabel("Agent ID").fill(sampleId);
+        await button("查詢").click();
+        await shown("目前草稿 · r1");
+        assert.equal(await button("開啟草稿").count(), 0);
+        await button("檢視版本").click();
+        await shown("pr-summarizer · v1");
+        assert.equal(await page.getByRole("dialog").getByRole("link").count(), 0);
+        await button("關閉紀錄").click();
+      }
       await page.unroute(probe);
     }
   }

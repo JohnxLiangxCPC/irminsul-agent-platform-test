@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowRight, Box, FlaskConical, LockKeyhole, MessageSquareText, Play, Plus, RefreshCw } from "lucide-preact";
-import { Failure, openPreview, startSession, submitTask, validReference, version } from "../api/studio";
+import { Failure, openPreview, startSession, submitTask, validReference, version, uuid } from "../api/studio";
 import type { ReadVersionResponse, SessionHandle } from "@irminsul/sdk/studio";
 import { problem, RunPanel } from "../components/run";
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const keys = () => ({ preview: crypto.randomUUID(), submit: crypto.randomUUID() });
 
 function Candidate({ id, task }: { id: string; task?: string }) {
@@ -31,10 +30,7 @@ function Candidate({ id, task }: { id: string; task?: string }) {
   async function load() {
     setError("");
     try {
-      if (!uuid.test(id)) throw new Failure(404);
-      const data = await version(id);
-      if (data.version_id !== id) throw new Failure(502);
-      setPin(data);
+      setPin(await version(id));
     } catch (err) { setError(problem(err)); }
   }
   useEffect(() => { void load(); }, [id]);

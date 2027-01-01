@@ -3,6 +3,7 @@ import { Bot, Box, Check, CircleHelp, Cpu, FileDiff, GitPullRequest, LockKeyhole
 import { deleteDraft, Failure, freeze, loadDraft, save, type Catalog } from "../api/studio";
 import type { AgentV1, AgentV11, ReadVersionResponse, Revision, Tool } from "@irminsul/sdk/studio";
 import { compare } from "../components/comparison";
+import { AgentHistory } from "./agent-history";
 import { AgentSkills, useBindings, type Choices } from "./agent-skills";
 
 type Spec = AgentV1["spec"];
@@ -40,28 +41,49 @@ function errorText(err: unknown) {
   }
 }
 
+type Loaded = Awaited<ReturnType<typeof loadDraft>>;
+type Deleted = { id: string; name: string; versionId?: string };
+
 export function Builder({ catalog }: { catalog: Catalog }) {
-  const [deleted, setDeleted] = useState<{ name: string; versionId?: string }>();
+  const [deleted, setDeleted] = useState<Deleted>();
+  const [initial, setInitial] = useState<Loaded>();
+  const [generation, setGeneration] = useState(0);
+
+  function openDraft(draft: Loaded) {
+    const url = new URL(location.href);
+    url.searchParams.set("draft", draft.head.agent_id);
+    history.replaceState(null, "", url);
+    setInitial(draft);
+    setDeleted(undefined);
+    setGeneration(n => n + 1);
+  }
+
+  function removed(draft: Deleted) {
+    setInitial(undefined);
+    setDeleted(draft);
+  }
+
   if (deleted) return <section class="card deleted-draft">
     <div class="row" role="status"><Check/><h1>已刪除草稿</h1></div>
     <p>{deleted.name} 的草稿已移除，已凍結的版本會保留。</p>
     <div class="row">
       <button class="primary" autoFocus onClick={() => setDeleted(undefined)}>建立新草稿</button>
+      <AgentHistory id={deleted.id} openDraft={openDraft}/>
       {deleted.versionId && <a href={"#playground/" + deleted.versionId}>在 Playground 開啟凍結版本</a>}
     </div>
   </section>;
-  return <Editor catalog={catalog} removed={setDeleted}/>;
+  return <Editor key={generation} catalog={catalog} initial={initial} openDraft={openDraft} removed={removed}/>;
 }
 
-function Editor({ catalog, removed }: {
-  catalog: Catalog; removed: (draft: { name: string; versionId?: string }) => void;
+function Editor({ catalog, initial, openDraft, removed }: {
+  catalog: Catalog; initial?: Loaded; openDraft: (draft: Loaded) => void; removed: (draft: Deleted) => void;
 }) {
   const id = new URL(location.href).searchParams.get("draft");
-  const [draft, setDraft] = useState(() => sample(catalog));
-  const [saved, setSaved] = useState<Draft>();
-  const [head, setHead] = useState<Revision>();
-  const [version, setVersion] = useState<ReadVersionResponse>();
-  const [loading, setLoading] = useState(!!id);
+  const [draft, setDraft] = useState(() => initial ? initial.head.definition as Draft : sample(catalog));
+  const [saved, setSaved] = useState<Draft | undefined>(initial ? draft : undefined);
+  const [head, setHead] = useState<Revision | undefined>(initial?.head);
+  const [version, setVersion] = useState<ReadVersionResponse | undefined>(initial?.version);
+  const [loading, setLoading] = useState(!!id && !initial);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const busy = saving || deleting;
@@ -72,7 +94,7 @@ function Editor({ catalog, removed }: {
   const operation = useRef(crypto.randomUUID());
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || initial) return;
     loadDraft(id).then(({ head, version }) => {
       // Stored drafts are normalized with all V1 defaults by the compiler.
       const normalized = head.definition as Draft;
@@ -87,9 +109,12 @@ function Editor({ catalog, removed }: {
   const choices = draft.apiVersion === "irminsul.celestia.dev/v1.1" ? draft.spec.skillBindings : [];
   const bindings = useBindings(choices, draft.spec.tools);
 
-  if (loading) return <section class="card notice" role="status">
-    {error ? <><p>{error}</p><a href="/#builder">建立新草稿</a></> : "載入草稿中…"}
-  </section>;
+  if (loading) return <>
+    <section class="card notice" role="status">
+      {error ? <><p>{error}</p><a href="/#builder">建立新草稿</a></> : "載入草稿中…"}
+    </section>
+    {error && <AgentHistory id={id ?? undefined} openDraft={openDraft}/>}
+  </>;
 
   const { models, tools, report } = catalog;
   const { spec, metadata } = draft;
@@ -155,7 +180,7 @@ function Editor({ catalog, removed }: {
       url.searchParams.delete("draft");
       history.replaceState(null, "", url);
       removal.current?.close();
-      removed({ name: metadata.name, versionId: version?.version_id });
+      removed({ id: head.agent_id, name: metadata.name, versionId: version?.version_id });
     } catch (err) {
       const code = err instanceof Failure ? err.status : 0;
       setDeleteError([401, 403, 404, 412].includes(code) ? errorText(err) :
@@ -168,7 +193,9 @@ function Editor({ catalog, removed }: {
   return <>
     <header>
       <div><h1>Agent Builder</h1><p>設定代理行為、工具權限與執行限制。</p></div>
-      <div class="actions">
+      <div class="actions builder-actions">
+        <AgentHistory id={head?.agent_id} disabled={busy} openDraft={openDraft}
+          unsaved={head ? dirty : JSON.stringify(draft) !== JSON.stringify(sample(catalog))}/>
         <button disabled={busy} onClick={review}><FileDiff/>版本差異</button>
         {dirty ? <button class="primary" disabled={busy || bindings.waiting || !!issue} onClick={() => persist(false)}>
           <Save/>{saving ? "儲存中…" : "儲存草稿"}
@@ -188,6 +215,7 @@ function Editor({ catalog, removed }: {
               {dirty ? <i/> : <Check/>}{dirty ? (head ? "尚未儲存" : "新草稿") : "已儲存 · r" + head?.revision}
             </span>
           </div>
+          {head && <p class="agent-id">Agent ID <code>{head.agent_id}</code></p>}
           <div class="pair">
             <label>代理名稱
               <input required value={metadata.name} maxLength={63} readOnly={!!head}
