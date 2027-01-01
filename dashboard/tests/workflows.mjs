@@ -13,7 +13,12 @@ page.setDefaultTimeout(10000);
 const errors = [],
   sent = [];
 page.on("pageerror", (err) => errors.push(err.message));
-page.on("dialog", (dialog) => dialog.accept());
+let declineNext = false;
+page.on("dialog", (dialog) => {
+  if (!declineNext) return dialog.accept();
+  declineNext = false;
+  return dialog.dismiss();
+});
 await context.route("**/*", async (route) => {
   const req = route.request(),
     url = new URL(req.url());
@@ -268,8 +273,7 @@ async function pr() {
   await shown("觸發條件 · 2");
   assert.match(await page.locator(".wf-triggers code").innerText(), /^\/hooks\/v1\/workflows\/[0-9a-f-]{36}$/);
   await shot("triggers-mobile");
-  await click("停用 Webhook");
-  await shown("已停用");
+  // Keep the webhook on v1 while later revisions replace the risk instructions.
   await click("停用排程");
   await shown("錯過時只補最近一次 · 已停用");
   await toggle.click();
@@ -322,6 +326,84 @@ async function bindings() {
   await save();
   await register();
   await run("default", "succeeded");
+}
+async function earlierRegistration() {
+  const target = page.getByRole("region", { name: "私有測試版本" });
+  const draft = origin + "/api/v1/workflows/drafts/pr-risk";
+  const first = sent.find(([method, path]) => method === "POST" && path.endsWith("/triggers"))[1];
+  const oldCandidate = first.split("/").at(-2);
+  const latest = await target.innerText();
+  assert.match(latest, /測試目標 · pr-risk v3/);
+  assert.ok(!latest.includes(oldCandidate));
+  await click("流程設計");
+  await click("節點 分析風險");
+  await click("改用模型指令");
+  await field("模型指令").fill("Pending edits stay in the designer.");
+  await click("私有測試");
+  await shown("尚未儲存");
+  assert.ok(await button("開始私有測試").isDisabled());
+  assert.equal(await button("選用 v1").count(), 0);
+  const start = sent.length;
+  const number = field("修訂號");
+  for (const value of ["0", "-1", "2.5", "1e2", "9007199254740992"]) {
+    await number.fill(value);
+    assert.ok(await button("載入版本").isDisabled());
+  }
+  await number.fill("99");
+  await click("載入版本");
+  await shown("找不到可存取的已註冊版本。");
+  assert.ok(await button("開始私有測試").isDisabled());
+  await click("選用 v3");
+  await shown("測試目標 · pr-risk v3");
+  assert.equal(await target.innerText(), latest);
+  await page.route(draft + "?revision=2", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data[0].digest = "sha256:" + "a".repeat(64);
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await click("選用 v2");
+  await shown("無法確認版本資料，請重新查詢。");
+  assert.ok(await button("開始私有測試").isDisabled());
+  assert.equal(await page.locator(".wf-triggers").count(), 0);
+  await click("選用 v2");
+  await shown("測試目標 · pr-risk v2");
+  await field("number").fill("124");
+  await number.fill("1");
+  assert.ok(await button("開始私有測試").isDisabled());
+  await number.press("Enter");
+  await shown("測試目標 · pr-risk v1");
+  assert.ok((await target.innerText()).includes(oldCandidate));
+  assert.match(await target.innerText(), /sha256:[a-f0-9]{64}/);
+  assert.equal(await field("number").inputValue(), "123");
+  await page.getByText("排程與 Webhook", { exact: true }).click();
+  await shown("觸發條件 · 2");
+  assert.equal(await button("建立排程").count(), 0);
+  assert.equal(await button("建立 Webhook").count(), 0);
+  await shown("私有版本 v3");
+  await shown("此歷程屬於另一個版本。下一次測試將使用 v1。");
+  await shot("earlier-registration");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("earlier-registration-mobile");
+  declineNext = true;
+  await click("停用 Webhook");
+  assert.ok(!declineNext);
+  assert.ok(sent.slice(start).every(([method]) => method === "GET"));
+  await click("停用 Webhook");
+  await shown("已停用");
+  await run("default", "succeeded");
+  await shown("manual review required");
+  await shown("私有版本 v1");
+  const changes = sent.slice(start).filter(([method]) => method !== "GET");
+  assert.equal(changes.length, 2);
+  assert.equal(changes[0][0], "DELETE");
+  assert.ok(changes[0][1].startsWith(first + "/"));
+  assert.deepEqual(changes[1], ["POST", first.replace(/triggers$/, "tests")]);
+  await click("流程設計");
+  assert.equal(await field("模型指令").inputValue(), "Pending edits stay in the designer.");
+  await shown("pr-risk · v3");
+  await shown("尚未儲存");
+  await page.setViewportSize({ width: 1360, height: 960 });
 }
 async function decisions() {
   await field("切換流程").selectOption("revise-guide");
@@ -412,17 +494,25 @@ try {
   await guide();
   await pr();
   await bindings();
+  await earlierRegistration();
   await decisions();
   await approvals();
   await specialist();
   await parallel();
   await nested();
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 24);
+  await page.route(origin + "/api/v1/workflows/drafts/guide-parent?revision=1",
+    route => route.fulfill({ status: 403, body: "" }), { times: 1 });
+  await field("修訂號").fill("1");
+  await click("載入版本");
+  await shown("需要專案作者與 sandbox 連線授權。目前只能在本機編輯範例。");
+  assert.equal(await page.locator(".wf-history, .wf-registration, .wf-triggers").count(), 0);
+  assert.equal(await button("開始私有測試").count(), 0);
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 25);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, 24 private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, historical registration selection, 25 private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

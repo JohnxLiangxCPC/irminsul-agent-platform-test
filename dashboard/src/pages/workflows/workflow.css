@@ -87,6 +87,9 @@ svg.wf-diagram { display:block; width:100%; min-width:480px; max-width:580px; he
 .wf-details fieldset { margin:12px 0 }
 .wf-split { grid-template-columns:minmax(290px, 36%) minmax(0,1fr) }
 .wf-split > :first-child { position:sticky; top:15px }
+.wf-registration { padding-bottom:16px; margin-bottom:16px; border-bottom:1px solid var(--line) }
+.wf-registration .wf-choices, .wf-registration p[role=alert] { margin-top:12px }
+.wf-registration small { display:block; margin-top:6px; user-select:all }
 .wf-history > .wf-inline { margin-bottom:6px }
 .wf-history > small { display:block; margin-bottom:10px }
 .wf-history [role=status] { color:var(--accent); font-size:16px }

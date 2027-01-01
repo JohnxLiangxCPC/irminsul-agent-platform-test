@@ -181,6 +181,43 @@ async fn studio_revisions_registration_grant_loss_and_private_history(owner: PgP
     assert_eq!(revisions[0]["revision"], 2);
     assert!(revisions[0]["candidate"].is_null());
     assert_eq!(revisions[1]["candidate"], json!(id));
+    let registered = "/drafts/revise-guide?revision=1";
+    assert_eq!(
+        h.call("GET", registered, Value::Null, 0, 0).await,
+        json!([revisions[1]])
+    );
+    for (actor, query) in [
+        ("alice", registered),
+        ("author", "/drafts/revise-guide?revision=2"),
+        ("author", "/drafts/revise-guide?revision=3"),
+        ("author", "/drafts/pr-risk?revision=1"),
+    ] {
+        assert_eq!(
+            request(h.router(actor), "GET", query, Value::Null, 0, 0).await,
+            (200, json!([]))
+        );
+    }
+    for query in [
+        "revision=0",
+        "revision=-1",
+        "revision=1&revision=2",
+        "revision=",
+        "actor=alice",
+    ] {
+        assert_eq!(
+            request(
+                h.router("author"),
+                "GET",
+                &format!("{path}?{query}"),
+                Value::Null,
+                0,
+                0
+            )
+            .await
+            .0,
+            400
+        );
+    }
     let task = h
         .start(id, json!({"brief":"keep-private"}), "default", 10)
         .await;
@@ -227,6 +264,12 @@ async fn studio_revisions_registration_grant_loss_and_private_history(owner: PgP
         .unwrap();
     assert_eq!(
         request(h.router("author"), "GET", &task, Value::Null, 1, 0)
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        request(h.router("author"), "GET", registered, Value::Null, 0, 0)
             .await
             .0,
         403
@@ -346,5 +389,5 @@ async fn studio_browser_workflows(owner: PgPool) {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(runs, (24, 1, 1, 0));
+    assert_eq!(runs, (25, 1, 1, 0));
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { CircleStop, Play, RefreshCw } from "lucide-preact";
 import * as sdk from "@irminsul/sdk/studio";
 import { Failure } from "../../api/studio";
+import { Registration, registeredVersion } from "./registration";
 import { Triggers } from "./triggers";
 import { ScalarEdit, Select } from "./controls";
 import { title, type Field, type Scalar } from "./model";
@@ -259,18 +260,25 @@ function initial(k: string, f: Field): Scalar {
 }
 
 export function Trial({
-  head,
+  rows,
   name,
   task,
-  enabled,
+  registered,
+  loading,
   deny,
 }: {
-  head?: Revision;
+  rows: Revision[];
   name: string;
   task?: string;
-  enabled: boolean;
+  registered: boolean;
+  loading: boolean;
   deny: () => void;
 }) {
+  // Only a clean, registered editor revision is selected automatically.
+  const [choice, setChoice] = useState<Revision | null>();
+  const [triggerBusy, setTriggerBusy] = useState(false);
+  const head = choice === undefined ? (registered ? rows[0] : undefined) : choice ?? undefined;
+  const enabled = !loading && !!head && registeredVersion(head, name);
   const graph = head?.document.spec,
     entry = graph?.nodes[graph.entry];
   const fields = entry?.kind === "input" ? entry.fields : {};
@@ -285,11 +293,18 @@ export function Trial({
   const [scenario, setScenario] = useState<Scenario>("default");
   const [id, setId] = useState(task);
   const [view, setView] = useState<Preview>();
+  const historyVersion = view && (head?.candidate === view.candidate
+    ? head : rows.find(row => row.candidate === view.candidate));
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const operation = useRef({ body: "", key: "" }),
     generation = useRef(0);
   const [cycle, refresh] = useState(0);
+  function choose(row?: Revision) {
+    setChoice(row ?? null);
+    setInput({});
+    setScenario("default");
+  }
   function fail(e: unknown) {
     const status = e instanceof Failure ? e.status : 0;
     if (status === 401 || status === 403) deny();
@@ -403,13 +418,14 @@ export function Trial({
   return (
     <div class="wf-split">
       <section class="card">
+        <Registration name={name} rows={rows} selected={enabled ? head : undefined}
+          disabled={loading || busy || triggerBusy} choose={choose} deny={deny} />
         <h2>測試輸入</h2>
         <p>使用隔離的模擬閘道，僅支援範例模型節點。請勿輸入機密。</p>
-        {!enabled && <p>先儲存並註冊目前的版本，才能送出測試。</p>}
         {hasAI && <p>AI 只能提出建議。通過評分仍須人工審查，不會自動發佈。</p>}
         {hasSpecialist && <p>高風險分支會委派給隔離的 PR 審查代理。需有專案委派權限，測試不會發佈或留言。</p>}
         {hasRead && <p>PR 123 觸發高風險，124 觸發低風險。</p>}
-        <fieldset disabled={!enabled || busy || (!!view && pending(view)) || (!!id && !view)}>
+        <fieldset disabled={!enabled || busy || triggerBusy || (!!view && pending(view)) || (!!id && !view)}>
           {Object.entries(fields).map(([k, f]) => {
             if (!f) return null;
             const value = input[k] ?? initial(k, f),
@@ -451,6 +467,9 @@ export function Trial({
           <Triggers
             key={head.candidate}
             id={head.candidate}
+            revision={head.revision}
+            canCreate={registered && head.candidate === rows[0]?.candidate}
+            lock={setTriggerBusy}
             input={values}
             follow={follow}
             deny={deny}
@@ -486,8 +505,11 @@ export function Trial({
                   )}
                 </div>
                 <small>
-                  私有版本 {view.candidate === head?.candidate ? "v" + head?.revision : view.candidate}
+                  私有版本 {historyVersion ? "v" + historyVersion.revision : view.candidate}
                 </small>
+                {enabled && head && view.candidate !== head.candidate && (
+                  <p>此歷程屬於另一個版本。下一次測試將使用 v{head.revision}。</p>
+                )}
                 {view.approval && (
                   <Review key={view.approval.visit_id} approval={view.approval} busy={busy} respond={respond} />
                 )}

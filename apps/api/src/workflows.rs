@@ -5,7 +5,7 @@ use crate::agents::{Caller, expected_revision, key, status};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -97,9 +97,29 @@ async fn check(c: Caller, State(pool): State<PgPool>, body: Bytes) -> Answer {
     }))
 }
 
-async fn read(c: Caller, State(pool): State<PgPool>, Path(name): Path<String>) -> Answer {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistrationQuery {
+    revision: Option<i64>,
+}
+
+async fn read(
+    c: Caller,
+    State(pool): State<PgPool>,
+    Path(name): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Answer {
     let mut db = editor(&pool, &c).await?;
-    let rows = db.revisions(&name, None).await.map_err(status)?;
+    let RegistrationQuery { revision } =
+        serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if revision.is_some_and(|n| n < 1) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut rows = db.revisions(&name, revision).await.map_err(status)?;
+    if revision.is_some() {
+        rows.retain(|row| row.state.as_deref() == Some("registered") && row.candidate.is_some());
+    }
     db.finish("workflow_read", "allowed", None)
         .await
         .map_err(status)?;

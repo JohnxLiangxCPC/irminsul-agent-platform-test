@@ -293,7 +293,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
           </div>
         )}
       </div>
-      {(error || issue) && <p role="alert">{error || issue}</p>}
+      {(error || (page === 0 && issue)) && <p role="alert">{error || issue}</p>}
       {page === 0 && (
         <fieldset disabled={busy} aria-disabled={busy} class="wf-editor">
           <Canvas
@@ -311,8 +311,9 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
       {page === 1 && !blocked && (
         <Trial
           key={head?.revision}
-          head={head}
-          enabled={registered && !busy}
+          rows={rows}
+          registered={registered}
+          loading={busy}
           name={name}
           task={location.hash.split("/")[2]}
           deny={deny}
