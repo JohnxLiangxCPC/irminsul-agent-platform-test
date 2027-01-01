@@ -436,19 +436,111 @@ async function verifySessions(version) {
   assert.deepEqual(Object.keys(submitted[1]).sort(), ["input", "session"]);
   await page.getByRole("link", { name: "查看 Runs" }).click();
   await shown("記憶與隱私");
+  const { sessionId } = submitted[0].session;
+  const path = "/api/v1/sessions/" + sessionId;
+  const form = page.getByRole("form", { name: "清理收據" });
+  const sessionInput = form.getByLabel("工作階段 ID");
+  const receiptInput = form.getByLabel("收據 ID");
+  const query = button("查詢收據");
+  const matches = async (data, generation) => {
+    await form.getByText(new RegExp("第 " + generation + " 代記憶 ·")).waitFor();
+    assert.equal(await sessionInput.inputValue(), sessionId);
+    assert.equal(await receiptInput.inputValue(), data.receipt);
+    assert.equal(data.generation, generation + 1);
+    assert.ok(!page.url().includes(data.receipt));
+    assert.ok(!page.url().includes(sessionId));
+  };
+  const change = async reset => {
+    const method = reset ? "POST" : "DELETE";
+    const response = page.waitForResponse(r => r.request().method() === method &&
+      r.url() === origin + path + (reset ? "/reset" : ""));
+    await button(reset ? "重設記憶" : "刪除工作階段").click();
+    const result = await response;
+    assert.equal(result.status(), 202);
+    return result.json();
+  };
+
   page.on("dialog", dialog => dialog.accept());
-  await button("重設記憶").click();
-  await page.getByText(/第 2 代/).waitFor();
-  await button("刪除工作階段").click();
-  await page.getByText(/· 已停用/).waitFor();
+  const first = await change(true);
+  await shown("工作階段 · 第 2 代");
+  await matches(first, 1);
+  await shown("本頁收到的收據（1）");
+  assert.equal(new URL(page.url()).hash, "#runs");
+  assert.equal(await page.locator(".response").count(), 0);
+  const second = await change(false);
+  await shown("已停用");
+  await matches(second, 2);
+  assert.notEqual(first.receipt, second.receipt);
+  await page.getByText("本頁收到的收據（2）").click();
+  const lookup = path + "/deletions/" + first.receipt;
+  const earlier = button("第 1 代 · " + first.receipt);
+  await page.route(origin + lookup, route => route.fulfill({ json: { ...first, generation: second.generation } }));
+  await earlier.click();
+  await form.getByText(/無法核對清理收據/).waitFor();
+  await page.unroute(origin + lookup);
+  await earlier.click();
+  await matches(first, 1);
+  await shot("session-receipts");
+
   await page.reload();
-  await page.getByText(/· 已停用/).waitFor();
-  assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
-  for (let attempt = 0; attempt < 12 && !await page.getByText(/· 已清除/).count(); attempt++) {
+  await shown("已停用");
+  assert.equal(await receiptInput.inputValue(), "");
+  assert.equal(await page.getByText(/本頁收到的收據/).count(), 0);
+  const row = page.locator(".privacy article");
+  for (let attempt = 0; attempt < 12 && !await row.getByText(/· 已清除/).count(); attempt++) {
     await button("更新清理進度").click();
     await page.waitForTimeout(150);
   }
-  await page.getByText(/· 已清除/).waitFor();
+  await row.getByText(/· 已清除/).waitFor();
+  await row.getByText(second.receipt, { exact: true }).waitFor();
+  await row.getByText(sessionId, { exact: true }).waitFor();
+  await button("查詢此收據").click();
+  await matches(second, 2);
+  await shown("第 2 代記憶 · 已清除");
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await receiptInput.fill("../bad");
+  assert.ok(await query.isDisabled());
+  assert.equal(await form.getByRole("status").count(), 0);
+  await receiptInput.fill(first.receipt.toUpperCase());
+  await sessionInput.fill(sessionId.toUpperCase());
+  await query.click();
+  await matches(first, 1);
+  await shown("第 1 代記憶 · 已清除");
+  await shot("session-receipt-mobile");
+  assert.equal(requests.filter(r => r.path === lookup && r.method === "GET").length, 2);
+  assert.ok(requests.some(r => r.path === path + "/deletions/" + second.receipt));
+
+  // The requested receipt remains accessible when the session falls out of the recent list.
+  await page.route(origin + "/api/v1/sessions", route => route.fulfill({ json: [] }));
+  await page.route(origin + lookup, route => route.fulfill({ json: { ...first, erased: false } }));
+  await button("更新清理進度").click();
+  await shown("目前沒有工作階段。");
+  await shown("第 1 代記憶 · 等待清理");
+  await page.unroute(origin + lookup);
+  await page.unroute(origin + "/api/v1/sessions");
+  await query.click();
+  await shown("第 1 代記憶 · 已清除");
+
+  // A receipt for another session, a substituted receipt or a denial must clear the old result.
+  for (const override of [{ sessionId: version }, { receipt: second.receipt }, { erased: "yes" }]) {
+    await page.route(origin + lookup, route => route.fulfill({ json: { ...first, erased: true, ...override } }));
+    await query.click();
+    await form.getByText(/無法核對清理收據/).waitFor();
+    assert.equal(await form.getByRole("status").count(), 0);
+    await page.unroute(origin + lookup);
+  }
+  await page.route(origin + lookup, route => route.fulfill({ status: 403, body: "" }));
+  await query.click();
+  await form.getByText(/無法存取/).waitFor();
+  await page.unroute(origin + lookup);
+  await sessionInput.fill(version);
+  await query.click();
+  await form.getByText(/找不到相符的工作階段或收據/).waitFor();
+  assert.equal(await form.getByRole("status").count(), 0);
+  assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
+  assert.equal(requests.filter(r => r.path.endsWith("/reset")).length, 1);
+  assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
   assert.deepEqual(failures, []);
   console.error("Session opt-in, follow-up, reset, deletion and cleanup passed");
 }

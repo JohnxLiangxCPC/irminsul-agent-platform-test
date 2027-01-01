@@ -813,6 +813,7 @@ paths:
         - { name: receipt, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '403': { description: Sandbox sessions disabled or author access missing }
+        '404': { description: No matching session and receipt for the current owner }
         '200':
           description: Current erasure result for this receipt
           content:
@@ -1483,6 +1484,7 @@ components:
             receipt: { type: [string, 'null'], format: uuid }
             erased: { type: boolean }
     DeletionReceipt:
+      description: The returned generation is the one after invalidation. Cleanup applies to the preceding generation.
       allOf:
         - $ref: '#/components/schemas/SessionHandle'
         - type: object

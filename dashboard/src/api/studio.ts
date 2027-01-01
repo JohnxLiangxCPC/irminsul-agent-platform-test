@@ -137,13 +137,33 @@ export async function startSession(versionId: string, operation: string) {
 }
 
 export async function listSessions() {
-  return (await sdk.listSessions(request)).data;
+  const { data } = await sdk.listSessions(request);
+  if (!Array.isArray(data) || data.some(row => !uuid.test(row.sessionId) || !uuid.test(row.versionId) ||
+    !Number.isSafeInteger(row.generation) || row.generation < 1 || typeof row.active !== "boolean" ||
+    (row.receipt !== null && !uuid.test(row.receipt)) || typeof row.erased !== "boolean")) throw new Failure(502);
+  return data;
+}
+
+function checkedReceipt(data: sdk.DeletionReceipt, sessionId: string) {
+  // A receipt identifies the generation reached by invalidating the previous one.
+  if (data?.sessionId !== sessionId || !uuid.test(data.receipt) || typeof data.erased !== "boolean" ||
+    !Number.isSafeInteger(data.generation) || data.generation < 2) throw new Failure(502);
+  return data;
+}
+
+export async function readDeletion(sessionId: string, receipt: string) {
+  if (!uuid.test(sessionId) || !uuid.test(receipt)) throw new Failure(404);
+  const { data, response } = await sdk.readDeletion({ ...request, path: { id: sessionId, receipt } });
+  if (response.status !== 200 || data?.receipt !== receipt) throw new Failure(502);
+  return checkedReceipt(data, sessionId);
 }
 
 export async function invalidate(session: sdk.SessionHandle, forget: boolean, operation: string) {
   const args = { ...request, path: { id: session.sessionId }, headers: key(operation),
     body: { generation: session.generation } };
-  return (forget ? await sdk.forgetSession(args) : await sdk.resetSession(args)).data;
+  const { data, response } = forget ? await sdk.forgetSession(args) : await sdk.resetSession(args);
+  if (response.status !== 202 || data?.generation !== session.generation + 1) throw new Failure(502);
+  return checkedReceipt(data, session.sessionId);
 }
 
 export type { ReleaseCandidate, ReleaseReview, Release, ComparisonValue } from "@irminsul/sdk/studio";

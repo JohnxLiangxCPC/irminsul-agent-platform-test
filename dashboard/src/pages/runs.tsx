@@ -5,6 +5,13 @@ import { Privacy } from "../components/privacy";
 import { RunPanel } from "../components/run";
 
 export function Runs({ id, sessions }: { id?: string; sessions: boolean }) {
+  return <>
+    <TaskLookup key={id} id={id}/>
+    {sessions && <Privacy/>}
+  </>;
+}
+
+function TaskLookup({ id }: { id?: string }) {
   const [query, setQuery] = useState(id ?? "");
   const [attempt, setAttempt] = useState(0);
   return <>
@@ -23,6 +30,5 @@ export function Runs({ id, sessions }: { id?: string; sessions: boolean }) {
       <section class="card notice"><Search/><h2>以識別碼查詢任務</h2>
         <p>從 <a href="#playground">Playground</a> 提交任務後，即可查看執行步驟、結果與費用狀態。</p>
       </section>}
-    {sessions && <Privacy/>}
   </>;
 }

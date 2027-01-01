@@ -1,5 +1,6 @@
 .version a { margin-top: 15px; width: 100%; color: var(--accent) }
 .lookup { margin-bottom: 22px }
+.lookup input:placeholder-shown { border-color: #d2dcda }
 .lookup input, .compose label { margin: 0; min-width: 0 }
 .lookup button { flex: none }
 .card .lookup { margin: 20px 0 0 }
@@ -55,4 +56,21 @@ summary::marker { color: var(--muted) }
   .sandbox { font-size: 12px; padding: 10px }
   .lookup button { padding: 10px }
   .columns > .references { align-self: stretch }
+}
+
+.privacy { margin-top: 22px }
+.privacy form { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line) }
+.receipt-query { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 12px; margin-top: 16px }
+.receipt-query label { margin: 0 }
+.receipt-query input { font: 13px/1.6 ui-monospace, monospace }
+.privacy .receipt-result { margin-top: 12px; color: var(--accent); font-weight: 600 }
+.privacy details { margin-bottom: 16px }
+.privacy details button { display: block; margin-top: 8px; max-width: 100%; font-size: 12px; text-align: left }
+.privacy .memory .row { flex-wrap: wrap }
+.privacy .memory code { user-select: all; color: var(--ink) }
+.privacy .memory svg { margin-right: 0 }
+@media (max-width: 1110px) {
+  .receipt-query { grid-template-columns: minmax(0, 1fr) }
+  .receipt-query input { font-size: 12px }
+  .privacy .memory code { display: block }
 }

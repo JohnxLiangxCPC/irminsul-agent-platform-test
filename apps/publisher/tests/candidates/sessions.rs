@@ -192,6 +192,18 @@ async fn v10_authorized_follow_up_checks_exact_model_request_and_answer(owner: P
     let (code, receipt) = post(api.clone(), &reset, 34, Some(request.clone())).await;
     assert_eq!(code, 202);
     assert_eq!(receipt["generation"], 2);
+    let status_path = format!(
+        "/api/v1/sessions/{}/deletions/{}",
+        session["sessionId"].as_str().unwrap(),
+        receipt["receipt"].as_str().unwrap()
+    );
+    assert_eq!(promotion::get(&api, &status_path, 200).await, receipt);
+    promotion::get(&routes(&t, "bob"), &status_path, 404).await;
+    let wrong_session = status_path.replace(
+        session["sessionId"].as_str().unwrap(),
+        foreign["sessionId"].as_str().unwrap(),
+    );
+    promotion::get(&api, &wrong_session, 404).await;
     assert_eq!(
         post(api.clone(), &reset, 34, Some(request)).await.1,
         receipt
