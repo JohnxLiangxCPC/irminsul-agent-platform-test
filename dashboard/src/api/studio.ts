@@ -54,6 +54,7 @@ export async function loadDraft(id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Failure(404);
   const path = { id };
   const { data: head } = await sdk.readDraft({ ...request, path });
+  if (head.agent_id !== id.toLowerCase()) throw new Failure(502);
   const { data: changes } = await sdk.draftHistory({ ...request, path });
   const latest = changes.reverse().find(change => change.version_id)?.version_id;
   return { head, version: latest ? await version(latest) : undefined };
@@ -64,6 +65,13 @@ export async function save(body: sdk.Agent, operation: string, head?: sdk.Revisi
   return (await sdk.updateDraft({
     ...request, body, path: { id: head.agent_id }, headers: match(head),
   })).data;
+}
+
+export async function deleteDraft(head: sdk.Revision) {
+  const { response } = await sdk.deleteDraft({
+    ...request, path: { id: head.agent_id }, headers: match(head),
+  });
+  if (response.status !== 204) throw new Failure(502);
 }
 
 export async function version(id: string) {

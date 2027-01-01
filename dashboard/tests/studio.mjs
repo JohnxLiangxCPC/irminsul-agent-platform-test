@@ -120,6 +120,65 @@ async function verifyEditing() {
   assert.ok(!requests.slice(start).some(r => r.path.endsWith("/tasks")));
 }
 
+async function verifyDraftDeletion() {
+  await page.getByRole("link", { name: "Agent Builder" }).click();
+  const draftUrl = page.url();
+  const path = "/api/v1/agents/" + new URL(draftUrl).searchParams.get("draft");
+  const deletes = () => requests.filter(r => r.path === path && r.method === "DELETE");
+  const dialog = page.getByRole("dialog", { name: "刪除此草稿？" });
+  const open = () => button("刪除草稿").click();
+  const confirm = () => button("確認刪除").click();
+
+  // The peer saved r3 while this author still has r2 and an unsaved edit.
+  await open();
+  await dialog.getByText(/browser-review.*r2/).waitFor();
+  await dialog.getByText(/尚未儲存的修改/).waitFor();
+  await shot("delete-draft-mobile");
+  await button("取消").click();
+  assert.equal(deletes().length, 0);
+  await open();
+  await confirm();
+  await dialog.getByRole("alert").filter({ hasText: "草稿已由其他人更新" }).waitFor();
+  await button("返回編輯").click();
+  assert.equal(await page.getByLabel("代理指令").inputValue(), "Review the PR.");
+  assert.equal(deletes()[0].headers["if-match"], '"2"');
+
+  await page.reload();
+  await shown("已儲存 · r3");
+  assert.equal(await page.getByLabel("代理指令").inputValue(), "Check the PR.");
+  const version = await page.getByRole("link", { name: "在 Playground 開啟" }).getAttribute("href");
+  await open();
+  await dialog.getByText(/browser-review.*r3/).waitFor();
+  const offline = route => route.abort("connectionreset");
+  await page.route(origin + path, offline);
+  await confirm();
+  await dialog.getByText(/無法確認刪除結果/).waitFor();
+  assert.equal(await button("確認刪除").count(), 0);
+  await button("返回編輯").click();
+  assert.equal(await page.getByLabel("代理指令").inputValue(), "Check the PR.");
+  await page.unroute(origin + path, offline);
+  await page.reload();
+  await shown("已儲存 · r3");
+  await open();
+  await confirm();
+  await shown("已刪除草稿");
+  assert.equal(deletes().length, 2);
+  assert.equal(deletes()[1].headers["if-match"], '"3"');
+  assert.ok(!new URL(page.url()).searchParams.has("draft"));
+  assert.equal(await page.getByLabel("代理指令").count(), 0);
+  const frozen = page.getByRole("link", { name: "在 Playground 開啟凍結版本" });
+  assert.equal(await frozen.getAttribute("href"), version);
+  await frozen.click();
+  await page.locator(".pinned").getByText(/sha256:/).waitFor();
+  await page.getByRole("link", { name: "Agent Builder" }).click();
+  await button("建立新草稿").click();
+  await shown("新草稿");
+  assert.equal(await button("刪除草稿").count(), 0);
+  await page.goto(draftUrl);
+  await shown("找不到這份草稿或版本。");
+  assert.equal(deletes().length, 2);
+}
+
 async function verifyStudio() {
   assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
   await page.goto(origin);
@@ -211,6 +270,7 @@ async function verifyStudio() {
   await shot("cancelled");
 
   await verifyEditing();
+  await verifyDraftDeletion();
   for (const request of requests) {
     assert.ok(!request.headers.authorization);
     if (request.method === "POST" && !request.path.endsWith("/test")) {

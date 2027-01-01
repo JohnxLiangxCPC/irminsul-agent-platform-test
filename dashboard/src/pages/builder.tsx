@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Bot, Box, Check, CircleHelp, Cpu, FileDiff, GitPullRequest, LockKeyhole, Save, SlidersHorizontal, Wrench, X } from "lucide-preact";
-import { Failure, freeze, loadDraft, save, type Catalog } from "../api/studio";
+import { Bot, Box, Check, CircleHelp, Cpu, FileDiff, GitPullRequest, LockKeyhole, Save, SlidersHorizontal, Trash2, Wrench, X } from "lucide-preact";
+import { deleteDraft, Failure, freeze, loadDraft, save, type Catalog } from "../api/studio";
 import type { AgentV1, AgentV11, ReadVersionResponse, Revision, Tool } from "@irminsul/sdk/studio";
 import { compare } from "../components/comparison";
 import { AgentSkills, useBindings, type Choices } from "./agent-skills";
@@ -41,14 +41,33 @@ function errorText(err: unknown) {
 }
 
 export function Builder({ catalog }: { catalog: Catalog }) {
+  const [deleted, setDeleted] = useState<{ name: string; versionId?: string }>();
+  if (deleted) return <section class="card deleted-draft">
+    <div class="row" role="status"><Check/><h1>已刪除草稿</h1></div>
+    <p>{deleted.name} 的草稿已移除，已凍結的版本會保留。</p>
+    <div class="row">
+      <button class="primary" autoFocus onClick={() => setDeleted(undefined)}>建立新草稿</button>
+      {deleted.versionId && <a href={"#playground/" + deleted.versionId}>在 Playground 開啟凍結版本</a>}
+    </div>
+  </section>;
+  return <Editor catalog={catalog} removed={setDeleted}/>;
+}
+
+function Editor({ catalog, removed }: {
+  catalog: Catalog; removed: (draft: { name: string; versionId?: string }) => void;
+}) {
   const id = new URL(location.href).searchParams.get("draft");
   const [draft, setDraft] = useState(() => sample(catalog));
   const [saved, setSaved] = useState<Draft>();
   const [head, setHead] = useState<Revision>();
   const [version, setVersion] = useState<ReadVersionResponse>();
   const [loading, setLoading] = useState(!!id);
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const busy = saving || deleting;
   const [error, setError] = useState("");
+  const removal = useRef<HTMLDialogElement>(null);
+  const [deleteError, setDeleteError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const operation = useRef(crypto.randomUUID());
 
@@ -109,7 +128,7 @@ export function Builder({ catalog }: { catalog: Catalog }) {
 
   async function persist(freezing: boolean) {
     if (busy || issue || bindings.waiting) return;
-    setBusy(true);
+    setSaving(true);
     setError("");
     try {
       if (freezing && head && !dirty) {
@@ -124,7 +143,25 @@ export function Builder({ catalog }: { catalog: Catalog }) {
       }
       operation.current = crypto.randomUUID();
     } catch (err) { setError(errorText(err)); }
-    finally { setBusy(false); }
+    finally { setSaving(false); }
+  }
+
+  async function erase() {
+    if (!head || busy || deleteError || !removal.current?.open) return;
+    setDeleting(true);
+    try {
+      await deleteDraft(head);
+      const url = new URL(location.href);
+      url.searchParams.delete("draft");
+      history.replaceState(null, "", url);
+      removal.current?.close();
+      removed({ name: metadata.name, versionId: version?.version_id });
+    } catch (err) {
+      const code = err instanceof Failure ? err.status : 0;
+      setDeleteError([401, 403, 404, 412].includes(code) ? errorText(err) :
+        "無法確認刪除結果。請先保留你的修改，再重新載入頁面確認草稿狀態。");
+      setDeleting(false);
+    }
   }
 
   const review = () => dialog.current?.showModal();
@@ -134,9 +171,9 @@ export function Builder({ catalog }: { catalog: Catalog }) {
       <div class="actions">
         <button disabled={busy} onClick={review}><FileDiff/>版本差異</button>
         {dirty ? <button class="primary" disabled={busy || bindings.waiting || !!issue} onClick={() => persist(false)}>
-          <Save/>{busy ? "儲存中…" : "儲存草稿"}
+          <Save/>{saving ? "儲存中…" : "儲存草稿"}
         </button> : <button class="primary" disabled={busy || bindings.waiting || !changes.length || !!issue} onClick={review}>
-          <Box/>{busy ? "凍結中…" : "凍結版本"}
+          <Box/>{saving ? "凍結中…" : "凍結版本"}
         </button>}
       </div>
     </header>
@@ -215,8 +252,26 @@ export function Builder({ catalog }: { catalog: Catalog }) {
             <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a></> :
             <p>尚未建立版本。儲存草稿後即可比較並凍結。</p>}
         </section>
+        {head && <div class="draft-removal">
+          <button onClick={() => { setDeleteError(""); removal.current?.showModal(); }}>
+            <Trash2/>刪除草稿
+          </button>
+        </div>}
       </div>
     </fieldset>
+    {head && <dialog ref={removal} aria-labelledby="remove-title" aria-describedby="remove-description"
+      onCancel={e => { if (busy) e.preventDefault(); }}>
+      <h2 id="remove-title">刪除此草稿？</h2>
+      <p id="remove-description">將永久刪除 <strong>{metadata.name}</strong> 的草稿 r{head.revision}。已凍結的版本與變更紀錄會保留。</p>
+      {dirty && <p class="warning">尚未儲存的修改也會一併捨棄。</p>}
+      {deleteError && <p role="alert" class="warning">{deleteError}</p>}
+      <div class="row remove-actions">
+        <button autoFocus disabled={busy} onClick={() => removal.current?.close()}>{deleteError ? "返回編輯" : "取消"}</button>
+        {!deleteError && <button class="erase" disabled={busy} onClick={erase}>
+          <Trash2/>{deleting ? "刪除中…" : "確認刪除"}
+        </button>}
+      </div>
+    </dialog>}
     <dialog ref={dialog} aria-labelledby="comparison">
       <div class="row"><h2 id="comparison">版本差異</h2><button aria-label="關閉" class="push" onClick={() => dialog.current?.close()}><X/></button></div>
       <p>{version ? "v" + version.version : "首次建立"} → {dirty ? "未儲存的草稿" : "草稿 r" + head?.revision}</p>

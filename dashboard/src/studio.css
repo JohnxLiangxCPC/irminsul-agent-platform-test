@@ -148,6 +148,16 @@ code { color: var(--muted); font-size: 12px }
 .warning, .blocked { color: #963712; background: #fff0e7 }
 .warning { margin: 0 0 18px; padding: 12px; border-radius: 9px }
 dialog { width: min(590px, 94%); max-height: 84vh; color: inherit; padding: 26px }
+.draft-removal { text-align: right }
+.draft-removal button { color: #9b3025; background: transparent; box-shadow: none; border-color: transparent }
+.draft-removal button:hover { background: #fff1ee; border-color: #edc9c4 }
+.remove-actions, .deleted-draft .row:last-child { margin-top: 20px; flex-wrap: wrap }
+.remove-actions { justify-content: flex-end }
+dialog .remove-actions button { padding: 9px 15px }
+.remove-actions .erase { color: white; background: #ad3328; border-color: #ad3328 }
+.remove-actions .erase:hover { background: #8c281f }
+#remove-description { margin: 12px 0 16px }
+.deleted-draft h1 { font-size: 20px }
 dialog::backdrop { background: #061e1d66 }
 dialog .row button { padding: 7px }
 .change { margin-top: 12px; font-size: 13px }

@@ -640,6 +640,17 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Saved' }
         '412': { description: Stale revision }
+    delete:
+      operationId: deleteDraft
+      summary: Erase the current editable revision and retain frozen versions
+      parameters:
+        - $ref: '#/components/parameters/Match'
+      responses:
+        '204': { description: Draft erased }
+        '403': { description: Author access required }
+        '404': { description: No editable draft }
+        '412': { description: Stale revision }
+        '428': { description: If-Match required }
   /api/v1/agents/{id}/history:
     get:
       operationId: draftHistory
