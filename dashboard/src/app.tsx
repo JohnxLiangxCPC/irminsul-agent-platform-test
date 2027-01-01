@@ -44,14 +44,18 @@ const pages = {
   workflows: [Workflow, "Workflows"],
 } as const;
 
-function currentPage() {
+function currentPage(): { page: keyof typeof pages; id?: string; task?: string; template?: string } {
   const [name, id, task] = location.hash.slice(1).split("/");
   const page = Object.hasOwn(pages, name) ? name as keyof typeof pages : "builder";
   return { page, id, task };
 }
 
 function App({ logout }: { logout: () => void }) {
-  const [{ page, id, task }, setPage] = useState(currentPage);
+  const [{ page, id, task, template }, setPage] = useState(currentPage);
+  function startWorkflow(name: string, source: string) {
+    history.pushState(null, "", "#workflows/" + name);
+    setPage({ page: "workflows", id: name, template: source });
+  }
   const [catalog, setCatalog] = useState<Catalog>();
   const [status, setStatus] = useState<Status>();
   const refresh = async () => {
@@ -113,7 +117,9 @@ function App({ logout }: { logout: () => void }) {
       <div class="workspace">
         {releases && <Releases/>}
         {skills && <Skills/>}
-        {page === "workflows" && <Workflows key={id} id={id} task={task}/>}
+        {page === "workflows" && (
+          <Workflows key={id} id={id} task={task} template={template} start={startWorkflow} />
+        )}
         {builder && status !== "loading" && (status || unavailable) && <header>
           <h1>Agent Builder</h1>
           <AgentHistory id={new URL(location.href).searchParams.get("draft") ?? undefined}/>

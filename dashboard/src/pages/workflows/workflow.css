@@ -19,7 +19,12 @@
 .wf-choices button[aria-pressed=true], .wf-list button[aria-pressed=true] { background:#e6f6f1; color:#096652; border-color:#6ebaa4 }
 .wf-open { position:relative }
 .wf-open summary { padding:9px 13px; color:var(--accent) }
-.wf-open .card { position:absolute; width:265px; top:100%; right:0; z-index:3; box-shadow:0 15px 55px #143a2e24 }
+.wf-open .card { position:absolute; width:min(310px, calc(100vw - 32px)); top:100%; right:0; z-index:3; box-shadow:0 15px 55px #143a2e24 }
+.wf-open fieldset, .wf-open label:first-child { margin:0 }
+.wf-open .card select { width:100%; max-width:none; margin-top:5px }
+.wf-open .card button { width:100% }
+.wf-open .card p { margin:10px 0 0 }
+.wf-actions > .wf-inline { flex-wrap:wrap; max-width:100% }
 .wf-open button, .wf-split .primary { margin-top:18px }
 .wf-inline, .wf-strip, .wf-actions, .wf-foot { justify-content:space-between }
 .wf-inline > :is(label, input) { flex:1; min-width:0 }
@@ -133,6 +138,9 @@ svg.wf-diagram { display:block; width:100%; min-width:480px; max-width:580px; he
   .wf-editor, .wf-split { grid-template-columns:minmax(0,1fr) }
   .wf-split > :first-child { position:static }
   .wf-choices select { max-width:175px }
+  .wf header { position:relative }
+  .wf-open { position:static }
+  .wf-open .card { right:auto; left:0; max-width:100% }
   .wf-menu { gap:10px }
   .wf-menu button, .wf-actions button, .wf-strip button { padding:8px; font-size:12px; gap:4px }
   .wf-strip, .wf-foot { padding:10px }

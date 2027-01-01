@@ -24,22 +24,29 @@ const templates: Record<string, string> = {
   "ai-guide": "AI 指南審查",
   "approval-guide": "指南人工核准",
 };
-function initial(name: string) {
-  const nodes = starter(name).spec.nodes;
+function initial(doc: sdk.Workflow) {
+  const nodes = doc.spec.nodes;
   if (nodes.delegate) return "delegate";
   return nodes.route ? "route" : nodes.check ? "check" : nodes.gather ? "gather" : "start";
 }
 
-export function Workflows({ id, task }: { id?: string; task?: string }) {
+export function Workflows({ id, task, template, start }: {
+  id?: string;
+  task?: string;
+  template?: string;
+  start: (name: string, source: string) => void;
+}) {
   const name = id && validId(id) ? id : "revise-guide",
     path = { name };
   const [page, setPage] = useState(task ? 1 : 0),
-    [other, setOther] = useState("");
+    [other, setOther] = useState(""),
+    [source, setSource] = useState(""),
+    [notice, setNotice] = useState("");
   const [rows, setRows] = useState<sdk.WorkflowRevision[]>([]),
-    [doc, setDoc] = useState(() => starter(name));
-  const [selected, select] = useState(() => initial(name)),
+    [doc, setDoc] = useState(() => starter(name, template));
+  const [selected, select] = useState(() => initial(doc)),
     [wire, setWire] = useState<number>();
-  const [busy, setBusy] = useState(true),
+  const [busy, setBusy] = useState(!template),
     [error, setError] = useState(""),
     [valid, setValid] = useState("");
   const [retry, refresh] = useState(0),
@@ -61,19 +68,34 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
           ? "註冊遭拒"
           : "已儲存";
 
+  function canLeave() {
+    return !dirty || (!head && !template && JSON.stringify(doc) === JSON.stringify(starter(name))) ||
+      confirm("切換流程會捨棄尚未儲存的修改。繼續嗎？");
+  }
   function open(target: string) {
-    if (!validId(target) || target === name) return;
-    if (
-      !dirty ||
-      JSON.stringify(doc) === JSON.stringify(starter(name)) ||
-      confirm("切換流程會捨棄尚未儲存的修改。繼續嗎？")
-    )
-      location.hash = "workflows/" + target;
+    if (!busy && validId(target) && target !== name && canLeave()) location.hash = "workflows/" + target;
+  }
+  function launch() {
+    if (busy || !validId(other) || other === name) return;
+    if (!source) return open(other);
+    if (blocked || !Object.hasOwn(templates, source)) return;
+    setNotice("");
+    const origin = location.hash;
+    void perform(async () => {
+      const { data } = await sdk.readWorkflow({ ...request, path: { name: other } });
+      if (location.hash !== origin) return;
+      if (data.length) {
+        setNotice("這個識別碼已有流程。請更換識別碼，或選擇開啟原流程。");
+        return;
+      }
+      if (canLeave()) start(other, source);
+    });
   }
   function deny() {
     setRows([]);
-    setDoc(starter(name));
-    select(initial(name));
+    const local = starter(name);
+    setDoc(local);
+    select(initial(local));
     setPage(0);
     setValid("");
     setWire(undefined);
@@ -99,9 +121,9 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
     setRows(data);
     setBlocked(false);
     if (!saved) {
-      const template = starter(name);
-      setDoc(template);
-      select((current) => (Object.hasOwn(template.spec.nodes, current) ? current : initial(name)));
+      const local = starter(name, template);
+      setDoc(local);
+      select((current) => (Object.hasOwn(local.spec.nodes, current) ? current : initial(local)));
       setValid("");
       saveKey.current = crypto.randomUUID();
     } else {
@@ -126,7 +148,8 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
     if (task) setPage(1);
   }, [task]);
   useEffect(() => {
-    void perform(read);
+    // A template starts after an empty scoped lookup. The first save still requires If-Match "0".
+    if (!template) void perform(read);
   }, []);
   useEffect(() => {
     if (!head || head.state !== "pending" || dirty || busy) return;
@@ -219,6 +242,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
         <div class="wf-choices">
           <select
             aria-label="切換流程"
+            disabled={busy}
             value={name}
             onChange={(e) => {
               const v = e.currentTarget.value;
@@ -235,15 +259,38 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
           </select>
           <details class="wf-open">
             <summary>新建或開啟</summary>
-            <div class="card">
-              <label>
-                流程識別碼
-                <input placeholder="my-flow" value={other} onInput={(e) => setOther(e.currentTarget.value)} />
-              </label>
-              <button disabled={!validId(other) || other === name} onClick={() => open(other)}>
-                開啟流程
-              </button>
-            </div>
+            <form class="card" onSubmit={e => { e.preventDefault(); launch(); }}>
+              <fieldset disabled={busy}>
+                <label>
+                  流程識別碼
+                  <input placeholder="my-flow" value={other} autoComplete="off" onInput={e => {
+                    setOther(e.currentTarget.value);
+                    setNotice("");
+                  }} />
+                </label>
+                {other && !validId(other) && <p>請用小寫字母開頭，限 64 個英數字、底線或連字號，避開保留名稱。</p>}
+                {other === name && <p>這是目前的流程，請使用其他識別碼。</p>}
+                <label>
+                  起始範本
+                  <select aria-label="起始範本" value={source} onChange={e => {
+                    setSource(e.currentTarget.value);
+                    setNotice("");
+                  }}>
+                    <option value="">開啟原流程或新建空白流程</option>
+                    {Object.entries(templates).map(([key, text]) => (
+                      <option value={key} key={key}>{text}</option>
+                    ))}
+                  </select>
+                </label>
+                {source && <p>使用內建範本建立未儲存的草稿。測試前須另行驗證、儲存與註冊。</p>}
+                {source === "guide-parent" && <p>需指定自己已註冊的子工作流版本。</p>}
+                {source && blocked && <p>請先確認作者與連線授權。</p>}
+                {notice && <p role="alert">{notice}</p>}
+                <button class="primary" disabled={!validId(other) || other === name || (!!source && blocked)}>
+                  {source ? "從範本建立" : "開啟流程"}
+                </button>
+              </fieldset>
+            </form>
           </details>
         </div>
       </header>
@@ -261,6 +308,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
             {name} {head && "· v" + head.revision}
           </strong>
           <span class="badge">{state}</span>
+          {template && !head && !blocked && <small>範本 · {templates[template]}</small>}
           <button
             aria-label="重新載入草稿"
             title="重新載入草稿"

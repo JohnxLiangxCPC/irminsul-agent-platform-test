@@ -67,11 +67,16 @@ export const title = (id: string) => (Object.hasOwn(titles, id) ? titles[id] : i
 export const validId = (s: string) =>
   /^[a-z][a-zA-Z0-9_-]{0,63}$/.test(s) &&
   !["constructor", "prototype", "toString", "valueOf", "hasOwnProperty"].includes(s);
-export const starter = (name: string) => {
+export function starter(name: string, source = name) {
+  const doc = starterDocument(source);
+  doc.metadata.name = name;
+  return doc;
+}
+
+function starterDocument(name: string) {
   if (name === "nested-guide") return structuredClone(nested) as Workflow;
   if (name === "guide-parent") {
     const parent = structuredClone(nested) as Workflow;
-    parent.metadata.name = name;
     parent.spec = {
       entry: "start",
       output: parent.spec.output,
@@ -113,7 +118,7 @@ export const starter = (name: string) => {
                   },
                 },
   ) as Workflow;
-};
+}
 
 export const outcomes = ["approve", "revise", "research", "escalate"] as const;
 export type Recommendation = (typeof outcomes)[number];

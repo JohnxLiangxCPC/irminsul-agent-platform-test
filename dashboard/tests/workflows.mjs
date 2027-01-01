@@ -304,6 +304,126 @@ async function guide() {
   await click("取消執行");
   await shown("已取消");
 }
+const newFlow = page.getByText("新建或開啟", { exact: true });
+const identifier = field("流程識別碼");
+const template = field("起始範本");
+async function namedWorkflow() {
+  const start = sent.length;
+  await click("流程設計");
+  await click("節點 撰寫草稿");
+  const instructions = field("模型指令");
+  assert.equal(await instructions.inputValue(), "Improve the deployment guide.");
+  await instructions.fill("Keep these edits until I confirm.");
+  await newFlow.click();
+  await template.selectOption("revise-guide");
+  for (const value of ["", "revise-guide", "1guide", "prototype", "guide/child", "a".repeat(65)]) {
+    await identifier.fill(value);
+    assert.ok(await button("從範本建立").isDisabled());
+  }
+  await identifier.fill("team-guide");
+  await shot("workflow-template");
+  declineNext = true;
+  await click("從範本建立");
+  await button("從範本建立").waitFor();
+  await page.waitForFunction(() => !document.querySelector(".wf-open fieldset").disabled);
+  assert.ok(!declineNext);
+  assert.equal(await instructions.inputValue(), "Keep these edits until I confirm.");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("workflow-template-mobile");
+  await click("從範本建立");
+  await page.waitForURL("**/#workflows/team-guide");
+  await shown("範本 · 指南修訂迴圈");
+  await shown("尚未儲存");
+  assert.ok(await button("註冊私有版本").isDisabled());
+  assert.ok(sent.slice(start).every(([method]) => method === "GET"));
+  await click("節點 撰寫草稿");
+  assert.match(await instructions.inputValue(), /^Draft a guide using/);
+  await newFlow.click();
+  await identifier.fill("revise-guide");
+  await template.selectOption("pr-risk");
+  await click("從範本建立");
+  await shown("這個識別碼已有流程。請更換識別碼，或選擇開啟原流程。");
+  assert.equal(await field("切換流程").inputValue(), "team-guide");
+  assert.match(await instructions.inputValue(), /^Draft a guide using/);
+  await newFlow.click();
+  await instructions.fill("Write a short recovery guide.");
+  // A second tab also sees the name as available before either authoring session saves.
+  const rival = await context.newPage();
+  rival.setDefaultTimeout(10000);
+  const press = name => rival.getByRole("button", { name, exact: true }).click();
+  await rival.goto(origin + "/#workflows/pr-risk");
+  await rival.getByText("新建或開啟", { exact: true }).click();
+  await rival.getByLabel("流程識別碼").fill("team-guide");
+  await rival.getByLabel("起始範本").selectOption("pr-risk");
+  await press("從範本建立");
+  await rival.waitForURL("**/#workflows/team-guide");
+  await press("驗證");
+  await rival.getByRole("button", { name: "驗證通過" }).waitFor();
+  const put = page.waitForRequest(req => req.method() === "PUT" && req.url().endsWith("/drafts/team-guide"));
+  await save();
+  const request = await put;
+  assert.equal(request.headers()["if-match"], '"0"');
+  assert.equal(request.postDataJSON().metadata.name, "team-guide");
+  await shown("team-guide · v1");
+  const conflict = rival.waitForResponse(response => response.request().method() === "PUT");
+  await press("儲存");
+  assert.equal((await conflict).status(), 412);
+  await rival.getByRole("alert").getByText(/版本已變更/).waitFor();
+  await rival.getByText("範本 · PR 風險分流", { exact: true }).waitFor();
+  assert.ok(await rival.getByRole("button", { name: "註冊私有版本" }).isDisabled());
+  await rival.close();
+  await click("私有測試");
+  assert.ok(await button("開始私有測試").isDisabled());
+  assert.equal(await history.locator(".wf-visit").count(), 0);
+  await page.reload();
+  await shown("已儲存");
+  await click("節點 撰寫草稿");
+  assert.equal(await instructions.inputValue(), "Write a short recovery guide.");
+  await register();
+  await shown("測試目標 · team-guide v1");
+  await run("pass", "succeeded");
+  await shown("Recovery guide 1");
+  assert.match(await history.innerText(), /team-guide/);
+  const own = sent.slice(start).filter(([method, path]) => method === "POST" && path.endsWith("/tests"));
+  assert.equal(own.length, 1);
+  assert.ok(!sent.slice(0, start).some(([, path]) => path === own[0][1]));
+  await field("切換流程").selectOption("revise-guide");
+  await shown("revise-guide · v2");
+  await click("節點 撰寫草稿");
+  assert.equal(await instructions.inputValue(), "Improve the deployment guide.");
+  await newFlow.click();
+  await identifier.fill("team-guide");
+  await click("開啟流程");
+  await shown("team-guide · v1");
+  await shown("已註冊");
+  await page.setViewportSize({ width: 1360, height: 960 });
+}
+
+async function otherExamples() {
+  const start = sent.length;
+  for (const source of ["pr-risk", "parallel-pr", "ai-guide", "approval-guide", "nested-guide",
+    "pr-specialist", "guide-parent"]) {
+    const name = "team-" + source;
+    await newFlow.click();
+    await identifier.fill(name);
+    await template.selectOption(source);
+    await click("從範本建立");
+    await page.waitForURL("**/#workflows/" + name);
+    if (source === "guide-parent") {
+      assert.ok(await button("驗證").isDisabled());
+      await click("載入私有版本");
+      await click("固定 v1");
+    }
+    const check = page.waitForRequest(req => req.url().endsWith("/workflows/check"));
+    await click("驗證");
+    assert.equal((await check).postDataJSON().metadata.name, name);
+    await button("驗證通過").waitFor();
+  }
+  assert.ok(sent.slice(start).every(([m, path]) => m === "GET" || path.endsWith("/check")));
+  await field("切換流程").selectOption("guide-parent");
+  await shown("已註冊");
+}
+
 async function pr() {
   await field("切換流程").selectOption("pr-risk");
   await button("節點 風險判斷").waitFor();
@@ -581,6 +701,7 @@ async function approvals() {
 }
 try {
   await guide();
+  await namedWorkflow();
   await pr();
   await bindings();
   await earlierRegistration();
@@ -589,6 +710,8 @@ try {
   await specialist();
   await parallel();
   await nested();
+  await otherExamples();
+  await click("私有測試");
   await page.route(taskPath(guideId), route => route.fulfill({ status: 403, body: "" }), { times: 1 });
   await openTask(guideId);
   await shown("需要專案作者與 sandbox 連線授權。目前只能在本機編輯範例。");
@@ -604,12 +727,12 @@ try {
   await shown("需要專案作者與 sandbox 連線授權。目前只能在本機編輯範例。");
   assert.equal(await page.locator(".wf-history, .wf-registration, .wf-triggers").count(), 0);
   assert.equal(await button("開始私有測試").count(), 0);
-  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 25);
+  assert.equal(sent.filter(([method, path]) => method === "POST" && path.endsWith("/tests")).length, 26);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/tests/")).length, 1);
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, historical registration selection, task lookup and isolation, 25 private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, historical registration selection, task lookup and isolation, eight named templates, 26 private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));
