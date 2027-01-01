@@ -574,3 +574,114 @@ async fn studio_browser_skill_bindings(owner: PgPool) {
     assert_eq!(f.attempts(Chat), 0);
     pool.close().await;
 }
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+async fn private_candidate_rechecks_the_manifest_and_publisher(owner: PgPool) {
+    let (pool, version, second) = setup(&owner, YAML).await;
+    let fixture = api::releases::fixture(pool.clone(), BIND.parse().unwrap(), promotion::target());
+    let api = fixture.clone().layer(Extension(actor("publisher")));
+    let path = format!("/api/v1/versions/{version}/private-review");
+    let approve = path.replace("-review", "-approvals");
+    let queue = path.replace("-review", "-jobs");
+    promotion::get(&fixture, &path, 401).await;
+    promotion::get(
+        &fixture.clone().layer(Extension(actor("author"))),
+        &path,
+        403,
+    )
+    .await;
+    let (digest, _) = review(&store(&pool, &actor("publisher")), version).await;
+    let body = json!({"reviewDigest":digest,"expiresAt":expiry()});
+    let mut forged = body.clone();
+    forged["target"] = json!("other");
+    assert_eq!(post(api.clone(), &approve, 90, Some(forged)).await.0, 422);
+    let moved = api::releases::fixture(
+        pool.clone(),
+        "127.0.0.1:8311".parse().unwrap(),
+        promotion::target(),
+    )
+    .layer(Extension(actor("publisher")));
+    assert_eq!(
+        post(moved.clone(), &approve, 90, Some(body.clone()))
+            .await
+            .0,
+        409
+    );
+    let mut expired = body.clone();
+    expired["expiresAt"] = json!(1);
+    assert_eq!(post(api.clone(), &approve, 90, Some(expired)).await.0, 403);
+    assert_eq!(
+        post(api.clone(), &approve, 0, Some(body.clone())).await.0,
+        400
+    );
+    assert_eq!(counts(&owner).await, (0, 0, 0));
+    let (status, receipt) = post(api.clone(), &approve, 90, Some(body.clone())).await;
+    assert_eq!(status, 200);
+    assert_eq!(receipt["reviewDigest"], digest);
+    let job = json!({"approvalId":receipt["approvalId"]});
+    let peer = fixture.layer(Extension(actor("peer")));
+    for (app, path) in [
+        (peer, queue.clone()),
+        (moved, queue.clone()),
+        (
+            api.clone(),
+            queue.replace(&version.to_string(), &second.to_string()),
+        ),
+    ] {
+        assert_eq!(post(app, &path, 91, Some(job.clone())).await.0, 403);
+    }
+    let mut forged = job.clone();
+    forged["actor"] = json!("peer");
+    assert_eq!(post(api.clone(), &queue, 91, Some(forged)).await.0, 422);
+    assert_eq!(counts(&owner).await, (1, 0, 0));
+    assert_eq!(
+        post(api.clone(), &queue, 91, Some(job.clone())).await.0,
+        202
+    );
+    assert_eq!(
+        post(api.clone(), &queue, 92, Some(job.clone())).await.0,
+        409
+    );
+    sqlx::query(
+        "DELETE FROM irminsul.connection_grants WHERE actor_id='publisher' AND tenant_id='demo'",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    promotion::get(&api, &path, 403).await;
+    assert_eq!(post(api.clone(), &approve, 90, Some(body)).await.0, 403);
+    assert_eq!(post(api, &queue, 91, Some(job)).await.0, 403);
+    assert_eq!(counts(&owner).await, (1, 1, 1));
+    pool.close().await;
+}
+
+#[sqlx::test(migrator = "storage::MIGRATOR")]
+#[ignore = "requires the dashboard build and local Chromium"]
+async fn studio_browser_private_candidate(owner: PgPool) {
+    // Only the sandbox connection is granted. No target, editor or management client.
+    let (pool, version, _) = setup(&owner, YAML).await;
+    let api = api::releases::fixture(pool.clone(), BIND.parse().unwrap(), promotion::target())
+        .layer(Extension(actor("publisher")));
+    let mut command = browser_command(api).await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(50),
+        command
+            .args(["release", "private", &version.to_string()])
+            .status(),
+    )
+    .await
+    .expect("private candidate browser timed out")
+    .unwrap();
+    assert!(status.success());
+    assert_eq!(counts(&owner).await, (1, 1, 1));
+    let states: (String, String) = sqlx::query_as(
+        "SELECT j.state,d.state FROM irminsul.release_jobs j
+        JOIN irminsul.deployments d ON d.id=j.deployment_id WHERE d.version_id=$1",
+    )
+    .bind(version)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(states, ("queued".into(), "pending".into()));
+    pool.close().await;
+}

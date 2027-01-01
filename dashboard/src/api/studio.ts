@@ -13,7 +13,8 @@ client.interceptors.error.use((error, response, request) =>
 let csrf: string | undefined;
 client.interceptors.request.use(request => {
   const path = new URL(request.url).pathname;
-  const privateRead = path.startsWith("/api/v1/workflows/") || path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
+  const privateRead = path.endsWith("/private-review") ||
+    path.startsWith("/api/v1/workflows/") || path.startsWith("/api/v1/skills/") || path.startsWith("/api/v1/skill-submissions");
   if (csrf && (request.method !== "GET" || privateRead)) request.headers.set("X-CSRF-Token", csrf);
   return request;
 });
@@ -167,6 +168,44 @@ export async function invalidate(session: sdk.SessionHandle, forget: boolean, op
 }
 
 export type { ReleaseCandidate, ReleaseReview, Release, ComparisonValue } from "@irminsul/sdk/studio";
+
+export type { PrivateReview } from "@irminsul/sdk/studio";
+
+const digest = /^sha256:[a-f0-9]{64}$/;
+
+export async function reviewPrivateCandidate(id: string) {
+  if (!uuid.test(id)) throw new Failure(404);
+  const { data: r } = await sdk.reviewPrivateCandidate({ ...request, path: { id } });
+  const base = r.baseline;
+  if (r.versionId !== id.toLowerCase() || r.action !== "register_private" || r.visibility !== "private" ||
+      r.environment !== "sandbox" || r.target !== "review-private" || r.alias !== "pr-summarizer-preview" ||
+      r.registrationName !== r.alias + "-" + r.versionId || r.agentName !== "pr-summarizer" ||
+      !r.tenant || !r.project || ![r.definitionDigest, r.bindingDigest, r.reviewDigest].every(d => digest.test(d)) ||
+      !Number.isSafeInteger(r.expiresAt) || !Array.isArray(r.requiredNodes) || r.requiredNodes.join(",") !== "node-a,node-b" ||
+      !Array.isArray(r.changedFields) || r.changedFields.some(field => typeof field !== "string") ||
+      (base !== null && (!base || !uuid.test(base.versionId) || !uuid.test(base.deploymentId) ||
+        !digest.test(base.reviewDigest) || !digest.test(base.definitionDigest)))) throw new Failure(409);
+  return r;
+}
+
+export async function approvePrivateCandidate(review: sdk.PrivateReview, operation: string) {
+  const { versionId, reviewDigest, expiresAt } = review;
+  const { data, response } = await sdk.approvePrivateCandidate({
+    ...request, path: { id: versionId }, headers: key(operation), body: { reviewDigest, expiresAt },
+  });
+  if (response.status !== 200 || data?.versionId !== versionId || data.reviewDigest !== reviewDigest ||
+      data.expiresAt !== expiresAt || !uuid.test(data.approvalId)) throw new Failure(502);
+  return data.approvalId;
+}
+
+export async function queuePrivateCandidate(versionId: string, approvalId: string, operation: string) {
+  const { data, response } = await sdk.queuePrivateCandidate({
+    ...request, path: { id: versionId }, headers: key(operation), body: { approvalId },
+  });
+  if (response.status !== 202 || data?.versionId !== versionId || data.approvalId !== approvalId ||
+      !uuid.test(data.jobId)) throw new Failure(502);
+  return data.jobId;
+}
 
 export async function candidates() {
   return (await sdk.listReleaseCandidates(request)).data;

@@ -150,6 +150,8 @@ async function verifyDraftDeletion() {
   await shown("已儲存 · r3");
   assert.equal(await page.getByLabel("代理指令").inputValue(), "Check the PR.");
   const version = await page.getByRole("link", { name: "在 Playground 開啟" }).getAttribute("href");
+  assert.equal(await page.getByRole("link", { name: "審核私有版本" }).getAttribute("href"),
+    version.replace("#playground/", "#releases/private/"));
   await open();
   await dialog.getByText(/browser-review.*r3/).waitFor();
   const offline = route => route.abort("connectionreset");
@@ -289,6 +291,12 @@ async function verifyStudio() {
   await shot("frozen");
   const digest = await page.locator(".version code").innerText();
   assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  await page.getByRole("link", { name: "審核私有版本" }).click();
+  await button("核對版本").click();
+  await shown("請確認發布者角色、沙盒連線權限與核准期限。");
+  assert.equal(await button("核准此版本").count(), 0);
+  await page.goBack();
+  await shown("v1");
   await page.getByRole("link", { name: "在 Playground 開啟" }).click();
   await page.waitForURL(url => url.hash.startsWith("#playground/"));
   const versionId = new URL(page.url()).hash.split("/")[1];
@@ -571,7 +579,99 @@ async function verifyEvaluation(mode) {
   await shot("evaluation-mobile-" + mode);
 }
 
+async function verifyPrivate(version) {
+  const path = "/api/v1/versions/" + version + "/private-";
+  await page.goto(origin + "/#releases");
+  await shown("無法讀取發布紀錄");
+  await page.getByRole("link", { name: "審核私有版本" }).click();
+  const input = page.getByLabel("凍結版本 ID");
+  const inspect = button("核對版本");
+  await input.fill("invalid");
+  assert.ok(await inspect.isDisabled());
+  await input.fill(version);
+  const read = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + path + "review"), inspect.click(),
+    ]);
+    assert.equal(response.headers()["cache-control"], "no-store");
+    const r = await response.json();
+    assert.doesNotMatch(JSON.stringify(r), /127\.0\.0\.1|secret:|review-fast|github__read_pr|Summarize a pull request|fixture-pr-read/);
+    await shown(r.reviewDigest);
+    await shown(r.bindingDigest);
+    await shown("尚無生效版本");
+    return r;
+  };
+  const approve = button("核准此版本");
+  const consent = page.getByLabel("我已核對私有目標、版本與審核摘要");
+  const original = await read();
+  await button("重新核對版本").click();
+  await page.route(origin + path + "review", route => route.fulfill({ json: { ...original, expiresAt: 1 } }), { times: 1 });
+  await inspect.click();
+  await shown("核准期限已過，請重新核對版本。");
+  assert.ok(await consent.isDisabled());
+  await button("重新核對版本").click();
+  await read();
+  assert.ok(await approve.isDisabled());
+  await consent.check();
+  await page.route(origin + path + "approvals", route => route.fulfill({ status: 409, body: "" }), { times: 1 });
+  await approve.click();
+  await shown("審核資料已變更或核准已使用。請重新核對版本。");
+  assert.equal(await consent.count(), 0);
+  const review = await read();
+  assert.ok(!await consent.isChecked());
+  await shot("private-review");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("private-review-mobile");
+  await consent.check();
+
+  async function lostReply(stage, submit, body, status) {
+    let first;
+    await page.route(origin + path + stage, async route => {
+      const request = route.request();
+      const response = await route.fetch();
+      first = { status: response.status(), data: await response.json(), key: request.headers()["idempotency-key"],
+        body: request.postData(), csrf: request.headers()["x-csrf-token"] };
+      await route.abort();
+    }, { times: 1 });
+    await submit.click();
+    await shown("未確認收據。請留在此頁，以原請求重試。");
+    assert.equal(first.status, status);
+    assert.equal(first.csrf, "fixture-only");
+    assert.deepEqual(JSON.parse(first.body), body);
+    assert.match(first.key, /^[a-f0-9-]{36}$/);
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + path + stage), button("以原請求重試").click(),
+    ]);
+    assert.equal(response.status(), status);
+    assert.equal(response.request().headers()["idempotency-key"], first.key);
+    assert.equal(response.request().postData(), first.body);
+    assert.deepEqual(await response.json(), first.data);
+    return first;
+  }
+  const approved = await lostReply("approvals", approve,
+    { reviewDigest: review.reviewDigest, expiresAt: review.expiresAt }, 200);
+  await shown("已核准，等待排隊");
+  const approvalId = approved.data.approvalId;
+  await shown(approvalId);
+  assert.ok(requests.every(r => r.path !== path + "jobs"));
+  const queued = await lostReply("jobs", button("排入私有註冊佇列"), { approvalId }, 202);
+  assert.notEqual(approved.key, queued.key);
+  await shown("私有註冊已排隊");
+  await shown(queued.data.jobId);
+  assert.equal(await button("排入私有註冊佇列").count(), 0);
+  assert.equal(await page.getByText("已生效", { exact: true }).count(), 0);
+  await shot("private-queued-mobile");
+  for (const r of requests) {
+    assert.ok(["/api/v1/me", "/api/v1/releases", path + "review", path + "approvals", path + "jobs"].includes(r.path));
+    if (r.path.startsWith(path)) assert.equal(r.headers["x-csrf-token"], "fixture-only");
+    assert.ok(!r.headers.authorization);
+  }
+  assert.deepEqual(failures, []);
+  console.error("Private registration review and replay passed");
+}
+
 async function verifyReleases(mode, version) {
+  if (mode === "private") return verifyPrivate(version);
   await page.goto(origin + "/#releases");
   await shown("測試通過");
   if (mode === "rollback" || mode === "blocked") {

@@ -902,6 +902,78 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/ReleaseCandidate' }
         '403': { description: Publisher role or connection grant missing }
+  /api/v1/versions/{id}/private-review:
+    get:
+      operationId: reviewPrivateCandidate
+      summary: Inspect a frozen Agent for private fixture registration
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Redacted review with the full manifest digest and proposed approval expiry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivateReview' }
+        '403': { description: Publisher role or sandbox grant missing }
+        '404': { description: Unknown version }
+        '422': { description: Version incompatible with the sandbox }
+  /api/v1/versions/{id}/private-approvals:
+    post:
+      operationId: approvePrivateCandidate
+      summary: Approve the exact reviewed manifest without dispatch
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewDigest, expiresAt]
+              properties:
+                reviewDigest: { type: string }
+                expiresAt: { type: integer, format: int64, description: Future Unix timestamp in seconds }
+      responses:
+        '200':
+          description: Original receipt including on authorized retry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivateApproval' }
+        '400': { description: Invalid operation key }
+        '403': { description: Publisher or connection access denied, or invalid approval or expiry }
+        '404': { description: Unknown version }
+        '409': { description: Stale review, consumed approval or conflicting operation }
+        '422': { description: Invalid request or incompatible version }
+  /api/v1/versions/{id}/private-jobs:
+    post:
+      operationId: queuePrivateCandidate
+      summary: Queue private registration using an unexpired approval by this publisher
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [approvalId]
+              properties:
+                approvalId: { type: string, format: uuid }
+      responses:
+        '202':
+          description: Original receipt including on authorized retry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrivateJob' }
+        '400': { description: Invalid operation key }
+        '403': { description: Publisher or connection access denied, or invalid approval or expiry }
+        '404': { description: Unknown version }
+        '409': { description: Stale review, consumed approval or conflicting operation }
+        '422': { description: Invalid request or incompatible version }
   /api/v1/versions/{id}/release-review:
     get:
       operationId: reviewRelease
@@ -1360,6 +1432,50 @@ components:
                   path: { type: string }
                   before: { type: [string, 'null'] }
                   after: { type: [string, 'null'] }
+    PrivateReview:
+      type: object
+      required: [versionId, definitionDigest, reviewDigest, bindingDigest, tenant, project, environment, target, alias, action, visibility, requiredNodes, registrationName, agentName, changedFields, baseline, expiresAt]
+      properties:
+        versionId: { type: string, format: uuid }
+        definitionDigest: { type: string }
+        reviewDigest: { type: string }
+        bindingDigest: { type: string }
+        tenant: { type: string }
+        project: { type: string }
+        environment: { const: sandbox }
+        target: { const: review-private }
+        alias: { const: pr-summarizer-preview }
+        action: { const: register_private }
+        visibility: { const: private }
+        requiredNodes: { type: array, items: { type: string } }
+        registrationName: { type: string }
+        agentName: { type: string }
+        changedFields: { type: array, items: { type: string } }
+        baseline: { $ref: '#/components/schemas/ReleaseBaseline' }
+        expiresAt: { type: integer, format: int64 }
+    PrivateApproval:
+      type: object
+      required: [versionId, approvalId, reviewDigest, expiresAt]
+      properties:
+        versionId: { type: string, format: uuid }
+        approvalId: { type: string, format: uuid }
+        reviewDigest: { type: string }
+        expiresAt: { type: integer, format: int64 }
+    PrivateJob:
+      type: object
+      required: [versionId, approvalId, jobId]
+      properties:
+        versionId: { type: string, format: uuid }
+        approvalId: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+    ReleaseBaseline:
+      type: [object, 'null']
+      required: [deploymentId, versionId, definitionDigest, reviewDigest]
+      properties:
+        deploymentId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        definitionDigest: { type: string }
+        reviewDigest: { type: string }
     ReleaseCandidate:
       type: object
       required: [previewId, versionId, version, definitionDigest, approvedBy, state, nodes, tested, releaseId]
@@ -1431,14 +1547,7 @@ components:
             sourceReview: { type: string }
             sourceRevision: { type: integer }
             testEvent: { type: [string, 'null'], format: uuid }
-            baseline:
-              type: [object, 'null']
-              required: [deploymentId, versionId, definitionDigest, reviewDigest]
-              properties:
-                deploymentId: { type: string, format: uuid }
-                versionId: { type: string, format: uuid }
-                definitionDigest: { type: string }
-                reviewDigest: { type: string }
+            baseline: { $ref: '#/components/schemas/ReleaseBaseline' }
             requiredNodes: { type: array, items: { type: string } }
             eligible: { type: boolean }
             checks:

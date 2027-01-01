@@ -9,13 +9,13 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, sync::Arc};
 use storage::{
     Identity,
     releases::{
-        ReleaseStore,
+        Receipt, ReleaseStore, Request,
         promotion::{Command, FixtureTarget},
     },
 };
@@ -29,6 +29,12 @@ struct Context {
 
 pub fn fixture(pool: PgPool, runtime: SocketAddr, target: FixtureTarget) -> Router {
     Router::new()
+        .route("/api/v1/versions/{id}/private-review", get(private_review))
+        .route(
+            "/api/v1/versions/{id}/private-approvals",
+            post(private_approve),
+        )
+        .route("/api/v1/versions/{id}/private-jobs", post(private_queue))
         .route("/api/v1/releases", get(list))
         .route("/api/v1/releases/{id}", get(read))
         .route("/api/v1/releases/{id}/rollback", post(rollback))
@@ -50,20 +56,24 @@ pub fn fixture(pool: PgPool, runtime: SocketAddr, target: FixtureTarget) -> Rout
 }
 
 impl Context {
-    async fn execute(
-        &self,
-        identity: &Identity,
-        command: Command<'_>,
-    ) -> Result<Json<Value>, StatusCode> {
+    fn store<'a>(&'a self, identity: &'a Identity) -> ReleaseStore<'a> {
         ReleaseStore {
             pool: &self.pool,
             identity,
             runtime: self.runtime,
         }
-        .promotion(&self.target, command)
-        .await
-        .map(Json)
-        .map_err(status)
+    }
+
+    async fn execute(
+        &self,
+        identity: &Identity,
+        command: Command<'_>,
+    ) -> Result<Json<Value>, StatusCode> {
+        self.store(identity)
+            .promotion(&self.target, command)
+            .await
+            .map(Json)
+            .map_err(status)
     }
 }
 
@@ -156,4 +166,95 @@ async fn enqueue(
         )
         .await?;
     Ok((StatusCode::ACCEPTED, result))
+}
+
+async fn private_review(
+    Caller(who): Caller,
+    State(s): State<Arc<Context>>,
+    Path(version): Path<Uuid>,
+) -> Result<Json<Value>, StatusCode> {
+    let Receipt::Review(review) = s
+        .store(&who)
+        .apply(version, Request::Review)
+        .await
+        .map_err(status)?
+    else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    // The digest binds the full manifest. Keep runtime URLs and sandbox inputs server-side.
+    let m = review.manifest();
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .as_secs()
+        + 600;
+    Ok(Json(json!({
+        "versionId":version,"definitionDigest":m["definitionDigest"],"reviewDigest":review.digest(),
+        "bindingDigest":m["bindingDigest"],"tenant":m["tenant"],"project":m["project"],
+        "environment":m["environment"],"target":m["target"],"alias":m["alias"],
+        "action":m["action"],"visibility":m["visibility"],"requiredNodes":m["requiredNodes"],
+        "registrationName":m["registration"]["name"],"agentName":m["agentCard"]["name"],
+        "changedFields":m["diff"]["changedDefinitionFields"],"baseline":m["diff"]["baseline"],
+        "expiresAt":expires_at
+    })))
+}
+
+async fn private_approve(
+    Caller(who): Caller,
+    State(s): State<Arc<Context>>,
+    Path(version): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Approval>,
+) -> Result<Json<Value>, StatusCode> {
+    let request = Request::Approve {
+        key: key(&headers)?
+            .parse()
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        review_digest: &body.review_digest,
+        expires_at: body.expires_at,
+    };
+    let Receipt::Approved(id) = s
+        .store(&who)
+        .apply(version, request)
+        .await
+        .map_err(status)?
+    else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    Ok(Json(
+        json!({"versionId":version,"approvalId":id,"reviewDigest":body.review_digest,"expiresAt":body.expires_at}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Queue {
+    approval_id: Uuid,
+}
+
+async fn private_queue(
+    Caller(who): Caller,
+    State(s): State<Arc<Context>>,
+    Path(version): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Queue>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    let request = Request::Queue {
+        key: key(&headers)?
+            .parse()
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        approval_id: body.approval_id,
+    };
+    let Receipt::Queued(id) = s
+        .store(&who)
+        .apply(version, request)
+        .await
+        .map_err(status)?
+    else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"versionId":version,"approvalId":body.approval_id,"jobId":id})),
+    ))
 }

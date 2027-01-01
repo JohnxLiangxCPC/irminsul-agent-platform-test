@@ -283,6 +283,7 @@ function Editor({ catalog, initial, openDraft, removed }: {
               </div>)}
               <p>執行前須通過預覽審核，並再次確認每個 Skill 版本仍可使用。</p>
             </>}
+            <a class="button" href={"#releases/private/" + version.version_id}>審核私有版本</a>
             <a class="button" href={"#playground/" + version.version_id}>在 Playground 開啟</a></> :
             <p>尚未建立版本。儲存草稿後即可比較並凍結。</p>}
         </section>

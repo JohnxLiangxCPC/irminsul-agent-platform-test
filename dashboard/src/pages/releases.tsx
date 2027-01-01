@@ -211,7 +211,10 @@ export function Releases() {
   const selected = list?.find(row => row.previewId === id);
   return <div class="releases">
     <header><div><h1>發布審批</h1><p>比較已測試的私有版本與模擬發布目標。</p></div>
-      <button onClick={refresh} disabled={!list && !error}><RefreshCw/>重新整理</button></header>
+      <div class="row release-links">
+        <a class="button" href="#releases/private"><ShieldCheck/>審核私有版本</a>
+        <button onClick={refresh} disabled={!list && !error}><RefreshCw/>重新整理</button>
+      </div></header>
     {error ? <section class="card notice" role="alert"><CircleAlert/><h2>無法讀取發布紀錄</h2><p>{error}</p></section> :
       !list ? <p role="status">正在讀取候選版本…</p> :
       !selected ? <section class="card notice"><Layers3/><h2>尚無候選版本</h2><p>請先完成私有預覽部署。</p></section> :

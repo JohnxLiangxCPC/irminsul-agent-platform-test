@@ -8,6 +8,7 @@ import { AgentHistory } from "./pages/agent-history";
 import { Builder } from "./pages/builder";
 import { Connections } from "./pages/connections";
 import { Playground } from "./pages/playground";
+import { PrivateCandidate } from "./pages/private-candidate";
 import { Releases } from "./pages/releases";
 import { Skills } from "./pages/skills";
 import { Runs } from "./pages/runs";
@@ -115,7 +116,7 @@ function App({ logout }: { logout: () => void }) {
         <button type="button" class="logout" onClick={logout}>登出</button>
       </div>
       <div class="workspace">
-        {releases && <Releases/>}
+        {releases && (id === "private" ? <PrivateCandidate key={task} initial={task}/> : <Releases/>)}
         {skills && <Skills/>}
         {page === "workflows" && (
           <Workflows key={id} id={id} task={task} template={template} start={startWorkflow} />
