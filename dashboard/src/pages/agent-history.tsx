@@ -134,9 +134,10 @@ function Frozen({ agent, id, preview, close }: { agent: string; id: string; prev
       <p>{pin.content.agent.spec.model.alias}</p>
       <code>{id}</code><code>{pin.digest}</code>
       <details>
-        <summary>凍結的代理指令與工具</summary>
+        <summary>凍結的代理指令、工具與公開能力</summary>
         <p>{pin.content.agent.spec.instructions}</p>
         <p>{pin.content.agent.spec.tools?.map(t => t.namespace + "/" + t.name).join("、") || "無工具"}</p>
+        <p>公開能力 · {pin.content.agent.spec.skills?.join("、") || "無"}</p>
       </details>
       {preview && <a href={"#playground/" + id} onClick={close}>在 Playground 開啟 v{pin.version} →</a>}
     </> : <button disabled={busy} onClick={inspect}>{busy ? "讀取中…" : "檢視版本"}</button>}

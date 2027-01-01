@@ -62,6 +62,7 @@ function Candidate({ id, task }: { id: string; task?: string }) {
       <section class="card pinned">
         <div class="row"><Box/><h2>{agent.metadata.name}</h2><span class="badge push">v{pin.version}</span></div>
         <p>{agent.spec.model.alias} · {agent.spec.tools?.map(t => t.name).join(", ") || "無工具"}</p>
+        <p>公開能力 · {agent.spec.skills?.join("、") || "無"}</p>
         <div class="hint"><LockKeyhole/>{session ? "工作階段 " + session.sessionId.slice(0, 8) : "單次任務記憶"}</div>
         {agent.spec.memory?.mode === "session" && <div class="memory">
           <p>啟用後，這個版本可在沙盒中取用最多 6 組核准的問答。閒置 24 小時或建立滿 7 天後失效。</p>

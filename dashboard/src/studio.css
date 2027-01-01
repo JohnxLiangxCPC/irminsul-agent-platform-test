@@ -249,3 +249,17 @@ dd { margin-top: 4px; font-size: 13px }
 .agent-history form { grid-template-columns: minmax(0, 1fr) }
   .agent-history input { font-size: 12px }
 }
+
+.capabilities form.row { margin-top: 16px; flex-wrap: nowrap }
+.capabilities input { min-width: 0; margin: 0 }
+.capabilities form button { flex: none; color: var(--accent) }
+.capabilities input[aria-invalid=true] { border-color: #c3664e }
+.capabilities [role=alert] { color: #984836 }
+.capabilities ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 14px 0 0; list-style: none }
+.capabilities li {
+  display: flex; align-items: center; max-width: 100%; border-radius: 8px; padding-left: 11px;
+  background: #eaf6f1; color: #145944; font: 13px ui-monospace, monospace;
+}
+.capabilities li button { padding: 8px; margin-left: 3px; flex: none; border: 0; box-shadow: none; background: transparent }
+.capabilities li button:hover { background: #d4ebe2 }
+.capabilities li svg { width: 16px; height: 16px }

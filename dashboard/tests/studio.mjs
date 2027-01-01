@@ -216,9 +216,10 @@ async function verifyHistory(sampleId) {
   const old = lookup.getByRole("link", { name: "在 Playground 開啟 v1" });
   await old.waitFor();
   const destination = await old.getAttribute("href");
-  await lookup.getByText("凍結的代理指令與工具").click();
+  await lookup.getByText("凍結的代理指令、工具與公開能力").click();
   await lookup.getByText("Summarize the PR.", { exact: true }).waitFor();
   await lookup.getByText("engineering/github__read_pr", { exact: true }).waitFor();
+  await lookup.getByText("公開能力 · summarize-pull-request").waitFor();
   await shot("history-mobile");
   await old.click();
   await page.waitForURL(url => url.hash === destination);

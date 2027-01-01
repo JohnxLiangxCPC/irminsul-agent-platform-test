@@ -57,9 +57,30 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
   await page.setViewportSize({ width: 375, height: 812 });
   await shot("skill-upgrade-mobile");
   await button("確認變更版本").click();
+  const capabilities = page.getByRole("region", { name: "公開能力" });
+  const input = capabilities.getByLabel("公開能力名稱");
+  const names = capabilities.getByRole("listitem");
+  await input.fill("code-review");
+  assert.ok(await button("儲存草稿").isDisabled());
+  assert.ok(await button("版本差異").isDisabled());
+  await button("新增").click();
+  await capabilities.getByText(/目前沙盒發布範例/).waitFor();
+  await shot("capabilities-mobile");
   await freeze(2, 2);
   const patch = JSON.parse(requests.find(r => r.method === "PATCH").body);
   assert.deepEqual(patch.spec.skillBindings, [{ name: "code-review", version: "1.4.0-rc.1+build.4" }]);
+  assert.deepEqual(patch.spec.skills, ["code-review", "summarize-pull-request"]);
+  await page.reload();
+  await shown("v2");
+  assert.deepEqual(await names.allTextContents(), patch.spec.skills);
+  await input.fill("pending-change");
+  await button("刪除草稿").click();
+  await page.getByText(/尚未儲存的修改也會一併捨棄/).waitFor();
+  await button("取消").click();
+  assert.equal(await input.inputValue(), "pending-change");
+  await input.fill("");
+  assert.ok(await button("凍結版本").isDisabled());
+  await shown("已綁定 1 項");
   await button("移除 code-review").click();
   await shown("已綁定 0 項");
   await button("儲存草稿").click();
@@ -67,7 +88,75 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
   const removed = JSON.parse(requests.filter(r => r.method === "PATCH").at(-1).body);
   assert.equal(removed.apiVersion, "irminsul.celestia.dev/v1");
   assert.ok(!("skillBindings" in removed.spec));
+  assert.deepEqual(removed.spec.skills, patch.spec.skills);
+
+  // An empty list is valid. The same name can be removed independently of a private pin.
+  await button("移除公開能力 code-review").click();
+  await button("移除公開能力 summarize-pull-request").click();
+  await shown("尚未設定公開能力。");
+  await button("儲存草稿").click();
+  await shown("已儲存 · r4");
+  await button("凍結版本").click();
+  const diff = page.locator(".change").filter({ hasText: "公開能力" });
+  assert.equal(await diff.locator("del").textContent(), "code-review、summarize-pull-request");
+  assert.equal(await diff.locator("ins").textContent(), "無");
+  await button("確認凍結").click();
+  await shown("v3");
+  await page.reload();
+  await shown("尚未設定公開能力。");
+  await shown("v3");
+
+  const before = requests.length;
+  for (const value of ["Review", "3d", "bad_name", "a".repeat(64)]) {
+    await input.fill(value);
+    assert.ok(await button("新增").isDisabled());
+    assert.ok(await button("儲存草稿").isDisabled());
+    await input.press("Enter");
+    assert.equal(await names.count(), 0);
+  }
+  const longest = "a".repeat(63);
+  await input.fill(longest);
+  await input.press("Enter");
+  await input.fill(longest);
+  await shown("這個名稱已加入公開能力。");
+  assert.ok(await button("新增").isDisabled());
+  assert.ok(await button("儲存草稿").isDisabled());
+  await shot("capability-validation-mobile");
+  await page.setViewportSize({ width: 1360, height: 940 });
+  const expected = [longest];
+  for (let n = 63; n > 0; n--) {
+    const name = "review-" + n;
+    await input.fill(name);
+    await input.press("Enter");
+    expected.push(name);
+  }
+  await shown("64 / 64 項");
+  assert.ok(await input.isDisabled());
+  assert.ok(await button("新增").isDisabled());
+  await button("移除公開能力 review-1").click();
+  assert.ok(await input.isEnabled());
+  await input.fill("review-1");
+  await button("新增").click();
+  assert.deepEqual(await names.allTextContents(), expected.sort());
+  assert.equal(requests.length, before);
+  await shot("capabilities-full");
+  await button("儲存草稿").click();
+  await shown("已儲存 · r5");
+  const full = JSON.parse(requests.filter(r => r.method === "PATCH").at(-1).body);
+  assert.deepEqual(full.spec.skills, expected);
+  assert.ok(!("skillBindings" in full.spec));
+  await button("凍結版本").click();
+  assert.equal(await page.locator(".change").count(), 1);
+  assert.equal(await diff.locator("ins").textContent(), expected.join("、"));
+  await button("確認凍結").click();
+  await shown("v4");
+  await page.reload();
+  await shown("v4");
+  assert.deepEqual(await names.allTextContents(), expected);
+  assert.ok(await button("凍結版本").isDisabled());
+  await page.getByRole("link", { name: "在 Playground 開啟" }).click();
+  await shown("公開能力 · " + expected.join("、"));
   assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
   assert.deepEqual(failures, []);
-  console.error("S03 verified private pins, preview isolation, skipped-release diff, read requirements and removal");
+  console.error("S03 and UI03 verified private pins, preview isolation, upgrades and public capability editing");
 }
