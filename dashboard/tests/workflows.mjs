@@ -68,6 +68,72 @@ async function run(scenario, phase, timeout = 10000) {
   await page.waitForURL((url) => url.href !== previous);
   await history.locator('[data-phase="' + phase + '"]').waitFor({ timeout });
 }
+const taskId = () => new URL(page.url()).hash.split("/").at(-1);
+const taskPath = id => origin + "/api/v1/workflows/tests/" + id;
+const lookup = field("任務識別碼");
+let guideId;
+async function openTask(id) {
+  await lookup.fill(id);
+  await click("開啟任務");
+}
+async function lookupGuide() {
+  guideId = taskId();
+  const start = sent.length;
+  await click("關閉歷程");
+  assert.ok(!page.url().includes(guideId));
+  assert.equal(await history.locator(".wf-answer").count(), 0);
+  for (const bad of ["not-an-id", guideId.replaceAll("-", ""), guideId + "/decision", "abcdefgh-" + "-".repeat(27)]) {
+    await lookup.fill(bad);
+    assert.ok(await button("開啟任務").isDisabled());
+  }
+  assert.equal(sent.length, start);
+  const missing = "11111111-1111-4111-8111-111111111111";
+  await openTask(missing);
+  await shown("找不到可存取的任務。");
+  assert.ok(!page.url().includes(missing));
+  await page.route(taskPath(guideId), async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({ response, json: { ...data, task_id: missing } });
+  }, { times: 1 });
+  await openTask(guideId);
+  await shown("無法確認任務與版本，請重新查詢。");
+  assert.equal(await history.locator(".wf-visit, .wf-answer").count(), 0);
+  await lookup.fill("  " + guideId.toUpperCase() + " ");
+  await lookup.press("Enter");
+  await shown("Recovery guide 3");
+  assert.equal(taskId(), guideId);
+  assert.match(await history.innerText(), /revise-guide/);
+  await shown("私有版本 v2");
+  assert.ok(sent.slice(start).every(([method]) => method === "GET"));
+}
+async function switchTasks() {
+  const current = taskId();
+  const start = sent.length;
+  let release, received;
+  const held = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { received = resolve; });
+  await page.route(taskPath(current), async route => {
+    const response = await route.fetch();
+    received();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await openTask(current);
+  await ready;
+  await openTask(guideId);
+  await shown("Recovery guide 3");
+  const done = page.waitForResponse(taskPath(current));
+  release();
+  await done;
+  await shown("此歷程屬於另一個版本。下一次測試將使用 pr-risk v1。");
+  await shot("workflow-lookup-mobile");
+  assert.match(await history.innerText(), /revise-guide/);
+  assert.doesNotMatch(await history.innerText(), /manual review required/);
+  assert.equal(taskId(), guideId);
+  assert.equal(await field("number").inputValue(), "123");
+  assert.ok(sent.slice(start).every(([method]) => method === "GET"));
+}
 async function nested() {
   await page.setViewportSize({ width: 1360, height: 960 });
   await field("切換流程").selectOption("nested-guide");
@@ -225,11 +291,15 @@ async function guide() {
   await history.locator("details summary").nth(1).click();
   await shown("回執");
   await shot("history");
+  await lookupGuide();
   await page.reload();
   await shown("Recovery guide 3");
   await run("stalled", "review_required");
   assert.match(await history.innerText(), /分數持續未改善/);
   await run("alternating", "working");
+  const active = taskId();
+  await click("關閉歷程");
+  await openTask(active);
   await history.getByText(/第 2 輪/).waitFor();
   await click("取消執行");
   await shown("已取消");
@@ -279,6 +349,7 @@ async function pr() {
   await toggle.click();
   await run("default", "succeeded");
   await shown("manual review required");
+  await switchTasks();
   await field("number").fill("124");
   await run("default", "succeeded");
   await shown("reviewed");
@@ -381,7 +452,7 @@ async function earlierRegistration() {
   assert.equal(await button("建立排程").count(), 0);
   assert.equal(await button("建立 Webhook").count(), 0);
   await shown("私有版本 v3");
-  await shown("此歷程屬於另一個版本。下一次測試將使用 v1。");
+  await shown("此歷程屬於另一個版本。下一次測試將使用 pr-risk v1。");
   await shot("earlier-registration");
   await page.setViewportSize({ width: 375, height: 812 });
   await shot("earlier-registration-mobile");
@@ -467,6 +538,24 @@ async function approvals() {
   await register();
   await run("pass", "working");
   await shown("Recovery guide 1");
+  const approval = taskId();
+  await lookup.fill(guideId);
+  assert.ok(await button("核准").isDisabled());
+  assert.ok(await button("取消執行").isDisabled());
+  await click("開啟任務");
+  await shown("Recovery guide 3");
+  assert.equal(await button("核准").count(), 0);
+  await page.route(taskPath(approval), async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.approval.version_id = guideId;
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await openTask(approval);
+  await shown("無法確認任務與版本，請重新查詢。");
+  assert.equal(await history.locator(".wf-review, .wf-answer").count(), 0);
+  await openTask(approval);
+  await shown("Recovery guide 1");
   assert.ok(await button("退回修訂").isDisabled());
   await field("退回意見").fill("請補上還原步驟");
   assert.ok(await button("核准").isDisabled());
@@ -500,6 +589,14 @@ try {
   await specialist();
   await parallel();
   await nested();
+  await page.route(taskPath(guideId), route => route.fulfill({ status: 403, body: "" }), { times: 1 });
+  await openTask(guideId);
+  await shown("需要專案作者與 sandbox 連線授權。目前只能在本機編輯範例。");
+  assert.ok(!page.url().includes(guideId));
+  assert.equal(await page.locator(".wf-history, .wf-registration, .wf-triggers").count(), 0);
+  await page.reload();
+  await shown("已註冊");
+  await click("私有測試");
   await page.route(origin + "/api/v1/workflows/drafts/guide-parent?revision=1",
     route => route.fulfill({ status: 403, body: "" }), { times: 1 });
   await field("修訂號").fill("1");
@@ -512,7 +609,7 @@ try {
   assert.equal(sent.filter(([method, path]) => method === "DELETE" && path.includes("/triggers/")).length, 2);
   assert.deepEqual(errors, []);
   console.log(
-    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, historical registration selection, 25 private tasks and cancellation during re-entry",
+    "Workflow Studio verified private triggers, fixed AI routes, Skill upgrade, human approvals, delegation, parallel joins, nested child returns, historical registration selection, task lookup and isolation, 25 private tasks and cancellation during re-entry",
   );
 } catch (e) {
   console.error(errors, (await page.locator("body").innerText()).slice(0, 950));

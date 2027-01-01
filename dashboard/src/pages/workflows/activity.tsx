@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { CircleStop, Play, RefreshCw } from "lucide-preact";
+import { CircleStop, Play, RefreshCw, Search, X } from "lucide-preact";
 import * as sdk from "@irminsul/sdk/studio";
-import { Failure } from "../../api/studio";
+import { Failure, uuid } from "../../api/studio";
 import { Registration, registeredVersion } from "./registration";
 import { Triggers } from "./triggers";
 import { ScalarEdit, Select } from "./controls";
-import { title, type Field, type Scalar } from "./model";
+import { title, validId, type Field, type Scalar } from "./model";
 
 type Preview = sdk.WorkflowPreview;
 type Revision = sdk.WorkflowRevision;
@@ -42,6 +42,25 @@ const reasons: Record<string, string> = {
   gateway_denied: "閘道拒絕",
   not_started: "確認未執行，可重試",
 };
+type TaskVersion = Pick<Preview, "candidate" | "workflow_name" | "workflow_revision" | "run_id">;
+
+function checkTask(id: string, data: Preview, expected?: TaskVersion) {
+  const { candidate, workflow_name, workflow_revision, run_id, approval } = data;
+  if (
+    data.task_id !== id || !uuid.test(candidate) || !workflow_name || !validId(workflow_name) ||
+    !Number.isSafeInteger(workflow_revision) || workflow_revision < 1 ||
+    !Object.hasOwn(phases, data.phase) || typeof data.stopping !== "boolean" ||
+    (run_id != null && !uuid.test(run_id)) ||
+    (expected && (candidate !== expected.candidate || workflow_name !== expected.workflow_name ||
+      workflow_revision !== expected.workflow_revision || (expected.run_id && expected.run_id !== run_id))) ||
+    (approval && (data.phase !== "working" || data.stopping || !run_id || approval.run_id !== run_id ||
+      approval.version_id !== candidate || !uuid.test(approval.visit_id) ||
+      !Number.isSafeInteger(approval.revision) || approval.revision < 1 ||
+      !/^sha256:[0-9a-f]{64}$/.test(approval.action_digest) || !Number.isFinite(Date.parse(approval.expires_at))))
+  ) throw new Failure(502);
+  return { candidate, workflow_name, workflow_revision, run_id };
+}
+
 const pending = (view: Preview) => ["queued", "working"].includes(view.phase);
 const request = { throwOnError: true } as const;
 const scenes: [Scenario, string][] = [
@@ -291,10 +310,12 @@ export function Trial({
   );
   const [input, setInput] = useState<Record<string, Scalar>>({});
   const [scenario, setScenario] = useState<Scenario>("default");
-  const [id, setId] = useState(task);
+  const [id, setId] = useState(task?.toLowerCase());
+  const [lookup, setLookup] = useState("");
+  const requested = lookup.trim().toLowerCase();
   const [view, setView] = useState<Preview>();
-  const historyVersion = view && (head?.candidate === view.candidate
-    ? head : rows.find(row => row.candidate === view.candidate));
+  const expected = useRef<TaskVersion | undefined>(undefined);
+  const [historyError, setHistoryError] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const operation = useRef({ body: "", key: "" }),
@@ -305,21 +326,35 @@ export function Trial({
     setInput({});
     setScenario("default");
   }
-  function fail(e: unknown) {
+  function follow(taskId?: string, target?: Revision) {
+    generation.current++;
+    setView(undefined);
+    setError("");
+    setLookup("");
+    const next = taskId?.toLowerCase();
+    const valid = next && uuid.test(next) ? next : undefined;
+    expected.current = target?.candidate && valid
+      ? { candidate: target.candidate, workflow_name: name, workflow_revision: target.revision }
+      : undefined;
+    setHistoryError(taskId && !valid ? "無法確認任務識別碼。" : "");
+    setId(valid);
+    refresh(c => c + 1);
+    history.replaceState(null, "", "#workflows/" + name + (valid ? "/" + valid : ""));
+  }
+  function fail(e: unknown, submitting = false) {
     const status = e instanceof Failure ? e.status : 0;
-    if (status === 401 || status === 403) deny();
-    if ([401, 403, 404].includes(status)) setView(undefined);
-    if (status === 404) {
-      setId(undefined);
-      history.replaceState(null, "", "#workflows/" + name);
+    if (status === 401 || status === 403) {
+      follow();
+      return deny();
     }
-    setError(
-      status === 422
-        ? "輸入不符合結構，請檢查欄位與長度。"
-        : status === 404
-          ? "找不到可存取的任務或版本。"
-          : "無法更新測試，請檢查權限與連線。",
-    );
+    if (submitting) {
+      setError(status === 422 ? "輸入不符合結構，請檢查欄位與長度。" : "無法送出測試，請檢查版本與連線。");
+      return;
+    }
+    setView(undefined);
+    if (status === 404 || status === 502) follow();
+    setHistoryError(status === 404 ? "找不到可存取的任務。" : status === 502
+      ? "無法確認任務與版本，請重新查詢。" : "無法更新歷程，請重新整理或關閉歷程。");
   }
   useEffect(() => {
     if (!id || busy) return;
@@ -327,16 +362,17 @@ export function Trial({
     let timer: number | undefined;
     async function inspect(count: number) {
       try {
-        if (!id || !/^([0-9a-f]{8}-[0-9a-f-]{27})$/i.test(id)) throw new Failure(404);
+        if (!id || !uuid.test(id)) throw new Failure(404);
         const { data } = await sdk.inspectWorkflow({ ...request, path: { id } });
         if (current !== generation.current) return;
+        expected.current = checkTask(id, data, expected.current);
         setView(data);
-        setError("");
+        setHistoryError("");
         if (pending(data)) {
           if (data.approval) timer = window.setTimeout(() => void inspect(0), 2000);
           else if (count < 60 || data.activity?.visits.at(-1)?.state === "waiting")
             timer = window.setTimeout(() => void inspect(count + 1), 300);
-          else setError("已暫停更新。確認 workflow-runtime 已啟動後，請重新整理。");
+          else setHistoryError("已暫停更新。確認 workflow-runtime 已啟動後，請重新整理。");
         }
       } catch (e) {
         if (current === generation.current) fail(e);
@@ -350,14 +386,6 @@ export function Trial({
   }, [id, busy, cycle]);
 
   const values = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, input[k] ?? initial(k, f!)]));
-  function follow(taskId: string) {
-    generation.current++;
-    setView(undefined);
-    setError("");
-    setId(taskId);
-    refresh(cycle + 1);
-    history.replaceState(null, "", "#workflows/" + name + "/" + taskId);
-  }
   async function run() {
     if (!enabled || !head?.candidate || busy) return;
     const body = {
@@ -377,15 +405,15 @@ export function Trial({
         headers: { "Idempotency-Key": operation.current.key },
       });
       operation.current.body = "";
-      follow(data.task_id);
+      follow(data.task_id, head);
     } catch (e) {
-      fail(e);
+      fail(e, true);
     } finally {
       setBusy(false);
     }
   }
   async function respond(body: Answer) {
-    if (!id || busy || view?.approval?.visit_id !== body.visit_id) return;
+    if (!id || busy || requested || view?.approval?.visit_id !== body.visit_id) return;
     generation.current++;
     setBusy(true);
     setError("");
@@ -404,11 +432,13 @@ export function Trial({
     }
   }
   async function stop() {
-    if (!id || busy) return;
+    if (!id || busy || requested || !view || !pending(view) || view.stopping) return;
     generation.current++;
     setBusy(true);
     try {
-      setView((await sdk.stopWorkflow({ ...request, path: { id } })).data);
+      const { data } = await sdk.stopWorkflow({ ...request, path: { id } });
+      expected.current = checkTask(id, data, expected.current);
+      setView(data);
     } catch (e) {
       fail(e);
     } finally {
@@ -471,7 +501,7 @@ export function Trial({
             canCreate={registered && head.candidate === rows[0]?.candidate}
             lock={setTriggerBusy}
             input={values}
-            follow={follow}
+            follow={taskId => follow(taskId, head)}
             deny={deny}
             busy={busy}
           />
@@ -481,16 +511,36 @@ export function Trial({
         <div class="wf-inline">
           <h2>執行歷程</h2>
           {id && (
-            <button aria-label="重新整理歷程" disabled={busy} onClick={() => refresh(cycle + 1)}>
-              <RefreshCw />
-            </button>
+            <div class="wf-choices">
+              <button aria-label="重新整理歷程" disabled={busy} onClick={() => refresh(c => c + 1)}>
+                <RefreshCw />
+              </button>
+              <button aria-label="關閉歷程" title="關閉歷程，不會取消執行" disabled={busy} onClick={() => follow()}>
+                <X />
+              </button>
+            </div>
           )}
         </div>
+        <form class="wf-inline wf-lookup" onSubmit={e => {
+          e.preventDefault();
+          if (!busy && uuid.test(requested)) follow(requested);
+        }}>
+          <label>
+            任務識別碼
+            <input value={lookup} placeholder="貼上任務 UUID" autoComplete="off" spellcheck={false}
+              disabled={busy} onInput={e => setLookup(e.currentTarget.value)}
+              aria-invalid={!!requested && !uuid.test(requested)} />
+          </label>
+          <button disabled={busy || !uuid.test(requested)}><Search />開啟任務</button>
+        </form>
+        {requested && !uuid.test(requested) && <p>請輸入完整的 UUID，包含四個連字號。</p>}
+        {historyError && <p role="alert">{historyError}</p>}
         {!id ? (
-          <p>送出測試後，這裡會依輪次顯示節點、嘗試與剩餘預算。</p>
+          !historyError && <p>開啟既有任務或送出測試後，這裡會依輪次顯示節點、嘗試與剩餘預算。</p>
         ) : (
           <>
             <small>任務 {id}</small>
+            {!view && !historyError && <p role="status">正在讀取任務…</p>}
             {view && (
               <>
                 <div class="wf-inline">
@@ -498,20 +548,22 @@ export function Trial({
                     {view.approval ? "等待人工核准" : phases[view.phase]}
                   </strong>
                   {pending(view) && (
-                    <button disabled={busy || view.stopping} onClick={stop}>
+                    <button disabled={busy || !!requested || view.stopping} onClick={stop}>
                       <CircleStop />
                       {view.stopping ? "取消中" : "取消執行"}
                     </button>
                   )}
                 </div>
-                <small>
-                  私有版本 {historyVersion ? "v" + historyVersion.revision : view.candidate}
-                </small>
+                <div class="wf-task-version">
+                  <strong>{view.workflow_name}</strong>
+                  <span>私有版本 v{view.workflow_revision}</span>
+                  <small>{view.candidate}</small>
+                </div>
                 {enabled && head && view.candidate !== head.candidate && (
-                  <p>此歷程屬於另一個版本。下一次測試將使用 v{head.revision}。</p>
+                  <p>此歷程屬於另一個版本。下一次測試將使用 {name} v{head.revision}。</p>
                 )}
                 {view.approval && (
-                  <Review key={view.approval.visit_id} approval={view.approval} busy={busy} respond={respond} />
+                  <Review key={view.approval.visit_id} approval={view.approval} busy={busy || !!requested} respond={respond} />
                 )}
                 <History view={view} />
               </>

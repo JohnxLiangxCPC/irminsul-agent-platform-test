@@ -91,6 +91,12 @@ svg.wf-diagram { display:block; width:100%; min-width:480px; max-width:580px; he
 .wf-registration .wf-choices, .wf-registration p[role=alert] { margin-top:12px }
 .wf-registration small { display:block; margin-top:6px; user-select:all }
 .wf-history > .wf-inline { margin-bottom:6px }
+.wf-lookup { margin:0 0 14px }
+.wf-lookup label { margin-top:4px }
+.wf-lookup input { font-family:ui-monospace,monospace; font-size:13px }
+.wf-lookup input[aria-invalid=true] { border-color:#be694c }
+.wf-task-version { display:flex; flex-wrap:wrap; gap:5px 10px; margin:9px 0; font-size:14px }
+.wf-task-version small { flex-basis:100%; user-select:all }
 .wf-history > small { display:block; margin-bottom:10px }
 .wf-history [role=status] { color:var(--accent); font-size:16px }
 .wf-history [data-phase=rejected], .wf-history [data-phase=failed], .wf-history [data-phase=review_required] { color:#98452d }

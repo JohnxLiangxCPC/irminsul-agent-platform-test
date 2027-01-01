@@ -123,6 +123,9 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
     }
   }
   useEffect(() => {
+    if (task) setPage(1);
+  }, [task]);
+  useEffect(() => {
     void perform(read);
   }, []);
   useEffect(() => {
@@ -310,7 +313,7 @@ export function Workflows({ id, task }: { id?: string; task?: string }) {
       )}
       {page === 1 && !blocked && (
         <Trial
-          key={head?.revision}
+          key={(head?.revision ?? 0) + "/" + (task ?? "")}
           rows={rows}
           registered={registered}
           loading={busy}

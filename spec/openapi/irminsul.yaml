@@ -205,8 +205,11 @@ paths:
       - { $ref: '#/components/parameters/Id' }
     get:
       operationId: inspectWorkflow
+      summary: Inspect an owned private task and its registered workflow on the current connection
       responses:
         '200': { $ref: '#/components/responses/WorkflowTask' }
+        '403': { description: Missing author, connection or delegation grant }
+        '404': { description: No accessible private task with this ID }
     delete:
       operationId: stopWorkflow
       description: Request cancellation while preserving the run history
@@ -1110,9 +1113,11 @@ components:
         task: { type: string, format: uuid }
     WorkflowPreview:
       type: object
-      required: [task_id, candidate, phase, stopping]
+      required: [task_id, workflow_name, workflow_revision, candidate, phase, stopping]
       properties:
         task_id: { type: string, format: uuid }
+        workflow_name: { type: string, pattern: '^[a-z][a-zA-Z0-9_-]{0,63}$' }
+        workflow_revision: { type: integer, format: int64, minimum: 1 }
         candidate: { type: string, format: uuid }
         run_id: { type: [string, 'null'] }
         phase: { type: string, enum: [queued, working, succeeded, failed, review_required, cancelled, timed_out, rejected] }

@@ -20,6 +20,8 @@ pub struct Revision {
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub struct Preview {
     pub task_id: Uuid,
+    pub workflow_name: String,
+    pub workflow_revision: i64,
     pub candidate: Uuid,
     pub run_id: Option<Uuid>,
     pub phase: String,
@@ -201,7 +203,9 @@ impl Editor {
     pub async fn preview(&mut self, id: Uuid, cancel: bool) -> Result<Preview, Error> {
         let mut row: Preview = sqlx::query_as(
             "SELECT p.task_id,p.candidate,p.run_id,p.phase,p.activity,
+            r.name AS workflow_name,r.revision AS workflow_revision,
             (s.task_id IS NOT NULL) AS stopping FROM irminsul.workflow_previews p
+            JOIN irminsul.workflow_registrations r USING(tenant_id,project_id,author,candidate)
             LEFT JOIN irminsul.workflow_preview_stops s USING(tenant_id,project_id,author,task_id)
             WHERE p.task_id=$1",
         )

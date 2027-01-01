@@ -223,6 +223,10 @@ async fn studio_revisions_registration_grant_loss_and_private_history(owner: PgP
         .await;
     let result = h.drain(&task).await;
     assert_eq!(result["phase"], "succeeded");
+    assert_eq!(result["task_id"], task.strip_prefix("/tests/").unwrap());
+    assert_eq!(result["workflow_name"], "revise-guide");
+    assert_eq!(result["workflow_revision"], 1);
+    assert_eq!(result["candidate"], json!(id));
     assert_eq!(result["activity"]["visits"].as_array().unwrap().len(), 12);
     assert_eq!(result["activity"]["result"]["draft"], "Recovery guide 3");
     assert!(!result.to_string().contains("keep-private"));
