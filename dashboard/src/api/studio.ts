@@ -213,14 +213,26 @@ export type { SkillComparison, SkillPackage, SkillRevision, SkillReview, SkillSu
 
 export async function skillHistory(name: string, before?: number) {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
-  return (await sdk.skillDraftHistory({ ...request, path: { name }, query: { before } })).data;
+  const { data } = await sdk.skillDraftHistory({ ...request, path: { name }, query: { before } });
+  if (data.some(row => row.name !== name)) throw new Failure(409);
+  return data;
 }
 
-export async function skillDiff(head: sdk.SkillRevision, base?: number) {
+function sameRevision(actual: sdk.SkillRevision, expected: sdk.SkillRevision) {
+  return actual.name === expected.name && actual.version === expected.version &&
+    actual.revision === expected.revision && actual.digest === expected.digest;
+}
+
+function verifyComparison(view: sdk.SkillComparison, target: sdk.SkillRevision, base?: sdk.SkillRevision) {
+  if (!sameRevision(view.target, target) ||
+      (base ? !view.base || !sameRevision(view.base, base) : view.base !== null)) throw new Failure(409);
+}
+
+export async function skillDiff(head: sdk.SkillRevision, base?: sdk.SkillRevision) {
+  if (base && (base.name !== head.name || base.revision >= head.revision)) throw new Failure(409);
   const path = { name: head.name, revision: head.revision };
-  const { data } = await sdk.compareSkill({ ...request, path, query: { base } });
-  if (data.target.name !== head.name || data.target.revision !== head.revision ||
-      data.target.digest !== head.digest || data.base?.revision !== base) throw new Failure(409);
+  const { data } = await sdk.compareSkill({ ...request, path, query: { base: base?.revision } });
+  verifyComparison(data, head, base);
   return data;
 }
 
@@ -293,17 +305,18 @@ export async function decideSkill({ id, revision, digest }: sdk.SkillSubmission,
 
 export async function skillVersions(name: string, before?: number) {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Failure(404);
-  return (await sdk.skillVersions({ ...request, path: { name }, query: { before } })).data;
+  const { data } = await sdk.skillVersions({ ...request, path: { name }, query: { before } });
+  if (data.some(row => row.name !== name)) throw new Failure(409);
+  return data;
 }
 
-export async function skillVersion(row: sdk.SkillRelease, full = false) {
+export async function skillVersion(row: sdk.SkillRelease, base?: sdk.SkillRelease) {
+  if (base && (base.name !== row.name || base.version === row.version)) throw new Failure(409);
   const path = { name: row.name, version: row.version };
-  const { data } = await sdk.readSkillVersion({ ...request, path, query: { full } });
-  for (const revision of [data.release, data.comparison.target]) {
-    if (revision.name !== row.name || revision.version !== row.version ||
-        revision.digest !== row.digest || revision.revision !== row.revision) throw new Failure(409);
-  }
-  if (data.release.id !== row.id) throw new Failure(409);
+  const query = base ? { base: base.version } : { full: true };
+  const { data } = await sdk.readSkillVersion({ ...request, path, query });
+  if (data.release.id !== row.id || !sameRevision(data.release, row)) throw new Failure(409);
+  verifyComparison(data.comparison, row, base);
   return data;
 }
 

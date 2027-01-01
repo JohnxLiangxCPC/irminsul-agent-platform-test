@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ArrowLeft, FileSearch, Library, Search, ShieldCheck } from "lucide-preact";
 import { Failure, skillImpact, type SkillImpact, skillVersion, skillVersions, type SkillRelease, type SkillReleaseDetail } from "../api/studio";
 import { Audit, Impact, Notices, Revoke } from "./skill-governance";
+import { Baseline } from "./skill-baseline";
 import { Changes } from "./skill-review";
 
 const errors: Record<number, string> = {
@@ -15,7 +16,6 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
   const [rows, setRows] = useState<SkillRelease[]>([]);
   const [cursor, setCursor] = useState<number>();
   const [view, setView] = useState<SkillReleaseDetail>();
-  const [full, setFull] = useState(false);
   const [searched, setSearched] = useState("");
   const [auditing, setAuditing] = useState(false);
   const [impact, setImpact] = useState<SkillImpact>();
@@ -31,6 +31,7 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
     } catch (err) {
       const status = err instanceof Failure ? err.status : 0;
       setView(undefined);
+      setImpact(undefined);
       setRows([]);
       setSearched("");
       setCursor(undefined);
@@ -39,24 +40,24 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
       setBusy(false);
     }
   }
-  async function open(row: SkillRelease, all = false) {
-    setView(undefined);
-    const [detail, affected] = await Promise.all([skillVersion(row, all), skillImpact(row.name, row.version)]);
+  async function open(row: SkillRelease, base?: SkillRelease) {
+    const [detail, affected] = await Promise.all([skillVersion(row, base), skillImpact(row.name, row.version)]);
     if (affected.releaseId !== row.id || affected.revocationId) throw new Failure(409);
     setImpact(affected);
     setView(detail);
-    setFull(all);
   }
-  function lookup(skill: string, before?: number) {
+  async function load(skill: string, before?: number) {
+    const page = await skillVersions(skill, before);
+    setRows(before ? rows.concat(page) : page);
+    setCursor(page.length === 50 ? page.at(-1)?.revision : undefined);
+    return page;
+  }
+  function lookup(skill: string) {
     void run(async () => {
-      const page = await skillVersions(skill, before);
-      setRows(before ? rows.concat(page) : page);
-      setCursor(page.length === 50 ? page.at(-1)?.revision : undefined);
+      setView(undefined);
+      const page = await load(skill);
       setSearched(skill);
-      if (!before) {
-        setView(undefined);
-        if (page.length) await open(page[0]);
-      }
+      if (page.length) await open(page[0], page[1]);
     });
   }
   useEffect(() => { if (initial) lookup(initial); }, []);
@@ -97,11 +98,14 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
         {rows.length > 0 && <section class="card" aria-label="版本紀錄">
           <h2>{searched}</h2>
           <div class="skill-log">{rows.map(row => <button key={row.id} class="skill-history release-row"
-            aria-current={row.id === current?.id ? "true" : undefined} onClick={() => run(() => open(row))}>
+            aria-current={row.id === current?.id ? "true" : undefined} onClick={() => run(async () => {
+              const prior = rows.find(r => r.revision < row.revision);
+              await open(row, !prior && cursor ? (await load(searched, cursor))[0] : prior);
+            })}>
             <strong>{row.version}</strong><small>#{row.revision}</small>
             <span>{row.changeSummary}</span>
           </button>)}
-          {cursor && <button onClick={() => lookup(searched, cursor)}>載入更早的版本</button>}</div>
+          {cursor && <button onClick={() => run(async () => { await load(searched, cursor); })}>載入更早的版本</button>}</div>
         </section>}
       </div>
       {current && view ? <div class="stack">
@@ -109,13 +113,13 @@ export function Registry({ initial, back }: { initial: string, back: () => void 
           <div class="row skill-review-status">
             <span class="badge compatible"><ShieldCheck/>已登錄</span>
             <span>{current.reviewer} 核准 · {new Date(current.admittedAtMicros / 1000).toLocaleString("zh-TW")}</span>
-            {(full || view.comparison.base) && <button class="push" onClick={() => run(() => open(current, !full))}>
-              {full ? "與前一登錄版本比較" : "顯示全部內容"}</button>}
           </div>
           <small>登錄識別碼　<code>{current.id}</code></small>
+          <Baseline registry view={view.comparison} rows={rows} more={!!cursor}
+            choose={base => run(() => open(current, base))}/>
         </section>
         {impact && <section key={current.id} class="card skill-impact">
-          <Impact target={current} page={impact} more={setImpact} invalidate={() => closed("")} lock={setBusy}/>
+          <Impact key={view.comparison.base?.revision} target={current} page={impact} more={setImpact} invalidate={() => closed("")} lock={setBusy}/>
           {impact.canRevoke && <Revoke row={current} done={closed} lock={setBusy}/>}
         </section>}
         <Changes view={view.comparison}/>

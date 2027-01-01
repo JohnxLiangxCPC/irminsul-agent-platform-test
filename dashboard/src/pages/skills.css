@@ -21,6 +21,11 @@
 .skill-log { overflow-y: auto; max-height: 320px }
 .skill-history { margin-top: 12px; width: 100%; flex-wrap: wrap; justify-content: space-between; padding: 10px }
 .skill-history[aria-current] { color: var(--accent); border-color: var(--accent); background: #eff9f2 }
+.skill-baseline .row { align-items: end; flex-wrap: wrap }
+.skill-baseline label { margin: 0; min-width: 0; flex: 1 1 190px }
+.skill-baseline select { padding-left: 12px }
+.skill-baseline small { display: block; margin-top: 8px }
+.release-meta .skill-baseline { margin-top: 16px }
 .skill-buttons { justify-content: end; flex-wrap: wrap }
 .card .skill-buttons { margin-top: 20px }
 .skill-changes dl { margin: 18px 0; gap: 12px 24px }

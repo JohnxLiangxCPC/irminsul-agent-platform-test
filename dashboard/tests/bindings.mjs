@@ -156,7 +156,78 @@ export async function verifyBindings({ page, origin, button, shot, shown, reques
   assert.ok(await button("凍結版本").isDisabled());
   await page.getByRole("link", { name: "在 Playground 開啟" }).click();
   await shown("公開能力 · " + expected.join("、"));
+  const start = requests.length;
+  await verifyBaselines(page, origin, button, shot);
+  assert.ok(requests.slice(start).every(r => r.method === "GET"));
   assert.ok(!requests.some(r => r.path.endsWith("/tasks")));
   assert.deepEqual(failures, []);
   console.error("S03 and UI03 verified private pins, preview isolation, upgrades and public capability editing");
+}
+
+async function verifyBaselines(page, origin, button, shot) {
+  const draft = page.getByLabel("草稿比較基準");
+  const release = page.getByLabel("登錄比較基準");
+  const card = page.getByRole("region", { name: "修訂內容" });
+  const diff = async (selector, base, target) => {
+    await card.locator("del").filter({ hasText: "Review for " + base }).waitFor();
+    assert.ok((await card.locator("ins").innerText()).includes("Review for " + target));
+    assert.equal(await selector.locator("option:checked").innerText(), "#" + (await selector.inputValue()) + " · " + base);
+  };
+  const latest = "1.4.0-rc.1+build.4";
+  await page.getByRole("link", { name: "Skills", exact: true }).click();
+  await page.getByLabel("草稿名稱").fill("code-review");
+  await button("開啟").click();
+  await diff(draft, "1.3.0", latest);
+  await button("Git 來源").click();
+  await page.getByLabel("專案來源別名").fill("unsaved");
+  await draft.selectOption("1");
+  await diff(draft, "1.2.0", latest);
+  assert.equal(await page.getByLabel("專案來源別名").inputValue(), "unsaved");
+  await shot("skill-draft-baseline");
+  await button("顯示全部內容").click();
+  await card.getByText("全部內容", { exact: true }).waitFor();
+  assert.equal(await draft.inputValue(), "");
+  await button("與前一修訂比較").click();
+  await diff(draft, "1.3.0", latest);
+  await page.getByRole("button", { name: /^#2 ·/ }).click();
+  await diff(draft, "1.2.0", "1.3.0");
+  assert.equal(await draft.locator("option").count(), 2);
+  assert.equal(await button("編輯草稿").count(), 0);
+  assert.equal(await button("送交審核").count(), 0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await shot("skill-draft-baseline-mobile");
+  await button("版本登錄庫").click();
+  await diff(release, "1.3.0", latest);
+  await release.selectOption("1");
+  await diff(release, "1.2.0", latest);
+  await shot("skill-release-baseline-mobile");
+  await page.setViewportSize({ width: 1360, height: 940 });
+  await page.getByRole("region", { name: "版本紀錄" }).getByRole("button", { name: /1\.2\.0/ }).click();
+  await card.getByText("全部內容", { exact: true }).waitFor();
+  await release.selectOption("3");
+  await diff(release, latest, "1.2.0");
+  await shot("skill-release-baseline");
+
+  await page.route(origin + "/api/v1/skills/code-review/versions/1.2.0?base=1.3.0", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.comparison.base.digest = data.comparison.target.digest;
+    await route.fulfill({ response, json: data });
+  });
+  await release.selectOption("2");
+  await page.getByRole("alert").getByText(/版本與登錄紀錄不符/).waitFor();
+  assert.equal(await card.count(), 0);
+  assert.equal(await page.getByRole("region", { name: "版本紀錄" }).count(), 0);
+  await button("返回草稿").click();
+  await page.getByLabel("草稿名稱").fill("code-review");
+  await button("開啟").click();
+  await diff(draft, "1.3.0", latest);
+  await page.route(origin + "/api/v1/skills/code-review/revisions/3/diff?base=1",
+    route => route.fulfill({ status: 403, body: "" }));
+  await draft.selectOption("1");
+  await page.getByRole("alert").getByText(/需要這個專案的作者權限/).waitFor();
+  assert.equal(await card.count(), 0);
+  assert.equal(await draft.count(), 0);
+  assert.equal(await page.getByLabel("草稿名稱").inputValue(), "");
+  console.error("UI05 verified nonadjacent drafts, active versions in either direction, digest and access rejection");
 }

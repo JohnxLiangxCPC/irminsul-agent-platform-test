@@ -3,6 +3,7 @@ import { BookOpen, Library, Inbox, Send, FileJson, GitBranch, Pencil, Plus, Save
 import { Failure, saveSkill, skillDiff, skillDocument, skillHistory, submissions, submitSkill,
   type SkillComparison, type SkillInput, type SkillPackage, type SkillRevision } from "../api/studio";
 import { Changes, ReviewHistory, ReviewQueue, useSubmissions } from "./skill-review";
+import { Baseline } from "./skill-baseline";
 import { Registry } from "./skill-registry";
 import "./skills.css";
 
@@ -63,7 +64,7 @@ export function Skills() {
   async function open(skill: string) {
     const rows = await skillHistory(skill);
     if (!rows.length) throw new Failure(404);
-    const [next, submitted] = await Promise.all([skillDiff(rows[0], rows[1]?.revision), submissions(skill)]);
+    const [next, submitted] = await Promise.all([skillDiff(rows[0], rows[1]), submissions(skill)]);
     reset();
     setName(skill);
     setHistory(rows);
@@ -71,6 +72,20 @@ export function Skills() {
     setMore(rows.length === 50);
     setView(next);
     window.scrollTo(0, 0);
+  }
+  async function older() {
+    const page = await skillHistory(head.name, history.at(-1)?.revision);
+    setHistory(history.concat(page));
+    setMore(page.length === 50);
+    return page;
+  }
+  async function compare(row: SkillRevision, base?: SkillRevision) {
+    try {
+      setView(await skillDiff(row, base));
+    } catch (err) {
+      setView(undefined);
+      throw err;
+    }
   }
   function submit() {
     void run(async () => {
@@ -153,15 +168,14 @@ export function Skills() {
           <h2>修訂紀錄</h2>
           <div class="skill-log">{history.map(row => <button class="skill-history" key={row.revision}
             aria-current={row.revision === view?.target.revision ? "true" : undefined}
-            onClick={() => run(async () => setView(await skillDiff(row, row.revision > 1 ? row.revision - 1 : undefined)))}>
+            onClick={() => run(async () => {
+              const prior = history.find(r => r.revision < row.revision);
+              await compare(row, !prior && more ? (await older())[0] : prior);
+            })}>
             <strong>#{row.revision} · {row.version}</strong>
             <small>{row.source.split(":")[0]} · {row.author}</small>
           </button>)}
-          {more && <button onClick={() => run(async () => {
-            const older = await skillHistory(head.name, history.at(-1)?.revision);
-            setHistory(history.concat(older));
-            setMore(older.length === 50);
-          })}>載入更早的修訂</button>}</div>
+          {more && <button onClick={() => run(async () => { await older(); })}>載入更早的修訂</button>}</div>
         </section>}
       </div>
       {edit ? <section class="card">
@@ -183,11 +197,8 @@ export function Skills() {
           <button class="primary" onClick={() => save({ edited: edit })}><Save/>儲存修訂</button>
         </div>
       </section> : view ? <div class="stack">
+        <Baseline view={view} rows={history} more={more} choose={base => run(() => compare(view.target, base))}/>
         <div class="row skill-buttons">
-          {view.target.revision > 1 && <button onClick={() => run(async () =>
-            setView(await skillDiff(view.target, view.base ? undefined : view.target.revision - 1)))}>
-            {view.base ? "顯示全部內容" : "與前一修訂比較"}
-          </button>}
           {view.target.revision === head.revision && <button
             onClick={() => run(async () => modify(await skillDocument(head)))}><Pencil/>編輯草稿</button>}
           {view.target.revision === head.revision && <button class="primary"
@@ -196,7 +207,7 @@ export function Skills() {
           </button>}
         </div>
         <Changes view={view}/>
-      </div> : <section class="card skill-guide">
+      </div> : head ? <section class="card">請從修訂紀錄重新選擇修訂。</section> : <section class="card skill-guide">
         <span class="tile"><BookOpen/></span>
         <h2>準備第一份修訂</h2>
         <p>選擇包含 SKILL.md、參照檔和工具權限的 JSON 套件，大小上限為 128 KiB。</p>
